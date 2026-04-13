@@ -21,34 +21,27 @@ void memory_init(void* arch_data) {
         // Type 1 is usable RAM
         // We initialize the heap in the first usable block above 2MB
         if (mmap->type == 1 && mmap->base_addr_low >= 0x200000) {
-            uint32_t base = (mmap->base_addr_low + 3) & ~3;
-            uint32_t end = mmap->base_addr_low + mmap->length_low;
+            free_list = (MemoryBlock *)mmap->base_addr_low;
+            free_list->size = mmap->length_low - sizeof(MemoryBlock);
+            free_list->is_free = 1;
+            free_list->next = NULL;
             
-            if (base + sizeof(MemoryBlock) < end) {
-                free_list = (MemoryBlock *)base;
-                uint32_t total_size = (end - base) & ~3;
-                free_list->size = total_size - sizeof(MemoryBlock);
-                free_list->is_free = 1;
-                free_list->next = NULL;
-                
-                kprint("Heap initialized at 0x200000", GREEN, 1);
-                break; 
-            }
+            kprint("Heap initialized at 0x200000", GREEN, 1);
+            break; 
         }
         mmap = (mmap_entry_t*)((uint32_t)mmap + mmap->size + 4);
     }
 }
 
 void *kmalloc(size_t size) {
-    // Align requested size to 4 bytes
+    // Align size to 4 bytes
     size = (size + 3) & ~3;
 
     MemoryBlock *curr = free_list;
     while (curr) {
         if (curr->is_free && curr->size >= size) {
-            // Split block if there's enough space for another block header + some data
-            // We need at least sizeof(MemoryBlock) + 4 bytes for the next block
-            if (curr->size >= size + sizeof(MemoryBlock) + 4) {
+            // Split block if there's enough space for another block + header
+            if (curr->size > size + sizeof(MemoryBlock) + 4) {
                 MemoryBlock *new_block = (MemoryBlock *)((uint8_t*)curr + sizeof(MemoryBlock) + size);
                 new_block->size = curr->size - size - sizeof(MemoryBlock);
                 new_block->is_free = 1;

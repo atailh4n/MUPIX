@@ -35,6 +35,8 @@ void shell_execute_command(char* cmd) {
         kprint("Testing syscall int 0x80...", YELLOW, 1);
         syscall(1, (uint32_t)"Hello from syscall!", WHITE_COLOR, 0);
     } else if (strcmp(cmd, "task") == 0) {
+        kprint("Initializing multitasking...", YELLOW, 1);
+        task_init();
         task_create(dummy_task);
         kprint("Yielding to new task...", YELLOW, 1);
         task_yield();
