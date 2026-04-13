@@ -16,8 +16,9 @@ void kprint(char* str, uint8_t color, char newline);
 void kprint_char(char c, uint8_t color);
 void clear_screen(void);
 
-// Shell initialization
+// Shell functions
 void shell_init(void);
+void shell_putc(char c);
 
 // Arch-specific functions
 void arch_idle(void);

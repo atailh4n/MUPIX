@@ -18,16 +18,16 @@ start:
         cli
         mov esp, stack_space
         
-        ; Bazı BIOS/Bootloader durumlarında stack 16 byte hizalı olmalı
+        ; In some BIOS/Bootloader situations, stack should be 16-byte aligned
         and esp, -16 
 
-        push ebx         ; İkinci parametre (mb_info struct adresi)
-        push eax         ; Birinci parametre (0x2BADB002)
+        push ebx         ; Second parameter (mb_info struct address)
+        push eax         ; First parameter (0x2BADB002 magic)
 
         extern arch_init
         call arch_init
         
-        ; Eğer _start dönerse (ki dönmemeli) sonsuz döngü
+        ; If arch_init returns (it shouldn't), infinite loop
         jmp $
 
 global gdt_flush
@@ -46,14 +46,10 @@ gdt_flush:
 
 global tss_flush
 tss_flush:
-    mov ax, 0x2B      ; Index 5 * 8 = 40 = 0x28. But TSS must have RPL=3 if we want to enter ring3?
-                      ; Wait, TSS selector is index 5. 5*8 = 40 (0x28). 
-                      ; If it's in Ring 0, we can use 0x28. 
-                      ; But user mode needs to be able to access it for hardware interrupts to switch stack? 
-                      ; No, CPU just needs the TSS.
+    mov ax, 0x2B      ; Index 5 * 8 = 40 (0x28) | RPL 3 = 0x2B
     ltr ax
     ret
 
 section .bss
-resb 8192                        ;8KB for stack
+resb 8192                        ; 8KB for stack
 stack_space:

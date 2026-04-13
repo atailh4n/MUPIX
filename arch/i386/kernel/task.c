@@ -8,10 +8,14 @@ static task_t kernel_task; // Initial task
 
 extern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);
 
+static int tasking_initialized = 0;
+
 void task_init() {
+    if (tasking_initialized) return;
     kernel_task.esp = 0; // Will be set on first switch
     kernel_task.next = &kernel_task;
     current_task = &kernel_task;
+    tasking_initialized = 1;
 }
 
 void task_create(void (*entry)()) {
