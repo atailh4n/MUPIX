@@ -1,5 +1,6 @@
 #include <kernel/kernel.h>
 #include <kernel/memorymgr.h>
+#include <arch/keyboard.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -14,6 +15,10 @@ void kmain(void)
 
     while (1)
     {
+        char c = kbd_getchar();
+        if (c != 0) {
+            shell_putc(c);
+        }
         arch_idle();
     }
 }

@@ -5,6 +5,7 @@
 
 typedef struct task {
     uint32_t esp;
+    uint32_t stack_base;
     struct task *next;
 } task_t;
 

@@ -68,6 +68,8 @@ void paging_init(multiboot_info_t *mbi)
     asm volatile("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= 0x80000000;
     asm volatile("mov %0, %%cr0" : : "r"(cr0));
+
+    kernel_end_final = placement_address;
 }
 
 // Map a virtual address to a physical address in the first page table

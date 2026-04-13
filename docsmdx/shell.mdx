@@ -4,10 +4,13 @@ The shell is a simple interactive interface for the user.
 
 ## Implementation
 
-Located in `user/shell/shell.c`, it works by:
-1. Buffering characters received from the keyboard.
-2. Parsing the command when 'Enter' is pressed.
-3. Executing built-in commands like `help`, `version`, and `mem`.
+The shell's logic is located in `user/shell/shell.c`. Since version 0.3, the shell is decoupled from the interrupt context:
+
+1. **Keyboard Handler**: When a key is pressed, the IRQ1 handler in `keyboard.c` puts the ASCII character into a circular buffer.
+2. **Main Loop**: The `kmain` loop in `kernel/main.c` continuously polls this buffer using `kbd_getchar()`.
+3. **Shell Processing**: If a character is available, it is passed to `shell_putc()`, which handles line buffering and command execution.
+
+This decoupling prevents long-running commands from blocking interrupts and ensures a more stable system.
 
 ## Future Improvements
 

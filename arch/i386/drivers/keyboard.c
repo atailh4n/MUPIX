@@ -2,7 +2,30 @@
 #include <arch/io.h>
 #include <arch/vga.h>
 
-// Scancode Set 1 - ASCII Karşılıkları
+#define KBD_BUFFER_SIZE 128
+
+static char kbd_buffer[KBD_BUFFER_SIZE];
+static int kbd_buffer_head = 0;
+static int kbd_buffer_tail = 0;
+
+void kbd_putc(char c) {
+    int next = (kbd_buffer_head + 1) % KBD_BUFFER_SIZE;
+    if (next != kbd_buffer_tail) {
+        kbd_buffer[kbd_buffer_head] = c;
+        kbd_buffer_head = next;
+    }
+}
+
+char kbd_getchar() {
+    if (kbd_buffer_head == kbd_buffer_tail) {
+        return 0;
+    }
+    char c = kbd_buffer[kbd_buffer_tail];
+    kbd_buffer_tail = (kbd_buffer_tail + 1) % KBD_BUFFER_SIZE;
+    return c;
+}
+
+// Scancode Set 1 - ASCII Equivalents
 const char kbd_us_map[128] = {
     0,  27, '1', '2', '3', '4', '5', '6', '7', '8',    /* 9 */
   '9', '0', '-', '=', '\b',    /* Backspace */
@@ -47,16 +70,16 @@ static int shift_pressed = 0;
 void keyboard_handler() {
     unsigned char scancode = inb(0x60);
 
-    // Eğer en yüksek bit 1 ise (0x80), tuş bırakılmıştır (Break Code)
+    // If the highest bit is 1 (0x80), the key is released (Break Code)
     if (scancode & 0x80) {
-        unsigned char released_code = scancode & 0x7F; // Tuş numarasını al
+        unsigned char released_code = scancode & 0x7F; // Get key number
         if (released_code == 0x2A || released_code == 0x36) {
             shift_pressed = 0;
         }
     } 
-    // Tuşa basıldı (Make Code)
+    // Key pressed (Make Code)
     else {
-        // Shift tuşları (Left: 0x2A, Right: 0x36)
+        // Shift keys (Left: 0x2A, Right: 0x36)
         if (scancode == 0x2A || scancode == 0x36) {
             shift_pressed = 1;
             return;
@@ -65,14 +88,12 @@ void keyboard_handler() {
         char ascii = kbd_us_map[scancode];
         
         if (ascii != 0) {
-            // Basit Shift mantığı (Harfler için)
+            // Simple Shift logic (for letters)
             if (shift_pressed && ascii >= 'a' && ascii <= 'z') {
-                ascii -= 32; // Büyük harfe çevir
+                ascii -= 32; // Convert to uppercase
             }
             
-            // Senin kprint_char veya print_char fonksiyonun
-            extern void shell_putc(char c);
-            shell_putc(ascii); 
+            kbd_putc(ascii);
         }
     }
 }
