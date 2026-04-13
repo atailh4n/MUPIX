@@ -1,4 +1,5 @@
 #include <arch/idt.h>
+#include <arch/gdt.h>
 #include <arch/vga.h>
 #include <kernel/memorymgr.h>
 #include <kernel/kernel.h>
@@ -26,6 +27,9 @@ void arch_init(unsigned int magic, multiboot_info_t* mb_info)
 
     clear_screen();
     
+    // Initialize GDT
+    gdt_init();
+
     // Initialize IDT
     idt_init();
 

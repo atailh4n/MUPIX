@@ -30,6 +30,30 @@ start:
         ; Eğer _start dönerse (ki dönmemeli) sonsuz döngü
         jmp $
 
+global gdt_flush
+gdt_flush:
+    mov eax, [esp+4]
+    lgdt [eax]
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+    jmp 0x08:.flush
+.flush:
+    ret
+
+global tss_flush
+tss_flush:
+    mov ax, 0x2B      ; Index 5 * 8 = 40 = 0x28. But TSS must have RPL=3 if we want to enter ring3?
+                      ; Wait, TSS selector is index 5. 5*8 = 40 (0x28). 
+                      ; If it's in Ring 0, we can use 0x28. 
+                      ; But user mode needs to be able to access it for hardware interrupts to switch stack? 
+                      ; No, CPU just needs the TSS.
+    ltr ax
+    ret
+
 section .bss
 resb 8192                        ;8KB for stack
 stack_space:

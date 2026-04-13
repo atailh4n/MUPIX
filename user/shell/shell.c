@@ -1,10 +1,18 @@
 #include <kernel/kernel.h>
 #include <kernel/memorymgr.h>
+#include <kernel/task.h>
 #include <string.h>
 #include <stdlib.h>
 
 static char cmd_buffer[128];
 static int cmd_index = 0;
+
+void dummy_task() {
+    while(1) {
+        kprint("Hello from task! Yielding back...", YELLOW, 1);
+        task_yield();
+    }
+}
 
 void shell_init(void) {
     kprint("MUPIX Shell v0.1", GREEN, 1);
@@ -16,13 +24,23 @@ void shell_init(void) {
 
 void shell_execute_command(char* cmd) {
     if (strcmp(cmd, "help") == 0) {
-        kprint("Available commands: help, version, clear, mem, test", WHITE_COLOR, 1);
+        kprint("Commands: help, version, clear, mem, test, syscall, task", WHITE_COLOR, 1);
     } else if (strcmp(cmd, "version") == 0) {
         kprint("MUPIX v0.3 (Multi-arch)", YELLOW, 1);
     } else if (strcmp(cmd, "clear") == 0) {
         clear_screen();
     } else if (strcmp(cmd, "mem") == 0) {
         print_memory_map();
+    } else if (strcmp(cmd, "syscall") == 0) {
+        kprint("Testing syscall int 0x80...", YELLOW, 1);
+        syscall(1, (uint32_t)"Hello from syscall!", WHITE_COLOR, 0);
+    } else if (strcmp(cmd, "task") == 0) {
+        kprint("Initializing multitasking...", YELLOW, 1);
+        task_init();
+        task_create(dummy_task);
+        kprint("Yielding to new task...", YELLOW, 1);
+        task_yield();
+        kprint("Back in shell!", GREEN, 1);
     } else if (strcmp(cmd, "test") == 0) {
         kprint("Testing malloc/free pattern...", YELLOW, 1);
         void* p1 = malloc(128);

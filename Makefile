@@ -11,11 +11,12 @@ ASFLAGS = $(ARCH_ASFLAGS)
 LDFLAGS = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
 KERNEL_OBJS = \
-    kernel/main.o \
-    kernel/mm/memorymgr.o \
-    user/shell/shell.o \
-    libc/src/string.o \
-    libc/src/stdlib.o
+	kernel/main.o \
+	kernel/mm/memorymgr.o \
+	user/shell/shell.o \
+	libc/src/string.o \
+	libc/src/stdlib.o \
+	libc/src/syscall.o
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 

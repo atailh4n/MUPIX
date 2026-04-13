@@ -44,6 +44,11 @@ void idt_init() {
         // vectors[i] artık NASM'daki 'dd vectorX' adresidir.
         idt_set_gate(i, vectors[i], 0x08, 0x8E);
     }
+
+    // Register syscall handler
+    extern void isr_syscall();
+    idt_set_gate(0x80, (unsigned int)isr_syscall, 0x08, 0xEE);
+
     idtp.limit = (sizeof(struct idt_entry) * 256) - 1;
     idtp.base = (unsigned int)&idt;
     asm volatile("lidt %0" : : "m"(idtp));

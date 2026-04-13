@@ -1,0 +1,21 @@
+# Syscalls in MUPIX
+
+MUPIX uses a simple Syscall ABI based on the `int 0x80` software interrupt.
+
+## Syscall ABI
+
+- **Interrupt**: `int 0x80`
+- **Syscall Number**: Passed in the `EAX` register.
+- **Arguments**: Passed in `EBX`, `ECX`, and `EDX`.
+
+## Available Syscalls
+
+| Number | Name | Description |
+|---|---|---|
+| 1 | `sys_print` | Prints a string to the screen. |
+| 2 | `sys_clear` | Clears the terminal. |
+| 3 | `sys_yield` | Yields the CPU to the next task. |
+
+## Implementation
+
+The syscall entry point is in `arch/i386/boot/syscall_entry.asm`, which calls the C dispatcher in `arch/i386/kernel/syscall.c`. This separation allows for architecture-independent syscall logic.
