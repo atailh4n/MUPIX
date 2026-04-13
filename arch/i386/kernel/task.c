@@ -26,7 +26,9 @@ void task_reap()
 
 void task_init()
 {
-    kernel_task.esp = 0;
+    uint32_t esp;
+    asm volatile("mov %%esp, %0" : "=r"(esp));
+    kernel_task.esp = esp;
     kernel_task.stack_base = 0;
     kernel_task.next = &kernel_task;
     current_task = &kernel_task;
@@ -36,60 +38,81 @@ void task_create(void (*entry)())
 {
     task_t *new_task = (task_t *)kmalloc(sizeof(task_t));
     uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
-    uint32_t *stk = (uint32_t *)(stack_mem + 4096);
 
     new_task->stack_base = (uint32_t)stack_mem;
+    new_task->entry = entry;
 
-    *(--stk) = (uint32_t)task_exit; // Safety net
-    *(--stk) = (uint32_t)entry;     // Entry point
-    *(--stk) = 0;                   // EBP
-    *(--stk) = 0;                   // EBX
-    *(--stk) = 0;                   // ESI
-    *(--stk) = 0;                   // EDI
+    uint32_t *stk = (uint32_t *)(stack_mem + 4096);
+
+    // FIX: Push in the reverse order of switch_to_task's pops!
+    *(--stk) = (uint32_t)task_bootstrap; // EIP (popped by 'ret' instruction)
+    *(--stk) = 0;                        // EBP (popped by 'pop ebp')
+    *(--stk) = 0;                        // EBX (popped by 'pop ebx')
+    *(--stk) = 0;                        // ESI (popped by 'pop esi')
+    *(--stk) = 0;                        // EDI (popped by 'pop edi')
 
     new_task->esp = (uint32_t)stk;
+
     new_task->next = current_task->next;
     current_task->next = new_task;
 }
 
+void task_bootstrap()
+{
+    // FIX: The new task wakes up here after task_yield() called cli.
+    // We must re-enable hardware interrupts before running the task payload!
+    asm volatile("sti");
+
+    current_task->entry();
+    task_exit();
+}
+
 void task_exit()
 {
-    task_t *dying = current_task;
+    task_t *old = current_task;
+    task_t *prev = current_task;
 
-    // 1. Remove from list
-    task_t *prev = dying;
-    while (prev->next != dying)
+    // Unlink the task
+    while (prev->next != current_task)
+    {
         prev = prev->next;
-    prev->next = dying->next;
+        if (prev == old)
+        {
+            for (;;)
+                ; // Failsafe
+        }
+    }
 
-    task_t *next_to_run = dying->next;
-    uint32_t next_esp = next_to_run->esp;
+    prev->next = current_task->next;
+    current_task = current_task->next;
 
-    // 2. Mark for reaping
-    task_to_reap = dying;
-    current_task = next_to_run;
+    // Mark for safe cleanup
+    task_to_reap = old;
 
-    // 3. Switch to next task without saving current state
-    asm volatile(
-        "mov %0, %%esp      \n"
-        "pop %%edi           \n"
-        "pop %%esi           \n"
-        "pop %%ebx           \n"
-        "pop %%ebp           \n"
-        "ret                 \n"
-        : : "r"(next_esp));
-    
-    // Unreachable
-    for(;;);
+    // Context switch
+    // Note: The task we switch to will re-enable interrupts
+    // when it resumes in task_yield()
+    switch_to_task(&old->esp, current_task->esp);
+
+    for (;;)
+        ;
 }
 
 void task_yield()
 {
+    asm volatile("cli"); // CRITICAL: Disable hardware interrupts
+
     task_reap();
+
     task_t *old = current_task;
     current_task = current_task->next;
+
     if (old != current_task)
+    {
         switch_to_task(&old->esp, current_task->esp);
+    }
+
+    asm volatile("sti"); // CRITICAL: Re-enable interrupts
 }
 
 void enter_user_mode(void (*entry)())
@@ -97,6 +120,8 @@ void enter_user_mode(void (*entry)())
     void *user_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);
     void *kernel_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);
     tss_set_stack((uint32_t)kernel_stack);
+
+    kprint("CS=0x1B DS=0x23 entering user mode", WHITE_COLOR, 1);
 
     asm volatile(
         "mov $0x23, %%ax \n"

@@ -100,21 +100,31 @@ void interrupt_handler(struct regs *r)
                                ? exception_names[r->int_no]
                                : "Reserved";
 
+        asm volatile("cli");
+
         kprint("CPU EXCEPTION #", RED, 0);
-        kprint(r->int_no, RED, 1);
-        kprint(" ", RED, 0);
-        kprint(name, RED, 0);
+        // You might need a kprint_int or utoa here for the number
+        kprint_hex(r->int_no, RED);
         kprint("\n", RED, 0);
+
         kprint("EIP: ", RED, 0);
-        kprint(r->eip, RED, 1);
+        kprint_hex(r->eip, RED);
+        kprint("\n", RED, 0);
+
         kprint("ESP: ", RED, 0);
-        kprint(r->esp, RED, 1);
+        kprint_hex(r->esp, RED);
+        kprint("\n", RED, 0);
+
         kprint("EFLAGS: ", RED, 0);
-        kprint(r->eflags, RED, 1);
+        kprint_hex(r->eflags, RED);
+        kprint("\n", RED, 0);
+
         kprint("ERR CODE: ", RED, 0);
-        kprint(r->err_code, RED, 1);
+        kprint_hex(r->err_code, RED);
+        kprint("\n", RED, 1);
+
         for (;;)
-            ;
+            ; // Halt
     }
 
     // --- Hardware IRQs (32–47) ---
