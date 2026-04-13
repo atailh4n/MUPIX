@@ -25,7 +25,7 @@ void write_tss(int32_t num, uint16_t ss0, uint32_t esp0) {
 
     gdt_set_gate(num, base, limit, 0xE9, 0x00);
 
-    for(int i = 0; i < sizeof(tss); i++) {
+    for(uint32_t i = 0; i < sizeof(tss); i++) {
         ((uint8_t*)&tss)[i] = 0;
     }
 
