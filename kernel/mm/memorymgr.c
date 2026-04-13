@@ -61,36 +61,47 @@ void memory_init(void *arch_data)
         debug_print_u32("Region type", mmap->type);
 
         // usable RAM
-        if (mmap->type == 1 && mmap->base_addr_low >= kernel_end_final)
+        if (mmap->type == 1)
         {
-            int32_t region_start = mmap->base_addr_low;
+            uint32_t region_start = mmap->base_addr_low;
             uint32_t region_end = region_start + mmap->length_low;
 
-            // If the region starts before our kernel but ends after it,
-            // we shrink the region to start at the threshold.
-            if (region_start < heap_start_threshold)
+            // If the region ends before the kernel heap starts, skip it
+            if (region_end <= heap_start_threshold)
             {
-                region_start = heap_start_threshold;
+                // Go to next mmap entry
             }
-
-            // If there is still space left in the region after shrinking
-            if (region_end > region_start + sizeof(MemoryBlock) + 1024)
+            else
             {
-                MemoryBlock *block = (MemoryBlock *)region_start;
-                block->size = region_end - region_start - sizeof(MemoryBlock);
-                block->is_free = 1;
-                block->next = NULL;
+                // If the region starts before our kernel but ends after it,
+                // we shrink the region to start at the threshold.
+                if (region_start < heap_start_threshold)
+                {
+                    region_start = heap_start_threshold;
+                }
 
-                if (!free_list)
+                // Force 4-byte alignment
+                region_start = (region_start + 3) & ~3;
+
+                // If there is still space left in the region after shrinking
+                if (region_end > region_start + sizeof(MemoryBlock) + 1024)
                 {
-                    free_list = block;
+                    MemoryBlock *block = (MemoryBlock *)region_start;
+                    block->size = (region_end - region_start - sizeof(MemoryBlock)) & ~3;
+                    block->is_free = 1;
+                    block->next = NULL;
+
+                    if (!free_list)
+                    {
+                        free_list = block;
+                    }
+                    else
+                    {
+                        last->next = block;
+                    }
+                    last = block;
+                    heap_initialized = 1;
                 }
-                else
-                {
-                    last->next = block;
-                }
-                last = block;
-                heap_initialized = 1;
             }
         }
 

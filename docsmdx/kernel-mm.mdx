@@ -19,4 +19,6 @@ You can observe allocation patterns using the `test` command in the shell. It de
 
 ## Physical Memory Management
 
-MUPIX uses the Multiboot memory map provided by the bootloader to find usable RAM regions. The heap is typically initialized in the first large usable block above 2MB.
+MUPIX uses the Multiboot memory map provided by the bootloader to find usable RAM regions. The heap is initialized starting from the address `kernel_end_final`, which is calculated by the paging system to ensure the heap doesn't overwrite the kernel or its initial page tables.
+
+All allocations and memory regions are 4-byte aligned for performance and compatibility.

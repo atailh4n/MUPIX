@@ -18,6 +18,7 @@ void clear_screen(void);
 
 // Shell initialization
 void shell_init(void);
+void shell_putc(char c);
 
 // Arch-specific functions
 void arch_idle(void);

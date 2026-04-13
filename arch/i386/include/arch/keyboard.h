@@ -1,7 +1,7 @@
-#ifndef KEYBOARD_H    /* This is an "include guard" */
+#ifndef KEYBOARD_H
 #define KEYBOARD_H
 
-unsigned char get_scancode();
 void keyboard_handler();
+char kbd_getchar();
 
 #endif

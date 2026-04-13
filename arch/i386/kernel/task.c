@@ -5,14 +5,29 @@
 
 task_t *current_task = NULL;
 static task_t kernel_task;
+static task_t *task_to_reap = NULL;
 
 extern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);
 
-void task_exit(); // forward decl
+void task_exit();
+
+void task_reap()
+{
+    if (task_to_reap)
+    {
+        if (task_to_reap->stack_base)
+        {
+            kfree((void *)task_to_reap->stack_base);
+        }
+        kfree(task_to_reap);
+        task_to_reap = NULL;
+    }
+}
 
 void task_init()
 {
     kernel_task.esp = 0;
+    kernel_task.stack_base = 0;
     kernel_task.next = &kernel_task;
     current_task = &kernel_task;
 }
@@ -23,8 +38,10 @@ void task_create(void (*entry)())
     uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
     uint32_t *stk = (uint32_t *)(stack_mem + 4096);
 
-    *(--stk) = (uint32_t)task_exit; // THE SAFETY NET: If entry returns, it hits task_exit
-    *(--stk) = (uint32_t)entry;     // The actual task code
+    new_task->stack_base = (uint32_t)stack_mem;
+
+    *(--stk) = (uint32_t)task_exit; // Safety net
+    *(--stk) = (uint32_t)entry;     // Entry point
     *(--stk) = 0;                   // EBP
     *(--stk) = 0;                   // EBX
     *(--stk) = 0;                   // ESI
@@ -39,7 +56,7 @@ void task_exit()
 {
     task_t *dying = current_task;
 
-    // 1. Remove from list and find the survivor FIRST
+    // 1. Remove from list
     task_t *prev = dying;
     while (prev->next != dying)
         prev = prev->next;
@@ -48,13 +65,11 @@ void task_exit()
     task_t *next_to_run = dying->next;
     uint32_t next_esp = next_to_run->esp;
 
-    // 2. Update global state
+    // 2. Mark for reaping
+    task_to_reap = dying;
     current_task = next_to_run;
 
-    // 3. DO NOT kfree(dying) here yet!
-    // If you free it now, you might corrupt the stack you are currently on.
-
-    // 4. Final Jump
+    // 3. Switch to next task without saving current state
     asm volatile(
         "mov %0, %%esp      \n"
         "pop %%edi           \n"
@@ -63,12 +78,14 @@ void task_exit()
         "pop %%ebp           \n"
         "ret                 \n"
         : : "r"(next_esp));
-
-    kfree(dying);
+    
+    // Unreachable
+    for(;;);
 }
 
 void task_yield()
 {
+    task_reap();
     task_t *old = current_task;
     current_task = current_task->next;
     if (old != current_task)
