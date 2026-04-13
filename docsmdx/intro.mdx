@@ -1,0 +1,16 @@
+# Introduction to MUPIX
+
+MUPIX is an educational operating system designed to be simple, modular, and easy to understand. Originally starting as a monolithic i386 kernel, it has been reorganized into a multi-architecture system.
+
+## Project Structure
+
+- `arch/`: Architecture-specific code (i386, ARM, RISC-V).
+- `kernel/`: Architecture-independent kernel core (Memory Management, Scheduling).
+- `drivers/`: Generic and architecture-specific device drivers.
+- `libc/`: A minimal standard C library for both kernel and user space.
+- `user/`: User-space programs and shell.
+- `docsmdx/`: Educational documentation.
+
+## Goals
+
+The primary goal of MUPIX is to provide a clear example of how an operating system is structured, from the lowest-level assembly boot code to the user-space shell.

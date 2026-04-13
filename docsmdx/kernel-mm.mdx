@@ -1,0 +1,13 @@
+# Memory Management
+
+The MUPIX memory manager is located in `kernel/mm/memorymgr.c`.
+
+## Features
+
+- **Linked List Allocator**: Uses a linked list of `MemoryBlock` structures to track free and allocated memory.
+- **Defragmentation**: Can merge adjacent free blocks to reduce fragmentation.
+- **Page Table Tracking**: A basic structure to track "pages" of memory, although in this version, it's a simplified software-level abstraction.
+
+## Initialization
+
+The memory manager is initialized during the architecture boot sequence. On i386, it receives the Multiboot memory map and uses it to identify available RAM regions.

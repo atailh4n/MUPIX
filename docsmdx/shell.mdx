@@ -1,0 +1,14 @@
+# The MUPIX Shell
+
+The shell is a simple interactive interface for the user.
+
+## Implementation
+
+Located in `user/shell/shell.c`, it works by:
+1. Buffering characters received from the keyboard.
+2. Parsing the command when 'Enter' is pressed.
+3. Executing built-in commands like `help`, `version`, and `mem`.
+
+## Future Improvements
+
+In future versions, the shell will be a separate user-mode process communicating with the kernel via system calls, rather than being linked directly into the kernel.
