@@ -50,5 +50,7 @@ struct tss_entry {
 void gdt_init();
 void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
 void tss_set_stack(uint32_t stack);
+void ldt_init();
+void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
 
 #endif

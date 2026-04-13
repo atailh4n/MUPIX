@@ -103,9 +103,10 @@ void interrupt_handler(struct regs *r)
         asm volatile("cli");
 
         kprint("CPU EXCEPTION #", RED, 0);
-        // You might need a kprint_int or utoa here for the number
         kprint_hex(r->int_no, RED);
-        kprint("\n", RED, 0);
+        kprint(" (", RED, 0);
+        kprint((char*)name, RED, 0);
+        kprint(")\n", RED, 0);
 
         kprint("EIP: ", RED, 0);
         kprint_hex(r->eip, RED);

@@ -1,8 +1,9 @@
 #include <arch/gdt.h>
 
-struct gdt_entry gdt[6];
+struct gdt_entry gdt[7];
 struct gdt_ptr gp;
 struct tss_entry tss;
+struct gdt_entry ldt[3];
 
 extern void gdt_flush(uint32_t);
 extern void tss_flush();
@@ -17,6 +18,18 @@ void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, ui
 
     gdt[num].granularity |= gran & 0xF0;
     gdt[num].access = access;
+}
+
+void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
+    ldt[num].base_low = (base & 0xFFFF);
+    ldt[num].base_middle = (base >> 16) & 0xFF;
+    ldt[num].base_high = (base >> 24) & 0xFF;
+
+    ldt[num].limit_low = (limit & 0xFFFF);
+    ldt[num].granularity = (limit >> 16) & 0x0F;
+
+    ldt[num].granularity |= gran & 0xF0;
+    ldt[num].access = access;
 }
 
 void write_tss(int32_t num, uint16_t ss0, uint32_t esp0) {
@@ -35,8 +48,16 @@ void write_tss(int32_t num, uint16_t ss0, uint32_t esp0) {
     tss.ss = tss.ds = tss.es = tss.fs = tss.gs = 0x13;
 }
 
+void ldt_init() {
+    ldt_set_gate(0, 0, 0, 0, 0); // Null
+    ldt_set_gate(1, 0, 0xFFFFFFFF, 0xFA, 0xCF); // User Code (re-defined in LDT)
+    ldt_set_gate(2, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User Data (re-defined in LDT)
+
+    asm volatile("lldt %%ax" : : "a" (0x30)); // 0x30 is index 6
+}
+
 void gdt_init() {
-    gp.limit = (sizeof(struct gdt_entry) * 6) - 1;
+    gp.limit = (sizeof(struct gdt_entry) * 7) - 1;
     gp.base = (uint32_t)&gdt;
 
     gdt_set_gate(0, 0, 0, 0, 0);                // Null segment
@@ -46,9 +67,12 @@ void gdt_init() {
     gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User mode data segment
     
     write_tss(5, 0x10, 0x0); // TSS
+    
+    gdt_set_gate(6, (uint32_t)&ldt, (sizeof(struct gdt_entry) * 3) - 1, 0x82, 0x40); // LDT
 
     gdt_flush((uint32_t)&gp);
     tss_flush();
+    ldt_init();
 }
 
 void tss_set_stack(uint32_t stack) {

@@ -13,6 +13,7 @@ LDFLAGS = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 KERNEL_OBJS = \
 	kernel/main.o \
 	kernel/mm/memorymgr.o \
+	kernel/tty.o \
 	user/shell/shell.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
