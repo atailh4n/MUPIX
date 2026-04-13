@@ -28,6 +28,10 @@ void arch_init(unsigned int magic, multiboot_info_t* mb_info)
     
     // Initialize IDT
     idt_init();
+
+    // Initialize Paging
+    extern void paging_init(void);
+    paging_init();
     
     // Initialize Memory Manager
     memory_init((void*)mb_info);

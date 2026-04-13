@@ -21,5 +21,6 @@ void shell_init(void);
 
 // Arch-specific functions
 void arch_idle(void);
+void map_page(uint32_t virtual_addr, uint32_t physical_addr);
 
 #endif

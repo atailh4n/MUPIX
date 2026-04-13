@@ -2,12 +2,21 @@
 
 The MUPIX memory manager is located in `kernel/mm/memorymgr.c`.
 
-## Features
+## Heap Allocator
 
-- **Linked List Allocator**: Uses a linked list of `MemoryBlock` structures to track free and allocated memory.
-- **Defragmentation**: Can merge adjacent free blocks to reduce fragmentation.
-- **Page Table Tracking**: A basic structure to track "pages" of memory, although in this version, it's a simplified software-level abstraction.
+MUPIX uses a **First-Fit Linked List Allocator**. This is one of the simplest algorithms to implement and understand, making it perfect for students.
 
-## Initialization
+- **`kmalloc(size)`**: Searches the linked list for the first free block that is large enough. If the block is significantly larger than requested, it splits the block into two.
+- **`kfree(ptr)`**: Marks a block as free. It also performs **coalescing**, which means it merges adjacent free blocks into a single larger block to prevent fragmentation.
 
-The memory manager is initialized during the architecture boot sequence. On i386, it receives the Multiboot memory map and uses it to identify available RAM regions.
+## Allocation Patterns
+
+You can observe allocation patterns using the `test` command in the shell. It demonstrates:
+1. Allocating multiple blocks.
+2. Freeing a block in the middle to create a "hole".
+3. Allocating a new block that fits into that hole.
+4. Coalescing blocks when they are freed.
+
+## Physical Memory Management
+
+MUPIX uses the Multiboot memory map provided by the bootloader to find usable RAM regions. The heap is typically initialized in the first large usable block above 2MB.

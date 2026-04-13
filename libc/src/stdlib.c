@@ -1,6 +1,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Forward declarations of kernel functions
+extern void *kmalloc(size_t size);
+extern void kfree(void *ptr);
+
 void itoa(int n, char* s) {
     int i, sign;
 
@@ -22,4 +26,12 @@ void itoa(int n, char* s) {
         s[j] = s[k];
         s[k] = temp;
     }
+}
+
+void *malloc(size_t size) {
+    return kmalloc(size);
+}
+
+void free(void *ptr) {
+    kfree(ptr);
 }
