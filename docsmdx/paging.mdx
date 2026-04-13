@@ -1,0 +1,27 @@
+# Virtual Memory and Paging
+
+MUPIX implements a basic virtual memory system using **Paging** on the i386 architecture.
+
+## How it works
+
+On x86, paging is a hardware feature that translates virtual addresses used by programs into physical addresses in RAM. 
+
+MUPIX uses a simple 2-level page hierarchy:
+1. **Page Directory**: The top-level table containing 1024 entries.
+2. **Page Table**: The second-level table, each covering 4MB of memory.
+
+## Identity Mapping
+
+To keep things simple, MUPIX uses **Identity Mapping** for the first 4MB of memory. This means that:
+- Virtual address `0x100000` (1MB) maps to Physical address `0x100000`.
+- Virtual address `0xB8000` (VGA buffer) maps to Physical address `0xB8000`.
+
+This ensures that the kernel and hardware drivers continue to work exactly as they did before paging was enabled.
+
+## Implementation details
+
+The paging setup is located in `arch/i386/kernel/paging.c`. It performs the following steps:
+1. Creates a page table and maps the first 1024 pages (4MB).
+2. Sets up the page directory to point to this page table.
+3. Loads the page directory address into the `CR3` register.
+4. Sets the paging bit in the `CR0` register to enable the hardware.

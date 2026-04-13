@@ -1,0 +1,13 @@
+# i386 Architecture
+
+MUPIX currently fully supports the i386 architecture.
+
+## Boot Process
+
+1. **Multiboot Header**: The kernel starts with a Multiboot header in `arch/i386/boot/boot.asm`, which allows it to be loaded by GRUB or QEMU.
+2. **`start`**: The assembly entry point sets up the stack and calls `arch_init`.
+3. **`arch_init`**: Located in `arch/i386/kernel/arch_init.c`, this function initializes i386-specific hardware (like the IDT) before calling the generic `kmain`.
+
+## Interrupts (IDT)
+
+Interrupt handling is managed in `arch/i386/kernel/idt.c`. We remap the PIC (Programmable Interrupt Controller) so that hardware interrupts don't conflict with CPU exceptions.

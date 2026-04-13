@@ -1,0 +1,9 @@
+# Adding a New Architecture
+
+Porting MUPIX to a new architecture involves a few key steps:
+
+1. **Create Directory**: Add `arch/<new_arch>/`.
+2. **Implement Boot**: Create boot assembly to set up the environment and call an initialization function.
+3. **`make.config`**: Create a configuration file for the Makefile with appropriate compiler flags and objects.
+4. **Implement Drivers**: At minimum, a basic serial or video driver is needed for output (`kprint`).
+5. **Call `kmain`**: Once the architecture is ready, call the generic `kmain()` to start the OS.
