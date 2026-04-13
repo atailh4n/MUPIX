@@ -7,7 +7,8 @@
 struct idt_entry idt[256];
 struct idt_ptr idtp;
 
-void idt_set_gate(unsigned char num, unsigned long base, unsigned short sel, unsigned char flags) {
+void idt_set_gate(unsigned char num, unsigned long base, unsigned short sel, unsigned char flags)
+{
     idt[num].base_lo = (base & 0xFFFF);
     idt[num].base_hi = (base >> 16) & 0xFFFF;
     idt[num].sel = sel;
@@ -15,7 +16,8 @@ void idt_set_gate(unsigned char num, unsigned long base, unsigned short sel, uns
     idt[num].flags = flags;
 }
 
-void pic_remap() {
+void pic_remap()
+{
     // ICW1 - Başlatma komutu (Initialization Command Word)
     outb(0x20, 0x11); // Master PIC'i hazırla
     outb(0xA0, 0x11); // Slave PIC'i hazırla
@@ -37,10 +39,12 @@ void pic_remap() {
     outb(0xA1, 0x00);
 }
 
-void idt_init() {
+void idt_init()
+{
     pic_remap();
-    extern unsigned int vectors[]; 
-    for (int i = 0; i < 256; i++) {
+    extern unsigned int vectors[];
+    for (int i = 0; i < 256; i++)
+    {
         // vectors[i] artık NASM'daki 'dd vectorX' adresidir.
         idt_set_gate(i, vectors[i], 0x08, 0x8E);
     }
@@ -55,19 +59,80 @@ void idt_init() {
     asm volatile("sti");
 }
 
-void interrupt_handler(struct regs *r) {
-    if (r->int_no < 32) {
-        kprint("CPU EXCEPTION! SYSTEM HALTED, CODE INT_H_1.", RED, 1);
-        for(;;); // Halt
+// Exception names table (Intel x86, exceptions 0–18)
+static const char *exception_names[] = {
+    "Division By Zero",         // 0
+    "Debug",                    // 1
+    "Non-Maskable Interrupt",   // 2
+    "Breakpoint",               // 3
+    "Overflow",                 // 4
+    "Bound Range Exceeded",     // 5
+    "Invalid Opcode",           // 6
+    "Device Not Available",     // 7
+    "Double Fault",             // 8
+    "Coprocessor Seg Overrun",  // 9
+    "Invalid TSS",              // 10
+    "Segment Not Present",      // 11
+    "Stack-Segment Fault",      // 12
+    "General Protection Fault", // 13
+    "Page Fault",               // 14
+    "Reserved",                 // 15
+    "x87 FPU Exception",        // 16
+    "Alignment Check",          // 17
+    "Machine Check",            // 18
+};
+
+#define IRQ0 32
+#define IRQ1 33 // Keyboard
+#define PIC1_CMD 0x20
+#define PIC2_CMD 0xA0
+#define PIC_EOI 0x20
+
+// Forward declare your keyboard handler
+extern void keyboard_handler(struct regs *r);
+
+void interrupt_handler(struct regs *r)
+{
+    // --- CPU Exceptions (0–31) ---
+    if (r->int_no < 32)
+    {
+        const char *name = (r->int_no <= 18)
+                               ? exception_names[r->int_no]
+                               : "Reserved";
+
+        kprint("CPU EXCEPTION #", RED, 0);
+        kprint(r->int_no, RED, 1);
+        kprint(" ", RED, 0);
+        kprint(name, RED, 0);
+        kprint("\n", RED, 0);
+        kprint("EIP: ", RED, 0);
+        kprint(r->eip, RED, 1);
+        kprint("ESP: ", RED, 0);
+        kprint(r->esp, RED, 1);
+        kprint("EFLAGS: ", RED, 0);
+        kprint(r->eflags, RED, 1);
+        kprint("ERR CODE: ", RED, 0);
+        kprint(r->err_code, RED, 1);
+        for (;;)
+            ;
     }
 
-    if (r->int_no == 33) { // Klavye (IRQ1 + 32)
-        keyboard_handler();
-    }
+    // --- Hardware IRQs (32–47) ---
+    if (r->int_no >= 32 && r->int_no <= 47)
+    {
+        switch (r->int_no)
+        {
+        case IRQ1:
+            keyboard_handler(r);
+            break;
 
-    // EOI (End of Interrupt) - PIC'e "devam et" de
-    if (r->int_no >= 32) {
-        if (r->int_no >= 40) outb(0xA0, 0x20); // Slave PIC
-        outb(0x20, 0x20); // Master PIC
+            // Add more IRQ handlers here as needed
+            // case IRQ0: timer_handler(r); break;
+        }
+
+        // Send EOI — ALWAYS, even if no handler matched
+        if (r->int_no >= 40)
+            outb(PIC2_CMD, PIC_EOI); // Slave EOI (IRQ8–15)
+        outb(PIC1_CMD, PIC_EOI);     // Master EOI (always)
     }
 }

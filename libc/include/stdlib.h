@@ -1,9 +1,10 @@
 #ifndef _STDLIB_H
 #define _STDLIB_H
 
+#include "stdint.h"
 #include <stddef.h>
 
-void itoa(int n, char* s);
+void itoa(int n, char *s);
 
 // Standard memory allocation functions
 // In MUPIX, these currently call kmalloc/kfree

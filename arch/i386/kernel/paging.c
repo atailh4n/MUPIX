@@ -1,49 +1,82 @@
 #include <stdint.h>
-#include <arch/vga.h>
+#include <arch/multiboot.h>
+#include <stddef.h>
 
 // Page directory and first page table
 // Aligned to 4KB as required by hardware
 uint32_t page_directory[1024] __attribute__((aligned(4096)));
 uint32_t first_page_table[1024] __attribute__((aligned(4096)));
 
-void paging_init() {
-    // 1. Identity map the first 4MB
-    // This ensures that the kernel (at 1MB) and VGA (at 0xB8000) are mapped
-    // to their physical addresses in virtual memory.
-    for(int i = 0; i < 1024; i++) {
-        // Each entry is: Physical Address | Flags
-        // Flags: 3 = Present + Read/Write
-        first_page_table[i] = (i * 4096) | 3;
+extern uint32_t end;
+uint32_t kernel_end_final = 0;
+uint32_t placement_address = (uint32_t)&end;
+
+uint32_t kmalloc_low_level(uint32_t size, int align)
+{
+    // If alignment is requested and the address isn't already aligned
+    if (align && (placement_address & 0xFFF))
+    {
+        placement_address &= 0xFFFFF000;
+        placement_address += 0x1000;
     }
 
-    // 2. Setup the Page Directory
-    // Map the first 4MB of virtual memory to our first page table
-    page_directory[0] = ((uint32_t)first_page_table) | 3;
+    uint32_t tmp = placement_address;
+    placement_address += size;
+    return tmp;
+}
 
-    // Mark other entries as not present
-    for(int i = 1; i < 1024; i++) {
-        page_directory[i] = 0 | 2; // Read/Write but NOT present
+void paging_init(multiboot_info_t *mbi)
+{
+    // 1. Calculate exactly what we have
+    // mem_upper is KB above 1MB. Total memory in MB:
+    uint32_t total_mem_mb = (1024 + mbi->mem_upper) / 1024;
+
+    // Each page table covers 4MB.
+    // For 4GB, tables_needed will be 1024.
+    uint32_t tables_needed = (total_mem_mb + 3) / 4;
+    if (tables_needed > 1024)
+        tables_needed = 1024;
+
+    // 2. Allocate the Page Directory
+    // We use our placement allocator since the heap isn't up yet
+    uint32_t *dir = (uint32_t *)kmalloc_low_level(4096, 1);
+
+    for (uint32_t i = 0; i < 1024; i++)
+    {
+        if (i < tables_needed)
+        {
+            // 3. Dynamically allocate each required Page Table
+            uint32_t *table = (uint32_t *)kmalloc_low_level(4096, 1);
+
+            for (uint32_t j = 0; j < 1024; j++)
+            {
+                uint32_t phys_addr = (i * 0x400000) + (j * 0x1000);
+                table[j] = phys_addr | 3; // Present + RW
+            }
+
+            dir[i] = ((uint32_t)table) | 3;
+        }
+        else
+        {
+            dir[i] = 0 | 2; // Not present
+        }
     }
 
-    // 3. Inform the CPU about our Page Directory
-    // Move address of page_directory to CR3 register
-    asm volatile("mov %0, %%cr3": : "r"(page_directory));
-
-    // 4. Enable Paging
-    // Set the PG bit (bit 31) in CR0 register
+    // 5. Switch
+    asm volatile("mov %0, %%cr3" : : "r"(dir));
     uint32_t cr0;
-    asm volatile("mov %%cr0, %0": "=r"(cr0));
+    asm volatile("mov %%cr0, %0" : "=r"(cr0));
     cr0 |= 0x80000000;
-    asm volatile("mov %0, %%cr0": : "r"(cr0));
-
-    kprint("Paging enabled (Identity map 4MB)", GREEN, 1);
+    asm volatile("mov %0, %%cr0" : : "r"(cr0));
 }
 
 // Map a virtual address to a physical address in the first page table
 // Note: This is a very limited version for educational purposes
-void map_page(uint32_t virtual_addr, uint32_t physical_addr) {
+void map_page(uint32_t virtual_addr, uint32_t physical_addr)
+{
     uint32_t page_index = virtual_addr / 4096;
-    if (page_index < 1024) {
+    if (page_index < 1024)
+    {
         first_page_table[page_index] = physical_addr | 3;
         // Invalidate TLB for this address
         asm volatile("invlpg (%0)" ::"r"(virtual_addr) : "memory");
