@@ -2,7 +2,6 @@
 #define _STDLIB_H
 
 #include <stddef.h>
-#include <stdint.h>
 
 void itoa(int n, char* s);
 
