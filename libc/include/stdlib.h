@@ -16,5 +16,6 @@ void exit(int status);
 int execve(const char *path, char *const argv[], char *const envp[]);
 int getpid();
 void yield();
+void print(const char *str);
 
 #endif

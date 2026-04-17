@@ -10,6 +10,7 @@
 struct mupixfs_header {
     uint64_t magic;
     uint32_t num_files;
+    uint32_t image_size;
 } __attribute__((packed));
 
 struct mupixfs_entry {

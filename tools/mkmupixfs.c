@@ -10,6 +10,7 @@
 struct mupixfs_header {
     uint64_t magic;
     uint32_t num_files;
+    uint32_t image_size;
 };
 
 struct mupixfs_entry {
@@ -36,6 +37,7 @@ int main(int argc, char *argv[]) {
     struct mupixfs_header header;
     header.magic = MUPIXFS_MAGIC;
     header.num_files = num_files;
+    header.image_size = 0; // Will update later
     fwrite(&header, sizeof(header), 1, out);
 
     struct mupixfs_entry *entries = calloc(num_files, sizeof(struct mupixfs_entry));
@@ -62,18 +64,26 @@ int main(int argc, char *argv[]) {
         if (base_name) base_name++;
         else base_name = input_filename;
 
+        memset(entries[i].name, 0, MAX_FILENAME);
         strncpy(entries[i].name, base_name, MAX_FILENAME - 1);
         entries[i].offset = current_offset;
         entries[i].size = st.st_size;
 
         char *buffer = malloc(st.st_size);
-        fread(buffer, st.st_size, 1, in);
+        if (fread(buffer, st.st_size, 1, in) != 1 && st.st_size > 0) {
+            perror("Error reading input file");
+            return 1;
+        }
         fwrite(buffer, st.st_size, 1, out);
         free(buffer);
 
         current_offset += st.st_size;
         fclose(in);
     }
+
+    header.image_size = current_offset;
+    fseek(out, 0, SEEK_SET);
+    fwrite(&header, sizeof(header), 1, out);
 
     fseek(out, entries_pos, SEEK_SET);
     fwrite(entries, sizeof(struct mupixfs_entry), num_files, out);

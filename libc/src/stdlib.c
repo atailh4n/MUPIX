@@ -1,10 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Forward declarations of kernel functions
-extern void *kmalloc(size_t size);
-extern void kfree(void *ptr);
-
 void itoa(int n, char* s) {
     int i, sign;
 
@@ -18,7 +14,6 @@ void itoa(int n, char* s) {
         s[i++] = '-';
     s[i] = '\0';
 
-    // Reverse the string
     int j, k;
     char temp;
     for (j = 0, k = strlen(s) - 1; j < k; j++, k--) {
@@ -28,10 +23,12 @@ void itoa(int n, char* s) {
     }
 }
 
+// User-mode malloc/free (placeholders for now)
 void *malloc(size_t size) {
-    return kmalloc(size);
+    (void)size;
+    return NULL;
 }
 
 void free(void *ptr) {
-    kfree(ptr);
+    (void)ptr;
 }

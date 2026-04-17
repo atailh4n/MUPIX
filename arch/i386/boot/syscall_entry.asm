@@ -22,15 +22,7 @@ isr_syscall:
     call syscall_handler
     add esp, 4
 
-    ; Return value is in eax, and we want it to be restored by popad
-    ; Actually, popad restores eax from the stack. So we need to overwrite 
-    ; the saved eax on the stack.
-    mov [esp + 44], eax ; eax is at esp + 44 (gs, fs, es, ds, edi, esi, ebp, esp_old, ebx, edx, ecx, eax)
-    ; wait, pushad order: EAX, ECX, EDX, EBX, original ESP, EBP, ESI, EDI
-    ; so [esp] = gs, [esp+4] = fs, [esp+8] = es, [esp+12] = ds
-    ; [esp+16] = edi, [esp+20] = esi, [esp+24] = ebp, [esp+28] = esp, [esp+32] = ebx, [esp+36] = edx, [esp+40] = ecx, [esp+44] = eax
-    ; Correct.
-
+    ; Restore registers. EAX might have been changed by syscall_handler in the regs struct on stack.
     pop gs
     pop fs
     pop es

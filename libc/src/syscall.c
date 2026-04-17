@@ -30,3 +30,7 @@ int getpid() {
 void yield() {
     syscall(3, 0, 0, 0);
 }
+
+void print(const char *str) {
+    syscall(1, (uint32_t)str, 7, 0); // 7 is light gray
+}

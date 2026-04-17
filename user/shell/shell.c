@@ -59,24 +59,24 @@ void shell_execute_command(char *cmd)
     }
     else if (strcmp(cmd, "test") == 0)
     {
-        kprint("Testing malloc/free pattern...", YELLOW, 1);
-        void *p1 = malloc(128);
-        void *p2 = malloc(256);
-        void *p3 = malloc(64);
+        kprint("Testing kmalloc/kfree pattern...", YELLOW, 1);
+        void *p1 = kmalloc(128);
+        void *p2 = kmalloc(256);
+        void *p3 = kmalloc(64);
         kprint("Allocated 3 blocks. Map:", WHITE_COLOR, 1);
         print_memory_map();
 
         kprint("Freeing middle block...", YELLOW, 1);
-        free(p2);
+        kfree(p2);
         print_memory_map();
 
         kprint("Allocating again (should fit in gap)...", YELLOW, 1);
-        void *p4 = malloc(100);
+        void *p4 = kmalloc(100);
         print_memory_map();
 
-        free(p1);
-        free(p3);
-        free(p4);
+        kfree(p1);
+        kfree(p3);
+        kfree(p4);
         kprint("All freed. Map:", WHITE_COLOR, 1);
         print_memory_map();
     }
