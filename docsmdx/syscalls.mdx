@@ -7,6 +7,7 @@ MUPIX uses a simple Syscall ABI based on the `int 0x80` software interrupt.
 - **Interrupt**: `int 0x80`
 - **Syscall Number**: Passed in the `EAX` register.
 - **Arguments**: Passed in `EBX`, `ECX`, and `EDX`.
+- **Return Value**: Returned in the `EAX` register.
 
 ## Available Syscalls
 
@@ -15,7 +16,15 @@ MUPIX uses a simple Syscall ABI based on the `int 0x80` software interrupt.
 | 1 | `sys_print` | Prints a string to the screen. |
 | 2 | `sys_clear` | Clears the terminal. |
 | 3 | `sys_yield` | Yields the CPU to the next task. |
+| 4 | `sys_fork` | Creates a duplicate process. |
+| 5 | `sys_exit` | Terminates the current process. |
+| 6 | `sys_execve` | Executes an ELF file from MUPIXFS. |
+| 7 | `sys_getpid` | Returns the current Process ID. |
+
+## Safe Data Transfer
+
+The kernel provides `copy_from_user` to safely copy data from user space to kernel space, ensuring that user processes cannot trick the kernel into reading from restricted memory areas.
 
 ## Implementation
 
-The syscall entry point is in `arch/i386/boot/syscall_entry.asm`, which calls the C dispatcher in `arch/i386/kernel/syscall.c`. This separation allows for architecture-independent syscall logic.
+The syscall entry point is in `arch/i386/boot/syscall_entry.asm`. It saves all user registers on the stack and calls `syscall_handler` in `arch/i386/kernel/syscall.c`.

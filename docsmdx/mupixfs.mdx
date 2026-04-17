@@ -1,0 +1,23 @@
+# MUPIXFS v1
+
+MUPIXFS is a simple, flat, read-only filesystem used by MUPIX to store system files and user applications.
+
+## File Format
+
+A MUPIXFS image consists of:
+1. **Header**: Magic number (`MUPIXFS1`) and the number of files.
+2. **File Entries**: A fixed-size entry for each file, containing the filename, offset within the image, and file size.
+3. **Data**: The actual content of the files.
+
+## Host Tools
+
+The `mkmupixfs` tool (found in `tools/`) is used to create MUPIXFS images from a set of files on the host system.
+
+Usage:
+```bash
+./tools/mkmupixfs output.img file1 file2 ...
+```
+
+## Kernel Integration
+
+The kernel locates the MUPIXFS image via Multiboot modules. During initialization, the `mupixfs_init()` function parses the header. Files can then be loaded using `mupixfs_load_file()`.

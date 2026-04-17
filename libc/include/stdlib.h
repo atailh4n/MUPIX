@@ -6,11 +6,15 @@
 
 void itoa(int n, char *s);
 
-// Standard memory allocation functions
-// In MUPIX, these currently call kmalloc/kfree
 void *malloc(size_t size);
 void free(void *ptr);
 
-void syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);
+uint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);
+
+int fork();
+void exit(int status);
+int execve(const char *path, char *const argv[], char *const envp[]);
+int getpid();
+void yield();
 
 #endif
