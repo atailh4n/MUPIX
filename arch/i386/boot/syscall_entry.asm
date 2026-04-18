@@ -1,29 +1,32 @@
 bits 32
 
 global isr_syscall
-extern syscall_dispatch
+extern syscall_handler
 
 isr_syscall:
-    ; The user's example was very simple. 
-    ; For a real syscall, we should save registers.
-    ; But I'll follow the user's "Keep it stupid simple" and their example.
-    
-    push ebp
-    mov ebp, esp
+    push 0          ; Dummy error code
+    push 0x80       ; Syscall interrupt number
+    pushad
+    push ds
+    push es
+    push fs
+    push gs
 
-    ; In our ABI:
-    ; eax = syscall number
-    ; ebx = arg1
-    ; ecx = arg2
-    ; edx = arg3
-    
-    ; syscall_dispatch(eax, ebx, ecx, edx)
-    push edx
-    push ecx
-    push ebx
-    push eax
-    call syscall_dispatch
-    add esp, 16
+    mov ax, 0x10    ; Kernel data segment
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
 
-    pop ebp
+    push esp        ; Pass pointer to registers to syscall_handler
+    call syscall_handler
+    add esp, 4
+
+    ; Restore registers. EAX might have been changed by syscall_handler in the regs struct on stack.
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popad
+    add esp, 8      ; Clean up error code and int number
     iretd

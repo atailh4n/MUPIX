@@ -16,6 +16,13 @@ struct multiboot_info {
 typedef struct multiboot_info multiboot_info_t;
 
 typedef struct {
+    unsigned int mod_start;
+    unsigned int mod_end;
+    unsigned int string;
+    unsigned int reserved;
+} __attribute__((packed)) multiboot_module_t;
+
+typedef struct {
     unsigned int size;
     unsigned int base_addr_low;
     unsigned int base_addr_high;

@@ -4,6 +4,27 @@
 #include <arch/keyboard.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <kernel/task.h>
+#include <kernel/fs.h>
+#include <kernel/elf.h>
+
+void init_wrapper() {
+    size_t size;
+    void *elf_data = mupixfs_load_file("init", &size);
+    if (!elf_data) {
+        kprint("Kernel: init not found in MUPIXFS", RED, 1);
+        while(1) task_yield();
+    }
+
+    void *entry_point;
+    if (elf_load(elf_data, &entry_point) < 0) {
+        kprint("Kernel: failed to load init ELF", RED, 1);
+        while(1) task_yield();
+    }
+
+    kprint("Kernel: Starting definit...", GREEN, 1);
+    enter_user_mode(entry_point);
+}
 
 void kmain(void)
 {
@@ -12,15 +33,15 @@ void kmain(void)
     tty_puts("[KokKernel Version 0.3]\n");
     tty_puts("Ata Ilhan Kokturk - 2023-2026\n");
 
-    // Start the shell
-    shell_init();
+    // Spawn the init process
+    task_create(init_wrapper);
 
     while (1)
     {
-        char c = tty_getc();
-        if (c != 0) {
-            shell_putc(c);
-        }
+        // The kernel main loop can now just handle system-wide tasks
+        // or just idle. 
+        // For now, let's keep it responsive to keyboard for the shell if it was still here,
+        // but shell should be a user process eventually.
         arch_idle();
     }
 }

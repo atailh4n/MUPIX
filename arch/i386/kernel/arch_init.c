@@ -29,6 +29,18 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     // Initialize Memory Manager
     memory_init((void *)mb_info);
 
+    // Initialize Tasks
+    extern void task_init();
+    task_init();
+
+    // Initialize MUPIXFS
+    if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)
+    {
+        extern void mupixfs_init(void *mmap_addr);
+        multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
+        mupixfs_init((void *)mod->mod_start);
+    }
+
     // Call generic kernel main
     extern void kmain(void);
     kmain();

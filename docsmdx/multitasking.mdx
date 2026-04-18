@@ -1,19 +1,30 @@
 # Multitasking and Context Switching
 
-MUPIX implements a "stupid simple" cooperative multitasking system.
+MUPIX implements a preemptive Round Robin multitasking system.
 
 ## Context Switch
 
 A context switch is the process of saving the state (registers) of the current task and loading the state of the next one. 
 
 In MUPIX, this is handled by:
-1. **`task_yield()`**: The C function that decides which task to run next.
-2. **`switch_to_task()`**: An assembly function in `arch/i386/boot/switch.asm` that performs the actual stack swap and register restoration.
+1. **`task_yield()`**: Decides which task to run next and performs the switch.
+2. **`switch_to_task()`**: An assembly function that performs the stack swap and register restoration.
+
+## Preemption
+
+MUPIX uses the Programmable Interval Timer (PIT) to trigger periodic interrupts. The timer interrupt handler calls `task_yield()`, which causes the current task to be suspended and the next task in the circular queue to be run. This ensures that no single task can hog the CPU.
+
+## Process Management
+
+MUPIX supporting standard process management syscalls:
+- **`fork()`**: Creates a new process by duplicating the calling process.
+- **`execve()`**: Replaces the current process image with a new one from an ELF file.
+- **`exit()`**: Terminates the current process.
 
 ## Ring 0 vs Ring 3
 
-- **Ring 0 (Kernel Mode)**: Has full access to hardware. The MUPIX kernel and all initial tasks run here.
-- **Ring 3 (User Mode)**: Restricted access. MUPIX has GDT entries for Ring 3 and a function `enter_user_mode()` to transition to it.
+- **Ring 0 (Kernel Mode)**: Has full access to hardware. The MUPIX kernel runs here.
+- **Ring 3 (User Mode)**: Restricted access. User applications (loaded via `execve`) run here.
 
 ## Privilege Transitions
 

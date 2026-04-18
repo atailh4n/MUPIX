@@ -10,10 +10,15 @@ CFLAGS = $(ARCH_CFLAGS) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -W
 ASFLAGS = $(ARCH_ASFLAGS)
 LDFLAGS = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
+USER_CFLAGS = -m32 -fno-stack-protector -fno-builtin -nostdinc -fno-pie -ffreestanding -Ilibc/include
+USER_LDFLAGS = -m elf_i386 -T user/user.ld
+
 KERNEL_OBJS = \
 	kernel/main.o \
 	kernel/mm/memorymgr.o \
 	kernel/tty.o \
+	kernel/fs/mupixfs.o \
+	kernel/process/elf.o \
 	user/shell/shell.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
@@ -21,10 +26,31 @@ KERNEL_OBJS = \
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 
-all: kernel.bin
+LIBC_USER_OBJS = \
+	libc/src/string.o \
+	libc/src/stdlib.o \
+	libc/src/syscall.o \
+	libc/src/crt0.o
+
+all: kernel.bin mupixfs.img
 
 kernel.bin: $(OBJS)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
+
+mupixfs.img: tools/mkmupixfs user/init/init
+	./tools/mkmupixfs $@ user/init/init
+
+user/init/init: user/init/init.o $(LIBC_USER_OBJS)
+	$(LD) $(USER_LDFLAGS) -o $@ $(LIBC_USER_OBJS) user/init/init.o
+
+user/init/init.o: user/init/init.c
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+libc/src/crt0.o: libc/src/crt0.asm
+	$(AS) $(ASFLAGS) $< -o $@
+
+tools/mkmupixfs: tools/mkmupixfs.c
+	$(CC) -O2 $< -o $@
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -33,4 +59,4 @@ kernel.bin: $(OBJS)
 	$(AS) $(ASFLAGS) $< -o $@
 
 clean:
-	rm -f $(OBJS) kernel.bin
+	rm -f $(OBJS) kernel.bin tools/mkmupixfs mupixfs.img user/init/init user/init/init.o libc/src/crt0.o
