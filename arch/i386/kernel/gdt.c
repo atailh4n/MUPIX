@@ -8,7 +8,8 @@ struct gdt_entry ldt[3];
 extern void gdt_flush(uint32_t);
 extern void tss_flush();
 
-void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
+void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)
+{
     gdt[num].base_low = (base & 0xFFFF);
     gdt[num].base_middle = (base >> 16) & 0xFF;
     gdt[num].base_high = (base >> 24) & 0xFF;
@@ -20,7 +21,8 @@ void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, ui
     gdt[num].access = access;
 }
 
-void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran) {
+void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)
+{
     ldt[num].base_low = (base & 0xFFFF);
     ldt[num].base_middle = (base >> 16) & 0xFF;
     ldt[num].base_high = (base >> 24) & 0xFF;
@@ -32,14 +34,16 @@ void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, ui
     ldt[num].access = access;
 }
 
-void write_tss(int32_t num, uint16_t ss0, uint32_t esp0) {
-    uint32_t base = (uint32_t) &tss;
+void write_tss(int32_t num, uint16_t ss0, uint32_t esp0)
+{
+    uint32_t base = (uint32_t)&tss;
     uint32_t limit = base + sizeof(tss);
 
     gdt_set_gate(num, base, limit, 0xE9, 0x00);
 
-    for(int i = 0; i < sizeof(tss); i++) {
-        ((uint8_t*)&tss)[i] = 0;
+    for (int i = 0; i < sizeof(tss); i++)
+    {
+        ((uint8_t *)&tss)[i] = 0;
     }
 
     tss.ss0 = ss0;
@@ -48,15 +52,17 @@ void write_tss(int32_t num, uint16_t ss0, uint32_t esp0) {
     tss.ss = tss.ds = tss.es = tss.fs = tss.gs = 0x13;
 }
 
-void ldt_init() {
-    ldt_set_gate(0, 0, 0, 0, 0); // Null
+void ldt_init()
+{
+    ldt_set_gate(0, 0, 0, 0, 0);                // Null
     ldt_set_gate(1, 0, 0xFFFFFFFF, 0xFA, 0xCF); // User Code (re-defined in LDT)
     ldt_set_gate(2, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User Data (re-defined in LDT)
 
-    asm volatile("lldt %%ax" : : "a" (0x30)); // 0x30 is index 6
+    asm volatile("lldt %%ax" : : "a"(0x30)); // 0x30 is index 6
 }
 
-void gdt_init() {
+void gdt_init()
+{
     gp.limit = (sizeof(struct gdt_entry) * 7) - 1;
     gp.base = (uint32_t)&gdt;
 
@@ -65,9 +71,9 @@ void gdt_init() {
     gdt_set_gate(2, 0, 0xFFFFFFFF, 0x92, 0xCF); // Data segment
     gdt_set_gate(3, 0, 0xFFFFFFFF, 0xFA, 0xCF); // User mode code segment
     gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User mode data segment
-    
+
     write_tss(5, 0x10, 0x0); // TSS
-    
+
     gdt_set_gate(6, (uint32_t)&ldt, (sizeof(struct gdt_entry) * 3) - 1, 0x82, 0x40); // LDT
 
     gdt_flush((uint32_t)&gp);
@@ -75,6 +81,7 @@ void gdt_init() {
     ldt_init();
 }
 
-void tss_set_stack(uint32_t stack) {
+void tss_set_stack(uint32_t stack)
+{
     tss.esp0 = stack;
 }

@@ -10,12 +10,12 @@ void tty_init()
     tty_puts("TTY Initialized\n");
 }
 
-void tty_putc(char c)
+void tty_putc(const char c)
 {
     serial_write_char(c);
 }
 
-void tty_puts(char *s)
+void tty_puts(const char *s)
 {
     for (int i = 0; s[i] != '\0'; i++)
     {

@@ -1,7 +1,8 @@
 #ifndef _ARCH_I386_MULTIBOOT_H
 #define _ARCH_I386_MULTIBOOT_H
 
-struct multiboot_info {
+struct multiboot_info
+{
     unsigned int flags;
     unsigned int mem_lower;
     unsigned int mem_upper;
@@ -15,14 +16,16 @@ struct multiboot_info {
 } __attribute__((packed));
 typedef struct multiboot_info multiboot_info_t;
 
-typedef struct {
-    unsigned int mod_start;
-    unsigned int mod_end;
-    unsigned int string;
-    unsigned int reserved;
-} __attribute__((packed)) multiboot_module_t;
+typedef struct multiboot_module
+{
+    uint32_t mod_start;
+    uint32_t mod_end;
+    uint32_t cmdline;
+    uint32_t pad;
+} multiboot_module_t;
 
-typedef struct {
+typedef struct
+{
     unsigned int size;
     unsigned int base_addr_low;
     unsigned int base_addr_high;

@@ -12,8 +12,18 @@ typedef struct MemoryBlock
     struct MemoryBlock *next;
 } MemoryBlock;
 
+typedef struct
+{
+    uint32_t start;
+    uint32_t end;
+} region_t;
+
+#define MAX_REGIONS 32
+static region_t regions[MAX_REGIONS];
+static int region_count = 0;
+
 // Initialization
-void memory_init(void* arch_data);
+void memory_init(void *arch_data);
 
 // Kernel Heap Allocator (First-Fit)
 void *kmalloc(size_t size);

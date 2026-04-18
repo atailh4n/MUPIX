@@ -8,18 +8,23 @@
 #include <kernel/fs.h>
 #include <kernel/elf.h>
 
-void init_wrapper() {
+void init_wrapper()
+{
     size_t size;
     void *elf_data = mupixfs_load_file("init", &size);
-    if (!elf_data) {
+    if (!elf_data)
+    {
         kprint("Kernel: init not found in MUPIXFS", RED, 1);
-        while(1) task_yield();
+        while (1)
+            task_yield();
     }
 
     void *entry_point;
-    if (elf_load(elf_data, &entry_point) < 0) {
+    if (elf_load(elf_data, &entry_point) < 0)
+    {
         kprint("Kernel: failed to load init ELF", RED, 1);
-        while(1) task_yield();
+        while (1)
+            task_yield();
     }
 
     kprint("Kernel: Starting definit...", GREEN, 1);
@@ -30,8 +35,9 @@ void kmain(void)
 {
     tty_init();
     tty_puts("Kernel loaded.\n");
-    tty_puts("[KokKernel Version 0.3]\n");
-    tty_puts("Ata Ilhan Kokturk - 2023-2026\n");
+    tty_puts("[MUPIX - Rooty]\n");
+    kprint("[MUPIX - Rooty]", WHITE_COLOR, 1);
+    kprint("Ata Ilhan Kokturk, GNUv2", WHITE_COLOR, 1);
 
     // Spawn the init process
     task_create(init_wrapper);
@@ -39,7 +45,7 @@ void kmain(void)
     while (1)
     {
         // The kernel main loop can now just handle system-wide tasks
-        // or just idle. 
+        // or just idle.
         // For now, let's keep it responsive to keyboard for the shell if it was still here,
         // but shell should be a user process eventually.
         arch_idle();

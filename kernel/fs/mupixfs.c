@@ -1,40 +1,77 @@
 #include <kernel/fs.h>
 #include <string.h>
 #include <arch/vga.h>
+#include <kernel/tty.h>
 #include <stdlib.h>
 
 static void *mupixfs_base = NULL;
 static struct mupixfs_header *header = NULL;
 static struct mupixfs_entry *entries = NULL;
 
-void mupixfs_init(void *mmap_addr) {
+void mupixfs_init(void *mmap_addr)
+{
     mupixfs_base = mmap_addr;
-    header = (struct mupixfs_header *)mupixfs_base;
+    header = (struct mupixfs_header *)mmap_addr;
 
-    if (header->magic != MUPIXFS_MAGIC) {
-        kprint("MUPIXFS: Invalid magic", RED, 1);
-        header = NULL;
+    // MAGIC KONTROLÜ (Bu 0x58465331 çıkmalı demiştik)
+    if (header->magic != MUPIXFS_MAGIC)
+    {
+        kprint("FATAL: MUPIXFS MAGIC MISMATCH!", RED, 1);
         return;
     }
 
-    uint8_t *base = (uint8_t *)mupixfs_base;
-    entries = (struct mupixfs_entry *)(base + sizeof(struct mupixfs_header));
-    kprint("MUPIXFS: Initialized", GREEN, 1);
+    // GÜVENLİ POINTER HESABI
+    // sizeof(header) yerine manuel 16 byte ekleyelim (8 magic + 4 num + 4 size)
+    uint8_t *ptr = (uint8_t *)mmap_addr;
+    entries = (struct mupixfs_entry *)(ptr + 16);
+
+    kprint("Entry Size: ", WHITE_COLOR, 0);
+    kprint_hex(sizeof(struct mupixfs_entry), WHITE_COLOR);
+
+    char *first_file_name = (char *)((uint8_t *)mmap_addr + 16);
+
+    kprint("Manual Name Check: [", WHITE_COLOR, 0);
+    kprint(first_file_name, WHITE_COLOR, 0); // Burası "init" yazmalı!
+    kprint("]\n", WHITE_COLOR, 1);
+
+    // KRİTİK DEBUG
+    // Eğer burada devasa bir sayı görüyorsan, imaj yanlış oluşturulmuştur.
+    kprint("File count: ", WHITE_COLOR, 0);
+    kprint_hex(header->num_files, WHITE_COLOR);
 }
 
-void *mupixfs_load_file(const char *name, size_t *size) {
-    if (!header) return NULL;
+void *mupixfs_load_file(const char *name, size_t *size)
+{
+    if (!header)
+        return NULL;
 
     uint8_t *base = (uint8_t *)mupixfs_base;
 
-    for (uint32_t i = 0; i < header->num_files; i++) {
-        if (strcmp(entries[i].name, name) == 0) {
+    for (uint32_t i = 0; i < header->num_files; i++)
+    {
+        // Debug: İsimleri ve uzunlukları karşılaştıralım
+        tty_puts("Checking: [");
+        tty_puts(entries[i].name);
+        tty_puts("] against [");
+        tty_puts((char *)name);
+        tty_puts("]\n");
+
+        tty_puts("Entries Pointer Check: ");
+        tty_puts((uint32_t)entries);
+        tty_puts("\nFirst Name in Load: ");
+        tty_puts(entries[0].name);
+        tty_puts("\n");
+
+        if (strcmp(entries[i].name, name) == 0)
+        {
             // Security check: ensure the file data is within the image
-            if (entries[i].offset + entries[i].size > header->image_size) {
+            if (entries[i].offset + entries[i].size > header->image_size)
+            {
                 kprint("MUPIXFS: File boundary overflow", RED, 1);
                 return NULL;
             }
-            if (size) *size = entries[i].size;
+            if (size)
+                *size = entries[i].size;
             return (void *)(base + entries[i].offset);
         }
     }

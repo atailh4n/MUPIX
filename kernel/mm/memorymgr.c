@@ -1,5 +1,6 @@
 #include "kernel/memorymgr.h"
 #include "stdlib.h"
+#include "kernel/tty.h"
 #include "arch/vga.h"
 #include "arch/multiboot.h"
 #include "stdio.h"
@@ -14,16 +15,18 @@ extern uint32_t kernel_end_final;
 static void debug_print_u32(const char *label, uint32_t val)
 {
     char buf[32];
-    kprint(label, WHITE_COLOR, 0);
-    kprint(": 0x", WHITE_COLOR, 0);
+    tty_puts(label);
+    tty_puts(": 0x");
     itoa(val, buf);
-    kprint(buf, WHITE_COLOR, 1);
+    tty_puts(buf);
 }
 
 static void panic(const char *msg)
 {
-    kprint("[KERNEL PANIC] ", RED, 0);
-    kprint(msg, RED, 1);
+    tty_puts("[KERNEL PANIC] ");
+    tty_puts(msg);
+    asm volatile("cli");
+    asm volatile("hlt");
     while (1)
     {
     }
@@ -31,93 +34,148 @@ static void panic(const char *msg)
 
 // ---------------- INIT ----------------
 
+static void add_region(uint32_t start, uint32_t end)
+{
+    if (region_count >= MAX_REGIONS)
+        return;
+
+    regions[region_count].start = start;
+    regions[region_count].end = end;
+    region_count++;
+}
+
+static void exclude_region(uint32_t ex_start, uint32_t ex_end)
+{
+    for (int i = 0; i < region_count; i++)
+    {
+        uint32_t r_start = regions[i].start;
+        uint32_t r_end = regions[i].end;
+
+        // no overlap
+        if (ex_end <= r_start || ex_start >= r_end)
+            continue;
+
+        // FULL COVER
+        if (ex_start <= r_start && ex_end >= r_end)
+        {
+            regions[i] = regions[--region_count];
+            i--;
+            continue;
+        }
+
+        // LEFT CUT
+        if (ex_start <= r_start)
+        {
+            regions[i].start = ex_end;
+            continue;
+        }
+
+        // RIGHT CUT
+        if (ex_end >= r_end)
+        {
+            regions[i].end = ex_start;
+            continue;
+        }
+
+        // SPLIT
+        if (region_count >= MAX_REGIONS)
+            return;
+
+        region_t newr = {ex_end, r_end};
+
+        regions[i].end = ex_start;
+        regions[region_count++] = newr;
+    }
+}
+
 void memory_init(void *arch_data)
 {
     multiboot_info_t *mbi = (multiboot_info_t *)arch_data;
+    extern uint32_t end;
 
-    kprint("Initializing memory manager...", YELLOW, 1);
+    region_count = 0;
 
-    // DEBUG: multiboot info
-    debug_print_u32("MBI flags", mbi->flags);
-    debug_print_u32("MMap addr", mbi->mmap_addr);
-    debug_print_u32("MMap length", mbi->mmap_length);
+    mmap_entry_t *mmap = (mmap_entry_t *)mbi->mmap_addr;
+    uint32_t mmap_limit = mbi->mmap_addr + mbi->mmap_length;
 
-    if (!(mbi->flags & (1 << 6)))
+    // 1. Tüm usable regionları ekle
+    while ((uint32_t)mmap < mmap_limit)
     {
-        panic("Multiboot mmap not provided!");
-    }
-
-    mmap_entry_t *mmap = (mmap_entry_t *)(uint32_t)mbi->mmap_addr;
-    uint32_t mmap_end = mbi->mmap_addr + mbi->mmap_length;
-
-    MemoryBlock *last = NULL;
-
-    uint32_t heap_start_threshold = (kernel_end_final + 0xFFF) & ~0xFFF;
-
-    while ((uint32_t)mmap < mmap_end)
-    {
-        debug_print_u32("Region base", mmap->base_addr_low);
-        debug_print_u32("Region len", mmap->length_low);
-        debug_print_u32("Region type", mmap->type);
-
-        // usable RAM
         if (mmap->type == 1)
         {
-            uint32_t region_start = mmap->base_addr_low;
-            uint32_t region_end = region_start + mmap->length_low;
+            uint32_t start = mmap->base_addr_low;
+            uint32_t end = start + mmap->length_low;
 
-            // If the region ends before the kernel heap starts, skip it
-            if (region_end <= heap_start_threshold)
+            if (end > 0x100000)
             {
-                // Go to next mmap entry
-            }
-            else
-            {
-                // If the region starts before our kernel but ends after it,
-                // we shrink the region to start at the threshold.
-                if (region_start < heap_start_threshold)
-                {
-                    region_start = heap_start_threshold;
-                }
-
-                // Force 4-byte alignment
-                region_start = (region_start + 3) & ~3;
-
-                // If there is still space left in the region after shrinking
-                if (region_end > region_start + sizeof(MemoryBlock) + 1024)
-                {
-                    MemoryBlock *block = (MemoryBlock *)region_start;
-                    block->size = (region_end - region_start - sizeof(MemoryBlock)) & ~3;
-                    block->is_free = 1;
-                    block->next = NULL;
-
-                    if (!free_list)
-                    {
-                        free_list = block;
-                    }
-                    else
-                    {
-                        last->next = block;
-                    }
-                    last = block;
-                    heap_initialized = 1;
-                }
+                if (start < 0x100000)
+                    start = 0x100000;
+                add_region(start, end);
             }
         }
-
-        // SAFE STEP (fix corrupted mmap crash risk)
-        if (mmap->size == 0)
-            break;
 
         mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + 4);
     }
 
-    if (!free_list)
+    // 2. EXCLUDE ET (DOĞRU ŞEKİLDE)
+
+    uint32_t k_end = ((uint32_t)&end + 0xFFF) & ~0xFFF;
+
+    exclude_region(0, 0x100000);     // low mem
+    exclude_region(0x100000, k_end); // kernel
+
+    // MBI + mmap (HACK: geniş tut)
+    uint32_t mbi_start = (uint32_t)mbi;
+    exclude_region(mbi_start, mbi_start + 0x10000);
+
+    exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);
+
+    // MODULES STRUCT
+    if (mbi->flags & (1 << 3))
     {
-        panic("No usable heap region found!");
+        uint32_t mods_start = mbi->mods_addr;
+        uint32_t mods_end = mods_start + mbi->mods_count * sizeof(multiboot_module_t);
+        exclude_region(mods_start, mods_end);
+
+        multiboot_module_t *m = (multiboot_module_t *)mods_start;
+
+        for (uint32_t i = 0; i < mbi->mods_count; i++)
+        {
+            exclude_region(m[i].mod_start, m[i].mod_end);
+
+            // cmdline string de koru
+            if (m[i].cmdline)
+                exclude_region(m[i].cmdline, m[i].cmdline + 256);
+        }
     }
 
-    kprint("Memory manager initialized", GREEN, 1);
+    // 3. Heap listesine çevir
+    free_list = NULL;
+    MemoryBlock *last = NULL;
+
+    for (int i = 0; i < region_count; i++)
+    {
+        uint32_t r_start = (regions[i].start + 15) & ~15;
+        uint32_t r_end = regions[i].end & ~15;
+
+        if (r_end - r_start < sizeof(MemoryBlock) + 1024)
+            continue;
+
+        MemoryBlock *block = (MemoryBlock *)r_start;
+
+        block->size = r_end - r_start - sizeof(MemoryBlock);
+        block->is_free = 1;
+        block->next = NULL;
+
+        if (!free_list)
+            free_list = block;
+        else
+            last->next = block;
+
+        last = block;
+    }
+
+    heap_initialized = 1;
 }
 
 // ---------------- KMALLOC ----------------
@@ -157,10 +215,7 @@ void *kmalloc(size_t size)
             curr->is_free = 0;
 
             void *ptr = (uint8_t *)curr + sizeof(MemoryBlock);
-
-            // DEBUG
-            kprint("[kmalloc] alloc @ ", WHITE_COLOR, 0);
-            debug_print_u32("", (uint32_t)ptr);
+            debug_print_u32("[kmalloc] alloc @ ", (uint32_t)ptr);
 
             return ptr;
         }
