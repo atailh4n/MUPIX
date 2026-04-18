@@ -24,7 +24,7 @@ void mupixfs_init(void *mmap_addr)
     }
 
     // GÜVENLİ POINTER HESABI
-    // sizeof(header) yerine manuel 16 byte ekleyelim (4 magic + 8 null)
+    // sizeof(header) = 12 bytes (4 magic + 4 num_files + 4 image_size)
     uint8_t *ptr = (uint8_t *)mmap_addr;
     entries = (struct mupixfs_entry *)(ptr + 12);
 

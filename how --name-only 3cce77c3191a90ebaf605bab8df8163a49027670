@@ -1,0 +1,3629 @@
+[33mcommit 3cce77c3191a90ebaf605bab8df8163a49027670[m[33m ([m[1;34mgrafted[m[33m, [m[1;36mHEAD[m[33m -> [m[1;32mcto/goalfetch-the-latest-git-commits-then-fix-memory-corruption[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m, [m[1;32mmain[m[33m)[m
+Author: Ata İlhan Köktürk <atailhan2006@gmail.com>
+Date:   Sat Apr 18 21:17:45 2026 +0300
+
+    ptr arithmetic fix
+
+[1mdiff --git a/.gitignore b/.gitignore[m
+[1mnew file mode 100644[m
+[1mindex 0000000..3fbd8dc[m
+[1m--- /dev/null[m
+[1m+++ b/.gitignore[m
+[36m@@ -0,0 +1,57 @@[m
+[32m+[m[32m# Prerequisites[m
+[32m+[m[32m*.d[m
+[32m+[m
+[32m+[m[32m# Object files[m
+[32m+[m[32m*.o[m
+[32m+[m[32m*.ko[m
+[32m+[m[32m*.obj[m
+[32m+[m[32m*.elf[m
+[32m+[m
+[32m+[m[32m# Linker output[m
+[32m+[m[32m*.ilk[m
+[32m+[m[32m*.map[m
+[32m+[m[32m*.exp[m
+[32m+[m
+[32m+[m[32m# Precompiled Headers[m
+[32m+[m[32m*.gch[m
+[32m+[m[32m*.pch[m
+[32m+[m
+[32m+[m[32m# Libraries[m
+[32m+[m[32m*.lib[m
+[32m+[m[32m*.a[m
+[32m+[m[32m*.la[m
+[32m+[m[32m*.lo[m
+[32m+[m
+[32m+[m[32m# Shared objects (inc. Windows DLLs)[m
+[32m+[m[32m*.dll[m
+[32m+[m[32m*.so[m
+[32m+[m[32m*.so.*[m
+[32m+[m[32m*.dylib[m
+[32m+[m
+[32m+[m[32m# Executables[m
+[32m+[m[32m*.exe[m
+[32m+[m[32m*.out[m
+[32m+[m[32m*.app[m
+[32m+[m[32m*.i*86[m
+[32m+[m[32m*.x86_64[m
+[32m+[m[32m*.hex[m
+[32m+[m[32mkernel.bin[m
+[32m+[m[32m*.iso[m
+[32m+[m
+[32m+[m[32m# Debug files[m
+[32m+[m[32m*.dSYM/[m
+[32m+[m[32m*.su[m
+[32m+[m[32m*.idb[m
+[32m+[m[32m*.pdb[m
+[32m+[m
+[32m+[m[32m# Kernel Module Compile Results[m
+[32m+[m[32m*.mod*[m
+[32m+[m[32m*.cmd[m
+[32m+[m[32m.tmp_versions/[m
+[32m+[m[32mmodules.order[m
+[32m+[m[32mModule.symvers[m
+[32m+[m[32mMkfile.old[m
+[32m+[m[32mdkms.conf[m
+[32m+[m
+[32m+[m[32m# debug information files[m
+[32m+[m[32m*.dwo[m
+[1mdiff --git a/LICENSE b/LICENSE[m
+[1mnew file mode 100644[m
+[1mindex 0000000..d159169[m
+[1m--- /dev/null[m
+[1m+++ b/LICENSE[m
+[36m@@ -0,0 +1,339 @@[m
+[32m+[m[32m                    GNU GENERAL PUBLIC LICENSE[m
+[32m+[m[32m                       Version 2, June 1991[m
+[32m+[m
+[32m+[m[32m Copyright (C) 1989, 1991 Free Software Foundation, Inc.,[m
+[32m+[m[32m 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA[m
+[32m+[m[32m Everyone is permitted to copy and distribute verbatim copies[m
+[32m+[m[32m of this license document, but changing it is not allowed.[m
+[32m+[m
+[32m+[m[32m                            Preamble[m
+[32m+[m
+[32m+[m[32m  The licenses for most software are designed to take away your[m
+[32m+[m[32mfreedom to share and change it.  By contrast, the GNU General Public[m
+[32m+[m[32mLicense is intended to guarantee your freedom to share and change free[m
+[32m+[m[32msoftware--to make sure the software is free for all its users.  This[m
+[32m+[m[32mGeneral Public License applies to most of the Free Software[m
+[32m+[m[32mFoundation's software and to any other program whose authors commit to[m
+[32m+[m[32musing it.  (Some other Free Software Foundation software is covered by[m
+[32m+[m[32mthe GNU Lesser General Public License instead.)  You can apply it to[m
+[32m+[m[32myour programs, too.[m
+[32m+[m
+[32m+[m[32m  When we speak of free software, we are referring to freedom, not[m
+[32m+[m[32mprice.  Our General Public Licenses are designed to make sure that you[m
+[32m+[m[32mhave the freedom to distribute copies of free software (and charge for[m
+[32m+[m[32mthis service if you wish), that you receive source code or can get it[m
+[32m+[m[32mif you want it, that you can change the software or use pieces of it[m
+[32m+[m[32min new free programs; and that you know you can do these things.[m
+[32m+[m
+[32m+[m[32m  To protect your rights, we need to make restrictions that forbid[m
+[32m+[m[32manyone to deny you these rights or to ask you to surrender the rights.[m
+[32m+[m[32mThese restrictions translate to certain responsibilities for you if you[m
+[32m+[m[32mdistribute copies of the software, or if you modify it.[m
+[32m+[m
+[32m+[m[32m  For example, if you distribute copies of such a program, whether[m
+[32m+[m[32mgratis or for a fee, you must give the recipients all the rights that[m
+[32m+[m[32myou have.  You must make sure that they, too, receive or can get the[m
+[32m+[m[32msource code.  And you must show them these terms so they know their[m
+[32m+[m[32mrights.[m
+[32m+[m
+[32m+[m[32m  We protect your rights with two steps: (1) copyright the software, and[m
+[32m+[m[32m(2) offer you this license which gives you legal permission to copy,[m
+[32m+[m[32mdistribute and/or modify the software.[m
+[32m+[m
+[32m+[m[32m  Also, for each author's protection and ours, we want to make certain[m
+[32m+[m[32mthat everyone understands that there is no warranty for this free[m
+[32m+[m[32msoftware.  If the software is modified by someone else and passed on, we[m
+[32m+[m[32mwant its recipients to know that what they have is not the original, so[m
+[32m+[m[32mthat any problems introduced by others will not reflect on the original[m
+[32m+[m[32mauthors' reputations.[m
+[32m+[m
+[32m+[m[32m  Finally, any free program is threatened constantly by software[m
+[32m+[m[32mpatents.  We wish to avoid the danger that redistributors of a free[m
+[32m+[m[32mprogram will individually obtain patent licenses, in effect making the[m
+[32m+[m[32mprogram proprietary.  To prevent this, we have made it clear that any[m
+[32m+[m[32mpatent must be licensed for everyone's free use or not licensed at all.[m
+[32m+[m
+[32m+[m[32m  The precise terms and conditions for copying, distribution and[m
+[32m+[m[32mmodification follow.[m
+[32m+[m
+[32m+[m[32m                    GNU GENERAL PUBLIC LICENSE[m
+[32m+[m[32m   TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION[m
+[32m+[m
+[32m+[m[32m  0. This License applies to any program or other work which contains[m
+[32m+[m[32ma notice placed by the copyright holder saying it may be distributed[m
+[32m+[m[32munder the terms of this General Public License.  The "Program", below,[m
+[32m+[m[32mrefers to any such program or work, and a "work based on the Program"[m
+[32m+[m[32mmeans either the Program or any derivative work under copyright law:[m
+[32m+[m[32mthat is to say, a work containing the Program or a portion of it,[m
+[32m+[m[32meither verbatim or with modifications and/or translated into another[m
+[32m+[m[32mlanguage.  (Hereinafter, translation is included without limitation in[m
+[32m+[m[32mthe term "modification".)  Each licensee is addressed as "you".[m
+[32m+[m
+[32m+[m[32mActivities other than copying, distribution and modification are not[m
+[32m+[m[32mcovered by this License; they are outside its scope.  The act of[m
+[32m+[m[32mrunning the Program is not restricted, and the output from the Program[m
+[32m+[m[32mis covered only if its contents constitute a work based on the[m
+[32m+[m[32mProgram (independent of having been made by running the Program).[m
+[32m+[m[32mWhether that is true depends on what the Program does.[m
+[32m+[m
+[32m+[m[32m  1. You may copy and distribute verbatim copies of the Program's[m
+[32m+[m[32msource code as you receive it, in any medium, provided that you[m
+[32m+[m[32mconspicuously and appropriately publish on each copy an appropriate[m
+[32m+[m[32mcopyright notice and disclaimer of warranty; keep intact all the[m
+[32m+[m[32mnotices that refer to this License and to the absence of any warranty;[m
+[32m+[m[32mand give any other recipients of the Program a copy of this License[m
+[32m+[m[32malong with the Program.[m
+[32m+[m
+[32m+[m[32mYou may charge a fee for the physical act of transferring a copy, and[m
+[32m+[m[32myou may at your option offer warranty protection in exchange for a fee.[m
+[32m+[m
+[32m+[m[32m  2. You may modify your copy or copies of the Program or any portion[m
+[32m+[m[32mof it, thus forming a work based on the Program, and copy and[m
+[32m+[m[32mdistribute such modifications or work under the terms of Section 1[m
+[32m+[m[32mabove, provided that you also meet all of these conditions:[m
+[32m+[m
+[32m+[m[32m    a) You must cause the modified files to carry prominent notices[m
+[32m+[m[32m    stating that you changed the files and the date of any change.[m
+[32m+[m
+[32m+[m[32m    b) You must cause any work that you distribute or publish, that in[m
+[32m+[m[32m    whole or in part contains or is derived from the Program or any[m
+[32m+[m[32m    part thereof, to be licensed as a whole at no charge to all third[m
+[32m+[m[32m    parties under the terms of this License.[m
+[32m+[m
+[32m+[m[32m    c) If the modified program normally reads commands interactively[m
+[32m+[m[32m    when run, you must cause it, when started running for such[m
+[32m+[m[32m    interactive use in the most ordinary way, to print or display an[m
+[32m+[m[32m    announcement including an appropriate copyright notice and a[m
+[32m+[m[32m    notice that there is no warranty (or else, saying that you provide[m
+[32m+[m[32m    a warranty) and that users may redistribute the program under[m
+[32m+[m[32m    these conditions, and telling the user how to view a copy of this[m
+[32m+[m[32m    License.  (Exception: if the Program itself is interactive but[m
+[32m+[m[32m    does not normally print such an announcement, your work based on[m
+[32m+[m[32m    the Program is not required to print an announcement.)[m
+[32m+[m
+[32m+[m[32mThese requirements apply to the modified work as a whole.  If[m
+[32m+[m[32midentifiable sections of that work are not derived from the Program,[m
+[32m+[m[32mand can be reasonably considered independent and separate works in[m
+[32m+[m[32mthemselves, then this License, and its terms, do not apply to those[m
+[32m+[m[32msections when you distribute them as separate works.  But when you[m
+[32m+[m[32mdistribute the same sections as part of a whole which is a work based[m
+[32m+[m[32mon the Program, the distribution of the whole must be on the terms of[m
+[32m+[m[32mthis License, whose permissions for other licensees extend to the[m
+[32m+[m[32mentire whole, and thus to each and every part regardless of who wrote it.[m
+[32m+[m
+[32m+[m[32mThus, it is not the intent of this section to claim rights or contest[m
+[32m+[m[32myour rights to work written entirely by you; rather, the intent is to[m
+[32m+[m[32mexercise the right to control the distribution of derivative or[m
+[32m+[m[32mcollective works based on the Program.[m
+[32m+[m
+[32m+[m[32mIn addition, mere aggregation of another work not based on the Program[m
+[32m+[m[32mwith the Program (or with a work based on the Program) on a volume of[m
+[32m+[m[32ma storage or distribution medium does not bring the other work under[m
+[32m+[m[32mthe scope of this License.[m
+[32m+[m
+[32m+[m[32m  3. You may copy and distribute the Program (or a work based on it,[m
+[32m+[m[32munder Section 2) in object code or executable form under the terms of[m
+[32m+[m[32mSections 1 and 2 above provided that you also do one of the following:[m
+[32m+[m
+[32m+[m[32m    a) Accompany it with the complete corresponding machine-readable[m
+[32m+[m[32m    source code, which must be distributed under the terms of Sections[m
+[32m+[m[32m    1 and 2 above on a medium customarily used for software interchange; or,[m
+[32m+[m
+[32m+[m[32m    b) Accompany it with a written offer, valid for at least three[m
+[32m+[m[32m    years, to give any third party, for a charge no more than your[m
+[32m+[m[32m    cost of physically performing source distribution, a complete[m
+[32m+[m[32m    machine-readable copy of the corresponding source code, to be[m
+[32m+[m[32m    distributed under the terms of Sections 1 and 2 above on a medium[m
+[32m+[m[32m    customarily used for software interchange; or,[m
+[32m+[m
+[32m+[m[32m    c) Accompany it with the information you received as to the offer[m
+[32m+[m[32m    to distribute corresponding source code.  (This alternative is[m
+[32m+[m[32m    allowed only for noncommercial distribution and only if you[m
+[32m+[m[32m    received the program in object code or executable form with such[m
+[32m+[m[32m    an offer, in accord with Subsection b above.)[m
+[32m+[m
+[32m+[m[32mThe source code for a work means the preferred form of the work for[m
+[32m+[m[32mmaking modifications to it.  For an executable work, complete source[m
+[32m+[m[32mcode means all the source code for all modules it contains, plus any[m
+[32m+[m[32massociated interface definition files, plus the scripts used to[m
+[32m+[m[32mcontrol compilation and installation of the executable.  However, as a[m
+[32m+[m[32mspecial exception, the source code distributed need not include[m
+[32m+[m[32manything that is normally distributed (in either source or binary[m
+[32m+[m[32mform) with the major components (compiler, kernel, and so on) of the[m
+[32m+[m[32moperating system on which the executable runs, unless that component[m
+[32m+[m[32mitself accompanies the executable.[m
+[32m+[m
+[32m+[m[32mIf distribution of executable or object code is made by offering[m
+[32m+[m[32maccess to copy from a designated place, then offering equivalent[m
+[32m+[m[32maccess to copy the source code from the same place counts as[m
+[32m+[m[32mdistribution of the source code, even though third parties are not[m
+[32m+[m[32mcompelled to copy the source along with the object code.[m
+[32m+[m
+[32m+[m[32m  4. You may not copy, modify, sublicense, or distribute the Program[m
+[32m+[m[32mexcept as expressly provided under this License.  Any attempt[m
+[32m+[m[32motherwise to copy, modify, sublicense or distribute the Program is[m
+[32m+[m[32mvoid, and will automatically terminate your rights under this License.[m
+[32m+[m[32mHowever, parties who have received copies, or rights, from you under[m
+[32m+[m[32mthis License will not have their licenses terminated so long as such[m
+[32m+[m[32mparties remain in full compliance.[m
+[32m+[m
+[32m+[m[32m  5. You are not required to accept this License, since you have not[m
+[32m+[m[32msigned it.  However, nothing else grants you permission to modify or[m
+[32m+[m[32mdistribute the Program or its derivative works.  These actions are[m
+[32m+[m[32mprohibited by law if you do not accept this License.  Therefore, by[m
+[32m+[m[32mmodifying or distributing the Program (or any work based on the[m
+[32m+[m[32mProgram), you indicate your acceptance of this License to do so, and[m
+[32m+[m[32mall its terms and conditions for copying, distributing or modifying[m
+[32m+[m[32mthe Program or works based on it.[m
+[32m+[m
+[32m+[m[32m  6. Each time you redistribute the Program (or any work based on the[m
+[32m+[m[32mProgram), the recipient automatically receives a license from the[m
+[32m+[m[32moriginal licensor to copy, distribute or modify the Program subject to[m
+[32m+[m[32mthese terms and conditions.  You may not impose any further[m
+[32m+[m[32mrestrictions on the recipients' exercise of the rights granted herein.[m
+[32m+[m[32mYou are not responsible for enforcing compliance by third parties to[m
+[32m+[m[32mthis License.[m
+[32m+[m
+[32m+[m[32m  7. If, as a consequence of a court judgment or allegation of patent[m
+[32m+[m[32minfringement or for any other reason (not limited to patent issues),[m
+[32m+[m[32mconditions are imposed on you (whether by court order, agreement or[m
+[32m+[m[32motherwise) that contradict the conditions of this License, they do not[m
+[32m+[m[32mexcuse you from the conditions of this License.  If you cannot[m
+[32m+[m[32mdistribute so as to satisfy simultaneously your obligations under this[m
+[32m+[m[32mLicense and any other pertinent obligations, then as a consequence you[m
+[32m+[m[32mmay not distribute the Program at all.  For example, if a patent[m
+[32m+[m[32mlicense would not permit royalty-free redistribution of the Program by[m
+[32m+[m[32mall those who receive copies directly or indirectly through you, then[m
+[32m+[m[32mthe only way you could satisfy both it and this License would be to[m
+[32m+[m[32mrefrain entirely from distribution of the Program.[m
+[32m+[m
+[32m+[m[32mIf any portion of this section is held invalid or unenforceable under[m
+[32m+[m[32many particular circumstance, the balance of the section is intended to[m
+[32m+[m[32mapply and the section as a whole is intended to apply in other[m
+[32m+[m[32mcircumstances.[m
+[32m+[m
+[32m+[m[32mIt is not the purpose of this section to induce you to infringe any[m
+[32m+[m[32mpatents or other property right claims or to contest validity of any[m
+[32m+[m[32msuch claims; this section has the sole purpose of protecting the[m
+[32m+[m[32mintegrity of the free software distribution system, which is[m
+[32m+[m[32mimplemented by public license practices.  Many people have made[m
+[32m+[m[32mgenerous contributions to the wide range of software distributed[m
+[32m+[m[32mthrough that system in reliance on consistent application of that[m
+[32m+[m[32msystem; it is up to the author/donor to decide if he or she is willing[m
+[32m+[m[32mto distribute software through any other system and a licensee cannot[m
+[32m+[m[32mimpose that choice.[m
+[32m+[m
+[32m+[m[32mThis section is intended to make thoroughly clear what is believed to[m
+[32m+[m[32mbe a consequence of the rest of this License.[m
+[32m+[m
+[32m+[m[32m  8. If the distribution and/or use of the Program is restricted in[m
+[32m+[m[32mcertain countries either by patents or by copyrighted interfaces, the[m
+[32m+[m[32moriginal copyright holder who places the Program under this License[m
+[32m+[m[32mmay add an explicit geographical distribution limitation excluding[m
+[32m+[m[32mthose countries, so that distribution is permitted only in or among[m
+[32m+[m[32mcountries not thus excluded.  In such case, this License incorporates[m
+[32m+[m[32mthe limitation as if written in the body of this License.[m
+[32m+[m
+[32m+[m[32m  9. The Free Software Foundation may publish revised and/or new versions[m
+[32m+[m[32mof the General Public License from time to time.  Such new versions will[m
+[32m+[m[32mbe similar in spirit to the present version, but may differ in detail to[m
+[32m+[m[32maddress new problems or concerns.[m
+[32m+[m
+[32m+[m[32mEach version is given a distinguishing version number.  If the Program[m
+[32m+[m[32mspecifies a version number of this License which applies to it and "any[m
+[32m+[m[32mlater version", you have the option of following the terms and conditions[m
+[32m+[m[32meither of that version or of any later version published by the Free[m
+[32m+[m[32mSoftware Foundation.  If the Program does not specify a version number of[m
+[32m+[m[32mthis License, you may choose any version ever published by the Free Software[m
+[32m+[m[32mFoundation.[m
+[32m+[m
+[32m+[m[32m  10. If you wish to incorporate parts of the Program into other free[m
+[32m+[m[32mprograms whose distribution conditions are different, write to the author[m
+[32m+[m[32mto ask for permission.  For software which is copyrighted by the Free[m
+[32m+[m[32mSoftware Foundation, write to the Free Software Foundation; we sometimes[m
+[32m+[m[32mmake exceptions for this.  Our decision will be guided by the two goals[m
+[32m+[m[32mof preserving the free status of all derivatives of our free software and[m
+[32m+[m[32mof promoting the sharing and reuse of software generally.[m
+[32m+[m
+[32m+[m[32m                            NO WARRANTY[m
+[32m+[m
+[32m+[m[32m  11. BECAUSE THE PROGRAM IS LICENSED FREE OF CHARGE, THERE IS NO WARRANTY[m
+[32m+[m[32mFOR THE PROGRAM, TO THE EXTENT PERMITTED BY APPLICABLE LAW.  EXCEPT WHEN[m
+[32m+[m[32mOTHERWISE STATED IN WRITING THE COPYRIGHT HOLDERS AND/OR OTHER PARTIES[m
+[32m+[m[32mPROVIDE THE PROGRAM "AS IS" WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED[m
+[32m+[m[32mOR IMPLIED, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF[m
+[32m+[m[32mMERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.  THE ENTIRE RISK AS[m
+[32m+[m[32mTO THE QUALITY AND PERFORMANCE OF THE PROGRAM IS WITH YOU.  SHOULD THE[m
+[32m+[m[32mPROGRAM PROVE DEFECTIVE, YOU ASSUME THE COST OF ALL NECESSARY SERVICING,[m
+[32m+[m[32mREPAIR OR CORRECTION.[m
+[32m+[m
+[32m+[m[32m  12. IN NO EVENT UNLESS REQUIRED BY APPLICABLE LAW OR AGREED TO IN WRITING[m
+[32m+[m[32mWILL ANY COPYRIGHT HOLDER, OR ANY OTHER PARTY WHO MAY MODIFY AND/OR[m
+[32m+[m[32mREDISTRIBUTE THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES,[m
+[32m+[m[32mINCLUDING ANY GENERAL, SPECIAL, INCIDENTAL OR CONSEQUENTIAL DAMAGES ARISING[m
+[32m+[m[32mOUT OF THE USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED[m
+[32m+[m[32mTO LOSS OF DATA OR DATA BEING RENDERED INACCURATE OR LOSSES SUSTAINED BY[m
+[32m+[m[32mYOU OR THIRD PARTIES OR A FAILURE OF THE PROGRAM TO OPERATE WITH ANY OTHER[m
+[32m+[m[32mPROGRAMS), EVEN IF SUCH HOLDER OR OTHER PARTY HAS BEEN ADVISED OF THE[m
+[32m+[m[32mPOSSIBILITY OF SUCH DAMAGES.[m
+[32m+[m
+[32m+[m[32m                     END OF TERMS AND CONDITIONS[m
+[32m+[m
+[32m+[m[32m            How to Apply These Terms to Your New Programs[m
+[32m+[m
+[32m+[m[32m  If you develop a new program, and you want it to be of the greatest[m
+[32m+[m[32mpossible use to the public, the best way to achieve this is to make it[m
+[32m+[m[32mfree software which everyone can redistribute and change under these terms.[m
+[32m+[m
+[32m+[m[32m  To do so, attach the following notices to the program.  It is safest[m
+[32m+[m[32mto attach them to the start of each source file to most effectively[m
+[32m+[m[32mconvey the exclusion of warranty; and each file should have at least[m
+[32m+[m[32mthe "copyright" line and a pointer to where the full notice is found.[m
+[32m+[m
+[32m+[m[32m    <one line to give the program's name and a brief idea of what it does.>[m
+[32m+[m[32m    Copyright (C) <year>  <name of author>[m
+[32m+[m
+[32m+[m[32m    This program is free software; you can redistribute it and/or modify[m
+[32m+[m[32m    it under the terms of the GNU General Public License as published by[m
+[32m+[m[32m    the Free Software Foundation; either version 2 of the License, or[m
+[32m+[m[32m    (at your option) any later version.[m
+[32m+[m
+[32m+[m[32m    This program is distributed in the hope that it will be useful,[m
+[32m+[m[32m    but WITHOUT ANY WARRANTY; without even the implied warranty of[m
+[32m+[m[32m    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the[m
+[32m+[m[32m    GNU General Public License for more details.[m
+[32m+[m
+[32m+[m[32m    You should have received a copy of the GNU General Public License along[m
+[32m+[m[32m    with this program; if not, write to the Free Software Foundation, Inc.,[m
+[32m+[m[32m    51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.[m
+[32m+[m
+[32m+[m[32mAlso add information on how to contact you by electronic and paper mail.[m
+[32m+[m
+[32m+[m[32mIf the program is interactive, make it output a short notice like this[m
+[32m+[m[32mwhen it starts in an interactive mode:[m
+[32m+[m
+[32m+[m[32m    Gnomovision version 69, Copyright (C) year name of author[m
+[32m+[m[32m    Gnomovision comes with ABSOLUTELY NO WARRANTY; for details type `show w'.[m
+[32m+[m[32m    This is free software, and you are welcome to redistribute it[m
+[32m+[m[32m    under certain conditions; type `show c' for details.[m
+[32m+[m
+[32m+[m[32mThe hypothetical commands `show w' and `show c' should show the appropriate[m
+[32m+[m[32mparts of the General Public License.  Of course, the commands you use may[m
+[32m+[m[32mbe called something other than `show w' and `show c'; they could even be[m
+[32m+[m[32mmouse-clicks or menu items--whatever suits your program.[m
+[32m+[m
+[32m+[m[32mYou should also get your employer (if you work as a programmer) or your[m
+[32m+[m[32mschool, if any, to sign a "copyright disclaimer" for the program, if[m
+[32m+[m[32mnecessary.  Here is a sample; alter the names:[m
+[32m+[m
+[32m+[m[32m  Yoyodyne, Inc., hereby disclaims all copyright interest in the program[m
+[32m+[m[32m  `Gnomovision' (which makes passes at compilers) written by James Hacker.[m
+[32m+[m
+[32m+[m[32m  <signature of Ty Coon>, 1 April 1989[m
+[32m+[m[32m  Ty Coon, President of Vice[m
+[32m+[m
+[32m+[m[32mThis General Public License does not permit incorporating your program into[m
+[32m+[m[32mproprietary programs.  If your program is a subroutine library, you may[m
+[32m+[m[32mconsider it more useful to permit linking proprietary applications with the[m
+[32m+[m[32mlibrary.  If this is what you want to do, use the GNU Lesser General[m
+[32m+[m[32mPublic License instead of this License.[m
+[1mdiff --git a/LICENSE.txt b/LICENSE.txt[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4c56ea7[m
+[1m--- /dev/null[m
+[1m+++ b/LICENSE.txt[m
+[36m@@ -0,0 +1,21 @@[m
+[32m+[m[32mMIT License[m
+[32m+[m
+[32m+[m[32mCopyright (c) 2023, Ata İlhan Köktürk[m
+[32m+[m
+[32m+[m[32mPermission is hereby granted, free of charge, to any person obtaining a copy[m
+[32m+[m[32mof this software and associated documentation files (the "Software"), to deal[m
+[32m+[m[32min the Software without restriction, including without limitation the rights[m
+[32m+[m[32mto use, copy, modify, merge, publish, distribute, sublicense, and/or sell[m
+[32m+[m[32mcopies of the Software, and to permit persons to whom the Software is[m
+[32m+[m[32mfurnished to do so, subject to the following conditions:[m
+[32m+[m
+[32m+[m[32mThe above copyright notice and this permission notice shall be included in all[m
+[32m+[m[32mcopies or substantial portions of the Software.[m
+[32m+[m
+[32m+[m[32mTHE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR[m
+[32m+[m[32mIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,[m
+[32m+[m[32mFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE[m
+[32m+[m[32mAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER[m
+[32m+[m[32mLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,[m
+[32m+[m[32mOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE[m
+[32m+[m[32mSOFTWARE.[m
+[1mdiff --git a/Makefile b/Makefile[m
+[1mnew file mode 100644[m
+[1mindex 0000000..5a6ecae[m
+[1m--- /dev/null[m
+[1m+++ b/Makefile[m
+[36m@@ -0,0 +1,62 @@[m
+[32m+[m[32mARCH ?= i386[m
+[32m+[m
+[32m+[m[32minclude arch/$(ARCH)/make.config[m
+[32m+[m
+[32m+[m[32mCC = gcc[m
+[32m+[m[32mAS = nasm[m
+[32m+[m[32mLD = ld[m
+[32m+[m
+[32m+[m[32mCFLAGS = $(ARCH_CFLAGS) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra[m
+[32m+[m[32mASFLAGS = $(ARCH_ASFLAGS)[m
+[32m+[m[32mLDFLAGS = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld[m
+[32m+[m
+[32m+[m[32mUSER_CFLAGS = -m32 -fno-stack-protector -fno-builtin -nostdinc -fno-pie -ffreestanding -Ilibc/include[m
+[32m+[m[32mUSER_LDFLAGS = -m elf_i386 -T user/user.ld[m
+[32m+[m
+[32m+[m[32mKERNEL_OBJS = \[m
+[32m+[m	[32mkernel/main.o \[m
+[32m+[m	[32mkernel/mm/memorymgr.o \[m
+[32m+[m	[32mkernel/tty.o \[m
+[32m+[m	[32mkernel/fs/mupixfs.o \[m
+[32m+[m	[32mkernel/process/elf.o \[m
+[32m+[m	[32muser/shell/shell.o \[m
+[32m+[m	[32mlibc/src/string.o \[m
+[32m+[m	[32mlibc/src/stdlib.o \[m
+[32m+[m	[32mlibc/src/syscall.o[m
+[32m+[m
+[32m+[m[32mOBJS = $(ARCH_OBJS) $(KERNEL_OBJS)[m
+[32m+[m
+[32m+[m[32mLIBC_USER_OBJS = \[m
+[32m+[m	[32mlibc/src/string.o \[m
+[32m+[m	[32mlibc/src/stdlib.o \[m
+[32m+[m	[32mlibc/src/syscall.o \[m
+[32m+[m	[32mlibc/src/crt0.o[m
+[32m+[m
+[32m+[m[32mall: kernel.bin mupixfs.img[m
+[32m+[m
+[32m+[m[32mkernel.bin: $(OBJS)[m
+[32m+[m	[32m$(LD) $(LDFLAGS) -o $@ $(OBJS)[m
+[32m+[m
+[32m+[m[32mmupixfs.img: tools/mkmupixfs user/init/init[m
+[32m+[m	[32m./tools/mkmupixfs $@ user/init/init[m
+[32m+[m
+[32m+[m[32muser/init/init: user/init/init.o $(LIBC_USER_OBJS)[m
+[32m+[m	[32m$(LD) $(USER_LDFLAGS) -o $@ $(LIBC_USER_OBJS) user/init/init.o[m
+[32m+[m
+[32m+[m[32muser/init/init.o: user/init/init.c[m
+[32m+[m	[32m$(CC) $(USER_CFLAGS) -c $< -o $@[m
+[32m+[m
+[32m+[m[32mlibc/src/crt0.o: libc/src/crt0.asm[m
+[32m+[m	[32m$(AS) $(ASFLAGS) $< -o $@[m
+[32m+[m
+[32m+[m[32mtools/mkmupixfs: tools/mkmupixfs.c[m
+[32m+[m	[32m$(CC) -O2 $< -o $@[m
+[32m+[m
+[32m+[m[32m%.o: %.c[m
+[32m+[m	[32m$(CC) $(CFLAGS) -c $< -o $@[m
+[32m+[m
+[32m+[m[32m%.o: %.asm[m
+[32m+[m	[32m$(AS) $(ASFLAGS) $< -o $@[m
+[32m+[m
+[32m+[m[32mclean:[m
+[32m+[m	[32mrm -f $(OBJS) kernel.bin tools/mkmupixfs mupixfs.img user/init/init user/init/init.o libc/src/crt0.o[m
+[1mdiff --git a/README.md b/README.md[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b2169a2[m
+[1m--- /dev/null[m
+[1m+++ b/README.md[m
+[36m@@ -0,0 +1,59 @@[m
+[32m+[m[32m# <img src="https://avatars.githubusercontent.com/u/87649216?v=4" width="32" height="32" /> MUPIX (KokKernel descender)[m
+[32m+[m
+[32m+[m[32m![Screenshot](screenshot/image.png)[m
+[32m+[m
+[32m+[m[32m<p align="center">[m
+[32m+[m[32m  <img src="https://img.shields.io/github/license/atailh4n/KokKernel?style=flat-square" alt="GitHub License">[m
+[32m+[m[32m  <img src="https://img.shields.io/github/last-commit/atailh4n/KokKernel?display_timestamp=author&style=flat-square" alt="GitHub last commit">[m
+[32m+[m[32m</p>[m
+[32m+[m
+[32m+[m[32m*You can read notes update by update [here](UPDATES.md)*[m
+[32m+[m
+[32m+[m[32mBasic kernel project written in C and some Assembly. Just prints message for now and can read keyboard and allocates RAM.[m
+[32m+[m
+[32m+[m[32mIt has IRQ and now evolving![m
+[32m+[m
+[32m+[m[32m---[m
+[32m+[m
+[32m+[m[32m## Requirements[m
+[32m+[m
+[32m+[m[32m- qemu or any VM[m
+[32m+[m[32m- nasm or any assembler[m
+[32m+[m[32m- gcc or any C compiler[m
+[32m+[m[32m- A linker software on Windows builds (like MSYS2) or default `ld` linker on Linux.[m
+[32m+[m
+[32m+[m[32m> [!NOTE][m
+[32m+[m[32m> Optionally use a Linux distro like Ubuntu, because easier and already has linker in it. Windows doesn't have in-built linker, you should use MSYS2[m
+[32m+[m
+[32m+[m[32m---[m
+[32m+[m
+[32m+[m[32m## Setup[m
+[32m+[m
+[32m+[m[32m`build_i386.sh`[m
+[32m+[m
+[32m+[m[32mYou can build it via [build_i386.sh](build_i386.sh) and you can pass `--fullcln` parameter for clean build and `--dist` for only **kernel.bin**.[m
+[32m+[m
+[32m+[m[32mAlso you can use `clean_all.sh` to clean all the *dist* and *build* directories.[m
+[32m+[m
+[32m+[m[32m> [!IMPORTANT][m
+[32m+[m[32m> It automatically starts it. so just be sure you added correct files on [src](src) in the `OBJS` value at the [src/Makefile](src/Makefile) and `LINKER_FILES` at the [build_i386.sh](build_i386.sh)[m
+[32m+[m
+[32m+[m[32m---[m
+[32m+[m
+[32m+[m[32m## License[m
+[32m+[m[32mThis project is licensed under the [MIT License](LICENSE.txt).[m
+[32m+[m[32mMade with 💙 by Ata İlhan Köktürk.[m
+[32m+[m
+[32m+[m[32m---[m
+[32m+[m
+[32m+[m[32m## Contribution[m
+[32m+[m
+[32m+[m[32mFeel free to open issues or contribute to the project![m
+[32m+[m
+[32m+[m[32m---[m
+[32m+[m
+[32m+[m[32m## Contact[m
+[32m+[m
+[32m+[m[32mYou can find me and my socials here: [Click here to visit my profile](https://github.com/atailh4n)[m
+[32m+[m
+[32m+[m[32mCopyright 2023-2026, Ata İlhan Köktürk[m
+[1mdiff --git a/arch/arm/make.config b/arch/arm/make.config[m
+[1mnew file mode 100644[m
+[1mindex 0000000..c1c2033[m
+[1m--- /dev/null[m
+[1m+++ b/arch/arm/make.config[m
+[36m@@ -0,0 +1,6 @@[m
+[32m+[m[32mARCH_CFLAGS = -ffreestanding -nostdinc[m
+[32m+[m[32mARCH_ASFLAGS =[m[41m [m
+[32m+[m[32mARCH_LDFLAGS =[m[41m [m
+[32m+[m
+[32m+[m[32mARCH_OBJS =[m[41m [m
+[32m+[m[32mARCH_INCLUDE = -Iarch/arm/include[m
+[1mdiff --git a/arch/i386/boot/boot.asm b/arch/i386/boot/boot.asm[m
+[1mnew file mode 100644[m
+[1mindex 0000000..c55f9f5[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/boot/boot.asm[m
+[36m@@ -0,0 +1,55 @@[m
+[32m+[m[32mbits 32[m
+[32m+[m
+[32m+[m[32msection .multiboot               ;according to multiboot spec[m
+[32m+[m[32m    MULTIBOOT_PAGE_ALIGN   equ  1 << 0[m
+[32m+[m[32m    MULTIBOOT_MEMORY_INFO  equ  1 << 1[m
+[32m+[m[32m    MULTIBOOT_HEADER_FLAGS equ  MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO[m
+[32m+[m[32m    MULTIBOOT_MAGIC        equ  0x1BADB002[m
+[32m+[m[32m    MULTIBOOT_CHECKSUM     equ -(MULTIBOOT_MAGIC + MULTIBOOT_HEADER_FLAGS)[m
+[32m+[m
+[32m+[m[32m    dd MULTIBOOT_MAGIC[m
+[32m+[m[32m    dd MULTIBOOT_HEADER_FLAGS[m
+[32m+[m[32m    dd MULTIBOOT_CHECKSUM[m
+[32m+[m
+[32m+[m[32msection .text[m
+[32m+[m[32mglobal start[m
+[32m+[m
+[32m+[m[32mstart:[m
+[32m+[m[32m        cli[m
+[32m+[m[32m        mov esp, stack_space[m
+[32m+[m[41m        [m
+[32m+[m[32m        ; Align stack to 16 bytes as required by some BIOS/Bootloaders[m
+[32m+[m[32m        and esp, -16[m[41m [m
+[32m+[m
+[32m+[m[32m        push ebx         ; Second parameter (mb_info struct address)[m
+[32m+[m[32m        push eax         ; First parameter (0x2BADB002)[m
+[32m+[m
+[32m+[m[32m        extern arch_init[m
+[32m+[m[32m        call arch_init[m
+[32m+[m[41m        [m
+[32m+[m[32m        ; Infinite loop if arch_init returns (it shouldn't)[m
+[32m+[m[32m        jmp $[m
+[32m+[m
+[32m+[m[32mglobal gdt_flush[m
+[32m+[m[32mgdt_flush:[m
+[32m+[m[32m    mov eax, [esp+4][m
+[32m+[m[32m    lgdt [eax][m
+[32m+[m[32m    mov ax, 0x10[m
+[32m+[m[32m    mov ds, ax[m
+[32m+[m[32m    mov es, ax[m
+[32m+[m[32m    mov fs, ax[m
+[32m+[m[32m    mov gs, ax[m
+[32m+[m[32m    mov ss, ax[m
+[32m+[m[32m    jmp 0x08:.flush[m
+[32m+[m[32m.flush:[m
+[32m+[m[32m    ret[m
+[32m+[m
+[32m+[m[32mglobal tss_flush[m
+[32m+[m[32mtss_flush:[m
+[32m+[m[32m    mov ax, 0x2B      ; TSS selector (Index 5, RPL 3)[m
+[32m+[m[32m    ltr ax[m
+[32m+[m[32m    ret[m
+[32m+[m
+[32m+[m[32msection .bss[m
+[32m+[m[32mresb 8192                        ; 8KB for stack[m
+[32m+[m[32mstack_space:[m
+[1mdiff --git a/arch/i386/boot/grub.cfg b/arch/i386/boot/grub.cfg[m
+[1mnew file mode 100644[m
+[1mindex 0000000..cb41cd9[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/boot/grub.cfg[m
+[36m@@ -0,0 +1,5 @@[m
+[32m+[m[32mset timeout=3[m
+[32m+[m
+[32m+[m[32mmenuentry "KokKernel" {[m
+[32m+[m[32m        multiboot /boot/kernel[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
+[1mdiff --git a/arch/i386/boot/switch.asm b/arch/i386/boot/switch.asm[m
+[1mnew file mode 100644[m
+[1mindex 0000000..bd7acb5[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/boot/switch.asm[m
+[36m@@ -0,0 +1,23 @@[m
+[32m+[m[32mbits 32[m
+[32m+[m
+[32m+[m[32mglobal switch_to_task[m
+[32m+[m
+[32m+[m[32mswitch_to_task:[m
+[32m+[m[32m    push ebp[m
+[32m+[m[32m    push ebx[m
+[32m+[m[32m    push esi[m
+[32m+[m[32m    push edi[m
+[32m+[m[41m    [m
+[32m+[m[32m    mov eax, [esp + 20]     ; old_esp pointer[m
+[32m+[m[32m    mov edx, [esp + 24]     ; new_esp value[m
+[32m+[m[41m    [m
+[32m+[m[32m    mov [eax], esp          ; save current esp[m
+[32m+[m[41m    [m
+[32m+[m[32m    mov esp, edx            ; switch to new stack[m
+[32m+[m[41m    [m
+[32m+[m[32m    pop edi[m
+[32m+[m[32m    pop esi[m
+[32m+[m[32m    pop ebx[m
+[32m+[m[32m    pop ebp[m
+[32m+[m[41m    [m
+[32m+[m[32m    ret[m
+\ No newline at end of file[m
+[1mdiff --git a/arch/i386/boot/syscall_entry.asm b/arch/i386/boot/syscall_entry.asm[m
+[1mnew file mode 100644[m
+[1mindex 0000000..a62cb1b[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/boot/syscall_entry.asm[m
+[36m@@ -0,0 +1,32 @@[m
+[32m+[m[32mbits 32[m
+[32m+[m
+[32m+[m[32mglobal isr_syscall[m
+[32m+[m[32mextern syscall_handler[m
+[32m+[m
+[32m+[m[32misr_syscall:[m
+[32m+[m[32m    push 0          ; Dummy error code[m
+[32m+[m[32m    push 0x80       ; Syscall interrupt number[m
+[32m+[m[32m    pushad[m
+[32m+[m[32m    push ds[m
+[32m+[m[32m    push es[m
+[32m+[m[32m    push fs[m
+[32m+[m[32m    push gs[m
+[32m+[m
+[32m+[m[32m    mov ax, 0x10    ; Kernel data segment[m
+[32m+[m[32m    mov ds, ax[m
+[32m+[m[32m    mov es, ax[m
+[32m+[m[32m    mov fs, ax[m
+[32m+[m[32m    mov gs, ax[m
+[32m+[m
+[32m+[m[32m    push esp        ; Pass pointer to registers to syscall_handler[m
+[32m+[m[32m    call syscall_handler[m
+[32m+[m[32m    add esp, 4[m
+[32m+[m
+[32m+[m[32m    ; Restore registers. EAX might have been changed by syscall_handler in the regs struct on stack.[m
+[32m+[m[32m    pop gs[m
+[32m+[m[32m    pop fs[m
+[32m+[m[32m    pop es[m
+[32m+[m[32m    pop ds[m
+[32m+[m[32m    popad[m
+[32m+[m[32m    add esp, 8      ; Clean up error code and int number[m
+[32m+[m[32m    iretd[m
+[1mdiff --git a/arch/i386/boot/vectors.asm b/arch/i386/boot/vectors.asm[m
+[1mnew file mode 100644[m
+[1mindex 0000000..104892a[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/boot/vectors.asm[m
+[36m@@ -0,0 +1,94 @@[m
+[32m+[m[32mbits 32[m
+[32m+[m[32mextern interrupt_handler[m
+[32m+[m[32mglobal vectors[m
+[32m+[m
+[32m+[m[32m%macro vector_no_err 1[m
+[32m+[m[32mglobal vector%1[m
+[32m+[m[32mvector%1:[m
+[32m+[m[32m    push dword 0      ; Dummy error code[m
+[32m+[m[32m    push dword %1     ; Interrupt number[m
+[32m+[m[32m    jmp common_interrupt_handler[m
+[32m+[m[32m%endmacro[m
+[32m+[m
+[32m+[m[32m%macro vector_err 1[m
+[32m+[m[32mglobal vector%1[m
+[32m+[m[32mvector%1:[m
+[32m+[m[32m    ; Error code already pushed by CPU[m
+[32m+[m[32m    push dword %1     ; Interrupt number[m
+[32m+[m[32m    jmp common_interrupt_handler[m
+[32m+[m[32m%endmacro[m
+[32m+[m
+[32m+[m[32msection .text[m
+[32m+[m[32mcommon_interrupt_handler:[m
+[32m+[m[32m    pusha               ; 32 byte[m
+[32m+[m[32m    push ds             ; 4 byte[m
+[32m+[m[32m    push es             ; 4 byte[m
+[32m+[m[32m    push fs             ; 4 byte[m
+[32m+[m[32m    push gs             ; 4 byte[m
+[32m+[m
+[32m+[m[32m    mov ax, 0x10        ; Kernel data segment[m
+[32m+[m[32m    mov ds, ax[m
+[32m+[m[32m    mov es, ax[m
+[32m+[m
+[32m+[m[32m    push esp            ; Pass struct regs* r as parameter[m
+[32m+[m[32m    extern interrupt_handler[m
+[32m+[m[32m    call interrupt_handler[m
+[32m+[m[41m    [m
+[32m+[m[32m    pop eax             ; Clean up esp[m
+[32m+[m[41m    [m
+[32m+[m[32m    pop gs[m
+[32m+[m[32m    pop fs[m
+[32m+[m[32m    pop es[m
+[32m+[m[32m    pop ds[m
+[32m+[m[32m    popa[m
+[32m+[m[32m    add esp, 8          ; Clean up error code and int number[m
+[32m+[m[32m    iret[m
+[32m+[m
+[32m+[m[32m; Define vectors 0-31 (Exceptions)[m
+[32m+[m[32mvector_no_err 0[m
+[32m+[m[32mvector_no_err 1[m
+[32m+[m[32mvector_no_err 2[m
+[32m+[m[32mvector_no_err 3[m
+[32m+[m[32mvector_no_err 4[m
+[32m+[m[32mvector_no_err 5[m
+[32m+[m[32mvector_no_err 6[m
+[32m+[m[32mvector_no_err 7[m
+[32m+[m[32mvector_err    8[m
+[32m+[m[32mvector_no_err 9[m
+[32m+[m[32mvector_err    10[m
+[32m+[m[32mvector_err    11[m
+[32m+[m[32mvector_err    12[m
+[32m+[m[32mvector_err    13[m
+[32m+[m[32mvector_err    14[m
+[32m+[m[32mvector_no_err 15[m
+[32m+[m[32mvector_no_err 16[m
+[32m+[m[32mvector_err    17[m
+[32m+[m[32mvector_no_err 18[m
+[32m+[m[32mvector_no_err 19[m
+[32m+[m[32mvector_no_err 20[m
+[32m+[m[32mvector_err    21[m
+[32m+[m[32mvector_no_err 22[m
+[32m+[m[32mvector_no_err 23[m
+[32m+[m[32mvector_no_err 24[m
+[32m+[m[32mvector_no_err 25[m
+[32m+[m[32mvector_no_err 26[m
+[32m+[m[32mvector_no_err 27[m
+[32m+[m[32mvector_no_err 28[m
+[32m+[m[32mvector_err    29[m
+[32m+[m[32mvector_err    30[m
+[32m+[m[32mvector_no_err 31[m
+[32m+[m
+[32m+[m[32m; Define vectors 32-255 (IRQs and others)[m
+[32m+[m[32m%assign i 32[m
+[32m+[m[32m%rep 224[m
+[32m+[m[32m    vector_no_err i[m
+[32m+[m[32m%assign i i+1[m
+[32m+[m[32m%endrep[m
+[32m+[m
+[32m+[m[32msection .data[m
+[32m+[m[32mvectors:[m
+[32m+[m[32m%assign i 0[m
+[32m+[m[32m%rep 256[m
+[32m+[m[32m    dd vector %+ i[m
+[32m+[m[32m%assign i i+1[m
+[32m+[m[32m%endrep[m
+[1mdiff --git a/arch/i386/drivers/keyboard.c b/arch/i386/drivers/keyboard.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..d53994e[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/drivers/keyboard.c[m
+[36m@@ -0,0 +1,99 @@[m
+[32m+[m[32m#include <arch/keyboard.h>[m
+[32m+[m[32m#include <arch/io.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m
+[32m+[m[32m#define KBD_BUFFER_SIZE 128[m
+[32m+[m
+[32m+[m[32mstatic char kbd_buffer[KBD_BUFFER_SIZE];[m
+[32m+[m[32mstatic int kbd_buffer_head = 0;[m
+[32m+[m[32mstatic int kbd_buffer_tail = 0;[m
+[32m+[m
+[32m+[m[32mvoid kbd_putc(char c) {[m
+[32m+[m[32m    int next = (kbd_buffer_head + 1) % KBD_BUFFER_SIZE;[m
+[32m+[m[32m    if (next != kbd_buffer_tail) {[m
+[32m+[m[32m        kbd_buffer[kbd_buffer_head] = c;[m
+[32m+[m[32m        kbd_buffer_head = next;[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mchar kbd_getchar() {[m
+[32m+[m[32m    if (kbd_buffer_head == kbd_buffer_tail) {[m
+[32m+[m[32m        return 0;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    char c = kbd_buffer[kbd_buffer_tail];[m
+[32m+[m[32m    kbd_buffer_tail = (kbd_buffer_tail + 1) % KBD_BUFFER_SIZE;[m
+[32m+[m[32m    return c;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Scancode Set 1 - ASCII Equivalents[m
+[32m+[m[32mconst char kbd_us_map[128] = {[m
+[32m+[m[32m    0,  27, '1', '2', '3', '4', '5', '6', '7', '8',    /* 9 */[m
+[32m+[m[32m  '9', '0', '-', '=', '\b',    /* Backspace */[m
+[32m+[m[32m  '\t',            /* Tab */[m
+[32m+[m[32m  'q', 'w', 'e', 'r',    /* 19 */[m
+[32m+[m[32m  't', 'y', 'u', 'i', 'o', 'p', '[', ']', '\n',    /* Enter key */[m
+[32m+[m[32m    0,            /* 29   - Control */[m
+[32m+[m[32m  'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', ';',    /* 39 */[m
+[32m+[m[32m '\'', '`',   0,        /* Left shift */[m
+[32m+[m[32m '\\', 'z', 'x', 'c', 'v', 'b', 'n',            /* 49 */[m
+[32m+[m[32m  'm', ',', '.', '/',   0,                /* Right shift */[m
+[32m+[m[32m  '*',[m
+[32m+[m[32m    0,    /* Alt */[m
+[32m+[m[32m  ' ',    /* Space bar */[m
+[32m+[m[32m    0,    /* Caps lock */[m
+[32m+[m[32m    0,    /* 59 - F1 key ... > */[m
+[32m+[m[32m    0,   0,   0,   0,   0,   0,   0,   0,[m
+[32m+[m[32m    0,    /* < ... F10 */[m
+[32m+[m[32m    0,    /* 69 - Num lock*/[m
+[32m+[m[32m    0,    /* Scroll Lock */[m
+[32m+[m[32m    0,    /* Home key */[m
+[32m+[m[32m    0,    /* Up Arrow */[m
+[32m+[m[32m    0,    /* Page Up */[m
+[32m+[m[32m  '-',[m
+[32m+[m[32m    0,    /* Left Arrow */[m
+[32m+[m[32m    0,[m
+[32m+[m[32m    0,    /* Right Arrow */[m
+[32m+[m[32m  '+',[m
+[32m+[m[32m    0,    /* 79 - End key*/[m
+[32m+[m[32m    0,    /* Down Arrow */[m
+[32m+[m[32m    0,    /* Page Down */[m
+[32m+[m[32m    0,    /* Insert Key */[m
+[32m+[m[32m    0,    /* Delete Key */[m
+[32m+[m[32m    0,   0,   0,[m
+[32m+[m[32m    0,    /* F11 Key */[m
+[32m+[m[32m    0,    /* F12 Key */[m
+[32m+[m[32m    0,    /* All other keys are undefined */[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32mstatic int shift_pressed = 0;[m
+[32m+[m
+[32m+[m[32mvoid keyboard_handler() {[m
+[32m+[m[32m    unsigned char scancode = inb(0x60);[m
+[32m+[m
+[32m+[m[32m    // If the highest bit is 1 (0x80), the key is released (Break Code)[m
+[32m+[m[32m    if (scancode & 0x80) {[m
+[32m+[m[32m        unsigned char released_code = scancode & 0x7F; // Get key number[m
+[32m+[m[32m        if (released_code == 0x2A || released_code == 0x36) {[m
+[32m+[m[32m            shift_pressed = 0;[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m[41m [m
+[32m+[m[32m    // Key pressed (Make Code)[m
+[32m+[m[32m    else {[m
+[32m+[m[32m        // Shift keys (Left: 0x2A, Right: 0x36)[m
+[32m+[m[32m        if (scancode == 0x2A || scancode == 0x36) {[m
+[32m+[m[32m            shift_pressed = 1;[m
+[32m+[m[32m            return;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        char ascii = kbd_us_map[scancode];[m
+[32m+[m[41m        [m
+[32m+[m[32m        if (ascii != 0) {[m
+[32m+[m[32m            // Simple Shift logic (for letters)[m
+[32m+[m[32m            if (shift_pressed && ascii >= 'a' && ascii <= 'z') {[m
+[32m+[m[32m                ascii -= 32; // Convert to uppercase[m
+[32m+[m[32m            }[m
+[32m+[m[41m            [m
+[32m+[m[32m            kbd_putc(ascii);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/drivers/vga.c b/arch/i386/drivers/vga.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..39060fa[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/drivers/vga.c[m
+[36m@@ -0,0 +1,168 @@[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <arch/io.h>[m
+[32m+[m
+[32m+[m[32munsigned char *terminal_buffer = (unsigned char *)VGA_ADDRESS;[m
+[32m+[m[32munsigned int vga_index = 0;[m
+[32m+[m[32mint cursor_x = 0;[m
+[32m+[m[32mint cursor_y = 0;[m
+[32m+[m
+[32m+[m[32m/*[m
+[32m+[m[32m    Clears all of the screen[m
+[32m+[m[32m*/[m
+[32m+[m[32mvoid clear_screen(void)[m
+[32m+[m[32m{[m
+[32m+[m[32m    for (int i = 0; i < 80 * 25; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // Find the character's position (2-byte blocks)[m
+[32m+[m[32m        terminal_buffer[i * 2] = ' ';       // Character byte[m
+[32m+[m[32m        terminal_buffer[i * 2 + 1] = BLACK; // Color byte (Black background)[m
+[32m+[m[32m    }[m
+[32m+[m[32m    cursor_x = 0;[m
+[32m+[m[32m    cursor_y = 0;[m
+[32m+[m[32m    vga_index = 0;[m
+[32m+[m[32m    update_cursor(0, 0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid scroll()[m
+[32m+[m[32m{[m
+[32m+[m[32m    // If cursor hasn't reached the bottom of the screen, do nothing[m
+[32m+[m[32m    if (cursor_y >= 25)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // 1. Copy all lines one up[m
+[32m+[m[32m        // Line 1 -> Line 0, Line 2 -> Line 1...[m
+[32m+[m[32m        for (int i = 0; i < 24 * 80; i++)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            terminal_buffer[i * 2] = terminal_buffer[(i + 80) * 2];[m
+[32m+[m[32m            terminal_buffer[i * 2 + 1] = terminal_buffer[(i + 80) * 2 + 1];[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // 2. Clear the last line (Line 24) with spaces[m
+[32m+[m[32m        for (int i = 24 * 80; i < 25 * 80; i++)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            terminal_buffer[i * 2] = ' ';[m
+[32m+[m[32m            terminal_buffer[i * 2 + 1] = WHITE_COLOR;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // 3. Keep cursor on the last line[m
+[32m+[m[32m        cursor_y = 24;[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/*[m
+[32m+[m[32m    For printing next index a char[m
+[32m+[m[32m    char c - a char to print[m
+[32m+[m[32m    unsigned char color - a color for printing char[m
+[32m+[m[32m*/[m
+[32m+[m[32mvoid print_char(char c, unsigned char color)[m
+[32m+[m[32m{[m
+[32m+[m[32m    // 1. Backspace check[m
+[32m+[m[32m    if (c == '\b')[m
+[32m+[m[32m    {[m
+[32m+[m[32m        if (cursor_x > 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            cursor_x--;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        else if (cursor_y > 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            cursor_y--;[m
+[32m+[m[32m            cursor_x = 79;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // Clear the character at the new cursor position with a space[m
+[32m+[m[32m        int offset = (cursor_y * 80 + cursor_x) * 2;[m
+[32m+[m[32m        terminal_buffer[offset] = ' '; // Space character[m
+[32m+[m[32m        terminal_buffer[offset + 1] = color;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    // 2. Newline check[m
+[32m+[m[32m    else if (c == '\n')[m
+[32m+[m[32m    {[m
+[32m+[m[32m        cursor_x = 0;[m
+[32m+[m[32m        cursor_y++;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    // 3. Normal characters[m
+[32m+[m[32m    else[m
+[32m+[m[32m    {[m
+[32m+[m[32m        int offset = (cursor_y * 80 + cursor_x) * 2;[m
+[32m+[m[32m        terminal_buffer[offset] = c;[m
+[32m+[m[32m        terminal_buffer[offset + 1] = color;[m
+[32m+[m[32m        cursor_x++;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // Scroll if we reached the end of the screen[m
+[32m+[m[32m    if (cursor_x >= 80)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        cursor_x = 0;[m
+[32m+[m[32m        cursor_y++;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    scroll();[m
+[32m+[m
+[32m+[m[32m    // Update the physical cursor[m
+[32m+[m[32m    update_cursor(cursor_x, cursor_y);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/*[m
+[32m+[m[32m    For printing full text.[m
+[32m+[m[32m    char* str - chars to print[m
+[32m+[m[32m    unsigned char color - a color for printing char[m
+[32m+[m[32m*/[m
+[32m+[m[32mvoid print_string(char *str, unsigned char color)[m
+[32m+[m[32m{[m
+[32m+[m[32m    for (int i = 0; str[i] != '\0'; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        print_char(str[i], color);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/*[m
+[32m+[m[32m    Kernel print.[m
+[32m+[m[32m    Very basic printing.[m
+[32m+[m[32m    @param str = Char array.[m
+[32m+[m[32m    @param color = VGA buffer color.[m
+[32m+[m[32m    @param ntrm = newline included or not, 1 and 0[m
+[32m+[m[32m*/[m
+[32m+[m[32mvoid kprint(char *str, unsigned char color, char ntrm)[m
+[32m+[m[32m{[m
+[32m+[m[32m    print_string(str, color);[m
+[32m+[m[32m    if (ntrm == 1)[m
+[32m+[m[32m        print_char('\n', BLACK);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid kprint_hex(uint32_t n, uint8_t color)[m
+[32m+[m[32m{[m
+[32m+[m[32m    char hex_chars[] = "0123456789ABCDEF";[m
+[32m+[m[32m    char buffer[11]; // "0x" + 8 chars + null[m
+[32m+[m
+[32m+[m[32m    buffer[0] = '0';[m
+[32m+[m[32m    buffer[1] = 'x';[m
+[32m+[m
+[32m+[m[32m    for (int i = 7; i >= 0; i--)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        buffer[i + 2] = hex_chars[n & 0xF];[m
+[32m+[m[32m        n >>= 4;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    buffer[10] = '\0';[m
+[32m+[m
+[32m+[m[32m    kprint(buffer, color, 0); // 0 so we don't force a newline every time[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m/*[m
+[32m+[m[32m    Kernel print character.[m
+[32m+[m[32m    @param chr = Char to print.[m
+[32m+[m[32m    @param color = VGA buffer color.[m
+[32m+[m[32m*/[m
+[32m+[m[32mvoid kprint_char(char chr, unsigned char color)[m
+[32m+[m[32m{[m
+[32m+[m[32m    print_char(chr, color);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid update_cursor(int x, int y)[m
+[32m+[m[32m{[m
+[32m+[m[32m    unsigned short pos = y * 80 + x;[m
+[32m+[m
+[32m+[m[32m    // Send "Changing cursor position" command to VGA ports[m
+[32m+[m[32m    outb(0x3D4, 0x0F);[m
+[32m+[m[32m    outb(0x3D5, (unsigned char)(pos & 0xFF));[m
+[32m+[m[32m    outb(0x3D4, 0x0E);[m
+[32m+[m[32m    outb(0x3D5, (unsigned char)((pos >> 8) & 0xFF));[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/include/arch/gdt.h b/arch/i386/include/arch/gdt.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..8899f95[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/gdt.h[m
+[36m@@ -0,0 +1,56 @@[m
+[32m+[m[32m#ifndef GDT_H[m
+[32m+[m[32m#define GDT_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32mstruct gdt_entry {[m
+[32m+[m[32m    uint16_t limit_low;[m
+[32m+[m[32m    uint16_t base_low;[m
+[32m+[m[32m    uint8_t  base_middle;[m
+[32m+[m[32m    uint8_t  access;[m
+[32m+[m[32m    uint8_t  granularity;[m
+[32m+[m[32m    uint8_t  base_high;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mstruct gdt_ptr {[m
+[32m+[m[32m    uint16_t limit;[m
+[32m+[m[32m    uint32_t base;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mstruct tss_entry {[m
+[32m+[m[32m    uint32_t prev_tss;[m
+[32m+[m[32m    uint32_t esp0;[m
+[32m+[m[32m    uint32_t ss0;[m
+[32m+[m[32m    uint32_t esp1;[m
+[32m+[m[32m    uint32_t ss1;[m
+[32m+[m[32m    uint32_t esp2;[m
+[32m+[m[32m    uint32_t ss2;[m
+[32m+[m[32m    uint32_t cr3;[m
+[32m+[m[32m    uint32_t eip;[m
+[32m+[m[32m    uint32_t eflags;[m
+[32m+[m[32m    uint32_t eax;[m
+[32m+[m[32m    uint32_t ecx;[m
+[32m+[m[32m    uint32_t edx;[m
+[32m+[m[32m    uint32_t ebx;[m
+[32m+[m[32m    uint32_t esp;[m
+[32m+[m[32m    uint32_t ebp;[m
+[32m+[m[32m    uint32_t esi;[m
+[32m+[m[32m    uint32_t edi;[m
+[32m+[m[32m    uint32_t es;[m
+[32m+[m[32m    uint32_t cs;[m
+[32m+[m[32m    uint32_t ss;[m
+[32m+[m[32m    uint32_t ds;[m
+[32m+[m[32m    uint32_t fs;[m
+[32m+[m[32m    uint32_t gs;[m
+[32m+[m[32m    uint32_t ldt;[m
+[32m+[m[32m    uint16_t trap;[m
+[32m+[m[32m    uint16_t iomap_base;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mvoid gdt_init();[m
+[32m+[m[32mvoid gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);[m
+[32m+[m[32mvoid tss_set_stack(uint32_t stack);[m
+[32m+[m[32mvoid ldt_init();[m
+[32m+[m[32mvoid ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/arch/i386/include/arch/idt.h b/arch/i386/include/arch/idt.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..f1d29ac[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/idt.h[m
+[36m@@ -0,0 +1,31 @@[m
+[32m+[m[32m#ifndef IDT_H[m
+[32m+[m[32m#define IDT_H[m
+[32m+[m
+[32m+[m[32mstruct idt_entry {[m
+[32m+[m[32m    unsigned short base_lo;[m
+[32m+[m[32m    unsigned short sel;        // Code Segment (usually 0x08)[m
+[32m+[m[32m    unsigned char  always0;    // Always 0[m
+[32m+[m[32m    unsigned char  flags;      // Privilege level and type (0x8E - Interrupt Gate)[m
+[32m+[m[32m    unsigned short base_hi;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mstruct idt_ptr {[m
+[32m+[m[32m    unsigned short limit;[m
+[32m+[m[32m    unsigned int base;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mextern unsigned int vectors[]; // Address list created in Assembly[m
+[32m+[m[32mextern struct idt_entry idt[256];[m
+[32m+[m[32mextern struct idt_ptr idtp;[m
+[32m+[m
+[32m+[m[32mstruct regs {[m
+[32m+[m[32m    unsigned int gs, fs, es, ds;                         /* Pushed last */[m
+[32m+[m[32m    unsigned int edi, esi, ebp, esp, ebx, edx, ecx, eax; /* pusha order */[m
+[32m+[m[32m    unsigned int int_no, err_code;                       /* Pushed by our macro */[m
+[32m+[m[32m    unsigned int eip, cs, eflags, useresp, ss;           /* Pushed by CPU */[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mvoid idt_init();[m
+[32m+[m[32mvoid idt_set_gate(unsigned char num, unsigned long base, unsigned short sel, unsigned char flags);[m
+[32m+[m
+[32m+[m[32m#endif // IDT_H[m
+[1mdiff --git a/arch/i386/include/arch/io.h b/arch/i386/include/arch/io.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..097e47b[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/io.h[m
+[36m@@ -0,0 +1,16 @@[m
+[32m+[m[32m#ifndef IO_H[m
+[32m+[m[32m#define IO_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32mstatic inline void outb(uint16_t port, uint8_t val) {[m
+[32m+[m[32m    __asm__ volatile ("outb %0, %1" : : "a"(val), "Nd"(port));[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic inline uint8_t inb(uint16_t port) {[m
+[32m+[m[32m    uint8_t ret;[m
+[32m+[m[32m    __asm__ volatile ("inb %1, %0" : "=a"(ret) : "Nd"(port));[m
+[32m+[m[32m    return ret;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m#endif // IO_H[m
+[1mdiff --git a/arch/i386/include/arch/keyboard.h b/arch/i386/include/arch/keyboard.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..6ade127[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/keyboard.h[m
+[36m@@ -0,0 +1,7 @@[m
+[32m+[m[32m#ifndef KEYBOARD_H[m
+[32m+[m[32m#define KEYBOARD_H[m
+[32m+[m
+[32m+[m[32mvoid keyboard_handler();[m
+[32m+[m[32mchar kbd_getchar();[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/arch/i386/include/arch/multiboot.h b/arch/i386/include/arch/multiboot.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..82b3fa2[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/multiboot.h[m
+[36m@@ -0,0 +1,37 @@[m
+[32m+[m[32m#ifndef _ARCH_I386_MULTIBOOT_H[m
+[32m+[m[32m#define _ARCH_I386_MULTIBOOT_H[m
+[32m+[m
+[32m+[m[32mstruct multiboot_info[m
+[32m+[m[32m{[m
+[32m+[m[32m    unsigned int flags;[m
+[32m+[m[32m    unsigned int mem_lower;[m
+[32m+[m[32m    unsigned int mem_upper;[m
+[32m+[m[32m    unsigned int boot_device;[m
+[32m+[m[32m    unsigned int cmdline;[m
+[32m+[m[32m    unsigned int mods_count;[m
+[32m+[m[32m    unsigned int mods_addr;[m
+[32m+[m[32m    unsigned int syms[4];[m
+[32m+[m[32m    unsigned int mmap_length;[m
+[32m+[m[32m    unsigned int mmap_addr;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m[32mtypedef struct multiboot_info multiboot_info_t;[m
+[32m+[m
+[32m+[m[32mtypedef struct multiboot_module[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t mod_start;[m
+[32m+[m[32m    uint32_t mod_end;[m
+[32m+[m[32m    uint32_t cmdline;[m
+[32m+[m[32m    uint32_t pad;[m
+[32m+[m[32m} multiboot_module_t;[m
+[32m+[m
+[32m+[m[32mtypedef struct[m
+[32m+[m[32m{[m
+[32m+[m[32m    unsigned int size;[m
+[32m+[m[32m    unsigned int base_addr_low;[m
+[32m+[m[32m    unsigned int base_addr_high;[m
+[32m+[m[32m    unsigned int length_low;[m
+[32m+[m[32m    unsigned int length_high;[m
+[32m+[m[32m    unsigned int type;[m
+[32m+[m[32m} __attribute__((packed)) mmap_entry_t;[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/arch/i386/include/arch/serial.h b/arch/i386/include/arch/serial.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b962363[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/serial.h[m
+[36m@@ -0,0 +1,27 @@[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <arch/io.h>[m
+[32m+[m
+[32m+[m[32m#define COM1 0x3F8[m
+[32m+[m
+[32m+[m[32mvoid serial_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    outb(COM1 + 1, 0x00); // disable interrupts[m
+[32m+[m[32m    outb(COM1 + 3, 0x80); // DLAB on[m
+[32m+[m[32m    outb(COM1 + 0, 0x03); // baud 38400 low[m
+[32m+[m[32m    outb(COM1 + 1, 0x00); // high byte[m
+[32m+[m[32m    outb(COM1 + 3, 0x03); // 8 bits, no parity, 1 stop bit[m
+[32m+[m[32m    outb(COM1 + 2, 0xC7); // FIFO[m
+[32m+[m[32m    outb(COM1 + 4, 0x0B); // IRQs enabled[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic inline int serial_is_transmit_empty()[m
+[32m+[m[32m{[m
+[32m+[m[32m    return inb(COM1 + 5) & 0x20;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid serial_write_char(char c)[m
+[32m+[m[32m{[m
+[32m+[m[32m    while (serial_is_transmit_empty() == 0)[m
+[32m+[m[32m        ;[m
+[32m+[m[32m    outb(COM1, c);[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
+[1mdiff --git a/arch/i386/include/arch/vga.h b/arch/i386/include/arch/vga.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..c50df3d[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/include/arch/vga.h[m
+[36m@@ -0,0 +1,24 @@[m
+[32m+[m[32m#ifndef VGA_H[m
+[32m+[m[32m#define VGA_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32m#define VGA_ADDRESS 0xB8000[m[41m   [m
+[32m+[m
+[32m+[m[32m#define BLACK 0[m
+[32m+[m[32m#define GREEN 2[m
+[32m+[m[32m#define RED 4[m
+[32m+[m[32m#define YELLOW 14[m
+[32m+[m[32m#define WHITE_COLOR 15[m
+[32m+[m
+[32m+[m[32mextern unsigned char* terminal_buffer;[m[41m [m
+[32m+[m[32mextern unsigned int vga_index;[m[41m [m
+[32m+[m
+[32m+[m[32mvoid print_string(char* str, unsigned char color);[m
+[32m+[m[32mvoid kprint(char* str, unsigned char color, char ntrm);[m
+[32m+[m[32mvoid kprint_hex(uint32_t n, uint8_t color);[m
+[32m+[m[32mvoid print_char(char str, unsigned char color);[m
+[32m+[m[32mvoid clear_screen(void);[m
+[32m+[m[32mvoid update_cursor(int x, int y);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/arch/i386/kernel/arch_init.c b/arch/i386/kernel/arch_init.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b0251c8[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/arch_init.c[m
+[36m@@ -0,0 +1,60 @@[m
+[32m+[m[32m#include <arch/idt.h>[m
+[32m+[m[32m#include <arch/gdt.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <arch/multiboot.h>[m
+[32m+[m[32m#include <kernel/memorymgr.h>[m
+[32m+[m[32m#include <kernel/kernel.h>[m
+[32m+[m
+[32m+[m[32m#define MAX_FILENAME 64[m
+[32m+[m
+[32m+[m[32mvoid arch_init(unsigned int magic, multiboot_info_t *mb_info)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (magic != 0x2BADB002)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // We can't use kprint yet if VGA isn't ready, but let's assume it is or just halt[m
+[32m+[m[32m        kprint("WRONG MULTIBOOT MAGIC!", RED, 1);[m
+[32m+[m[32m        asm volatile("cli");[m
+[32m+[m[32m        asm volatile("hlt");[m
+[32m+[m[32m        while (1)[m
+[32m+[m[32m        {[m
+[32m+[m[32m        }[m
+[32m+[m[32m        return;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    clear_screen();[m
+[32m+[m
+[32m+[m[32m    // 1. Initialize Paging First[m
+[32m+[m[32m    extern void paging_init(multiboot_info_t * mbi);[m
+[32m+[m[32m    paging_init(mb_info);[m
+[32m+[m
+[32m+[m[32m    // 2. Initialize Memory Manager (must be after paging_init to use kernel_end_final)[m
+[32m+[m[32m    extern void memory_init(void *arch_data);[m
+[32m+[m[32m    memory_init((void *)mb_info);[m
+[32m+[m
+[32m+[m[32m    // 3. Initialize MUPIXFS (after memory is reserved)[m
+[32m+[m[32m    if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        extern void mupixfs_init(void *mmap_addr);[m
+[32m+[m[32m        multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;[m
+[32m+[m[32m        mupixfs_init((void *)mod->mod_start);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // Initialize GDT[m
+[32m+[m[32m    gdt_init();[m
+[32m+[m
+[32m+[m[32m    // Initialize Tasks[m
+[32m+[m[32m    extern void task_init();[m
+[32m+[m[32m    task_init();[m
+[32m+[m
+[32m+[m[32m    // Initialize IDT[m
+[32m+[m[32m    idt_init();[m
+[32m+[m
+[32m+[m[32m    // Call generic kernel main[m
+[32m+[m[32m    extern void kmain(void);[m
+[32m+[m[32m    kmain();[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid arch_idle(void)[m
+[32m+[m[32m{[m
+[32m+[m[32m    asm volatile("hlt");[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/kernel/gdt.c b/arch/i386/kernel/gdt.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..51dfdc5[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/gdt.c[m
+[36m@@ -0,0 +1,87 @@[m
+[32m+[m[32m#include <arch/gdt.h>[m
+[32m+[m
+[32m+[m[32mstruct gdt_entry gdt[7];[m
+[32m+[m[32mstruct gdt_ptr gp;[m
+[32m+[m[32mstruct tss_entry tss;[m
+[32m+[m[32mstruct gdt_entry ldt[3];[m
+[32m+[m
+[32m+[m[32mextern void gdt_flush(uint32_t);[m
+[32m+[m[32mextern void tss_flush();[m
+[32m+[m
+[32m+[m[32mvoid gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)[m
+[32m+[m[32m{[m
+[32m+[m[32m    gdt[num].base_low = (base & 0xFFFF);[m
+[32m+[m[32m    gdt[num].base_middle = (base >> 16) & 0xFF;[m
+[32m+[m[32m    gdt[num].base_high = (base >> 24) & 0xFF;[m
+[32m+[m
+[32m+[m[32m    gdt[num].limit_low = (limit & 0xFFFF);[m
+[32m+[m[32m    gdt[num].granularity = (limit >> 16) & 0x0F;[m
+[32m+[m
+[32m+[m[32m    gdt[num].granularity |= gran & 0xF0;[m
+[32m+[m[32m    gdt[num].access = access;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran)[m
+[32m+[m[32m{[m
+[32m+[m[32m    ldt[num].base_low = (base & 0xFFFF);[m
+[32m+[m[32m    ldt[num].base_middle = (base >> 16) & 0xFF;[m
+[32m+[m[32m    ldt[num].base_high = (base >> 24) & 0xFF;[m
+[32m+[m
+[32m+[m[32m    ldt[num].limit_low = (limit & 0xFFFF);[m
+[32m+[m[32m    ldt[num].granularity = (limit >> 16) & 0x0F;[m
+[32m+[m
+[32m+[m[32m    ldt[num].granularity |= gran & 0xF0;[m
+[32m+[m[32m    ldt[num].access = access;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid write_tss(int32_t num, uint16_t ss0, uint32_t esp0)[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t base = (uint32_t)&tss;[m
+[32m+[m[32m    uint32_t limit = base + sizeof(tss);[m
+[32m+[m
+[32m+[m[32m    gdt_set_gate(num, base, limit, 0xE9, 0x00);[m
+[32m+[m
+[32m+[m[32m    for (int i = 0; i < sizeof(tss); i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        ((uint8_t *)&tss)[i] = 0;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    tss.ss0 = ss0;[m
+[32m+[m[32m    tss.esp0 = esp0;[m
+[32m+[m[32m    tss.cs = 0x0B;[m
+[32m+[m[32m    tss.ss = tss.ds = tss.es = tss.fs = tss.gs = 0x13;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid ldt_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    ldt_set_gate(0, 0, 0, 0, 0);                // Null[m
+[32m+[m[32m    ldt_set_gate(1, 0, 0xFFFFFFFF, 0xFA, 0xCF); // User Code (re-defined in LDT)[m
+[32m+[m[32m    ldt_set_gate(2, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User Data (re-defined in LDT)[m
+[32m+[m
+[32m+[m[32m    asm volatile("lldt %%ax" : : "a"(0x30)); // 0x30 is index 6[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid gdt_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    gp.limit = (sizeof(struct gdt_entry) * 7) - 1;[m
+[32m+[m[32m    gp.base = (uint32_t)&gdt;[m
+[32m+[m
+[32m+[m[32m    gdt_set_gate(0, 0, 0, 0, 0);                // Null segment[m
+[32m+[m[32m    gdt_set_gate(1, 0, 0xFFFFFFFF, 0x9A, 0xCF); // Code segment[m
+[32m+[m[32m    gdt_set_gate(2, 0, 0xFFFFFFFF, 0x92, 0xCF); // Data segment[m
+[32m+[m[32m    gdt_set_gate(3, 0, 0xFFFFFFFF, 0xFA, 0xCF); // User mode code segment[m
+[32m+[m[32m    gdt_set_gate(4, 0, 0xFFFFFFFF, 0xF2, 0xCF); // User mode data segment[m
+[32m+[m
+[32m+[m[32m    write_tss(5, 0x10, 0x0); // TSS[m
+[32m+[m
+[32m+[m[32m    gdt_set_gate(6, (uint32_t)&ldt, (sizeof(struct gdt_entry) * 3) - 1, 0x82, 0x40); // LDT[m
+[32m+[m
+[32m+[m[32m    gdt_flush((uint32_t)&gp);[m
+[32m+[m[32m    tss_flush();[m
+[32m+[m[32m    ldt_init();[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid tss_set_stack(uint32_t stack)[m
+[32m+[m[32m{[m
+[32m+[m[32m    tss.esp0 = stack;[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/kernel/idt.c b/arch/i386/kernel/idt.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..a3807e1[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/idt.c[m
+[36m@@ -0,0 +1,108 @@[m
+[32m+[m[32m#include <arch/idt.h>[m
+[32m+[m[32m#include <arch/io.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <arch/keyboard.h>[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32mstruct idt_entry idt[256];[m
+[32m+[m[32mstruct idt_ptr idtp;[m
+[32m+[m
+[32m+[m[32mvoid idt_set_gate(unsigned char num, unsigned long base, unsigned short sel, unsigned char flags)[m
+[32m+[m[32m{[m
+[32m+[m[32m    idt[num].base_lo = (base & 0xFFFF);[m
+[32m+[m[32m    idt[num].base_hi = (base >> 16) & 0xFFFF;[m
+[32m+[m[32m    idt[num].sel = sel;[m
+[32m+[m[32m    idt[num].always0 = 0;[m
+[32m+[m[32m    idt[num].flags = flags;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid pic_remap()[m
+[32m+[m[32m{[m
+[32m+[m[32m    outb(0x20, 0x11);[m
+[32m+[m[32m    outb(0xA0, 0x11);[m
+[32m+[m[32m    outb(0x21, 0x20);[m
+[32m+[m[32m    outb(0xA1, 0x28);[m
+[32m+[m[32m    outb(0x21, 0x04);[m
+[32m+[m[32m    outb(0xA1, 0x02);[m
+[32m+[m[32m    outb(0x21, 0x01);[m
+[32m+[m[32m    outb(0xA1, 0x01);[m
+[32m+[m[32m    outb(0x21, 0x00);[m
+[32m+[m[32m    outb(0xA1, 0x00);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid timer_init(uint32_t frequency)[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t divisor = 1193180 / frequency;[m
+[32m+[m[32m    outb(0x43, 0x36); // channel 0, lobyte/hibyte, mode 3[m
+[32m+[m[32m    outb(0x40, divisor & 0xFF);[m
+[32m+[m[32m    outb(0x40, (divisor >> 8) & 0xFF);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid idt_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    pic_remap();[m
+[32m+[m[32m    timer_init(100); // 100Hz[m
+[32m+[m[32m    extern unsigned int vectors[];[m
+[32m+[m[32m    for (int i = 0; i < 256; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        idt_set_gate(i, vectors[i], 0x08, 0x8E);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    extern void isr_syscall();[m
+[32m+[m[32m    idt_set_gate(0x80, (unsigned int)isr_syscall, 0x08, 0xEE);[m
+[32m+[m
+[32m+[m[32m    idtp.limit = (sizeof(struct idt_entry) * 256) - 1;[m
+[32m+[m[32m    idtp.base = (unsigned int)&idt;[m
+[32m+[m[32m    asm volatile("lidt %0" : : "m"(idtp));[m
+[32m+[m[32m    asm volatile("sti");[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic const char *exception_names[] = {[m
+[32m+[m[32m    "Division By Zero", "Debug", "Non-Maskable Interrupt", "Breakpoint",[m
+[32m+[m[32m    "Overflow", "Bound Range Exceeded", "Invalid Opcode", "Device Not Available",[m
+[32m+[m[32m    "Double Fault", "Coprocessor Seg Overrun", "Invalid TSS", "Segment Not Present",[m
+[32m+[m[32m    "Stack-Segment Fault", "General Protection Fault", "Page Fault", "Reserved",[m
+[32m+[m[32m    "x87 FPU Exception", "Alignment Check", "Machine Check",[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32m#define IRQ0 32[m
+[32m+[m[32m#define IRQ1 33[m
+[32m+[m[32m#define PIC1_CMD 0x20[m
+[32m+[m[32m#define PIC2_CMD 0xA0[m
+[32m+[m[32m#define PIC_EOI 0x20[m
+[32m+[m
+[32m+[m[32mextern void keyboard_handler(struct regs *r);[m
+[32m+[m[32mextern void task_yield();[m
+[32m+[m
+[32m+[m[32mvoid interrupt_handler(struct regs *r)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (r->int_no < 32)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        const char *name = (r->int_no <= 18) ? exception_names[r->int_no] : "Reserved";[m
+[32m+[m[32m        asm volatile("cli");[m
+[32m+[m[32m        kprint("CPU EXCEPTION #", RED, 0);[m
+[32m+[m[32m        kprint_hex(r->int_no, RED);[m
+[32m+[m[32m        kprint(" (", RED, 0);[m
+[32m+[m[32m        kprint((char*)name, RED, 0);[m
+[32m+[m[32m        kprint(")\n", RED, 1);[m
+[32m+[m[32m        for (;;) ;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    if (r->int_no >= 32 && r->int_no <= 47)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        switch (r->int_no)[m
+[32m+[m[32m        {[m
+[32m+[m[32m        case IRQ0:[m
+[32m+[m[32m            task_yield();[m
+[32m+[m[32m            break;[m
+[32m+[m[32m        case IRQ1:[m
+[32m+[m[32m            keyboard_handler(r);[m
+[32m+[m[32m            break;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        if (r->int_no >= 40)[m
+[32m+[m[32m            outb(PIC2_CMD, PIC_EOI);[m
+[32m+[m[32m        outb(PIC1_CMD, PIC_EOI);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/kernel/paging.c b/arch/i386/kernel/paging.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..aafb5a5[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/paging.c[m
+[36m@@ -0,0 +1,94 @@[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <arch/multiboot.h>[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32m// Page directory and first page table[m
+[32m+[m[32m// Aligned to 4KB as required by hardware[m
+[32m+[m[32muint32_t page_directory[1024] __attribute__((aligned(4096)));[m
+[32m+[m[32muint32_t first_page_table[1024] __attribute__((aligned(4096)));[m
+[32m+[m
+[32m+[m[32mextern uint32_t end;[m
+[32m+[m[32muint32_t kernel_end_final = 0;[m
+[32m+[m[32muint32_t placement_address = (uint32_t)&end;[m
+[32m+[m
+[32m+[m[32muint32_t kmalloc_low_level(uint32_t size, int align)[m
+[32m+[m[32m{[m
+[32m+[m[32m    // If alignment is requested and the address isn't already aligned[m
+[32m+[m[32m    if (align && (placement_address & 0xFFF))[m
+[32m+[m[32m    {[m
+[32m+[m[32m        placement_address &= 0xFFFFF000;[m
+[32m+[m[32m        placement_address += 0x1000;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    uint32_t tmp = placement_address;[m
+[32m+[m[32m    placement_address += size;[m
+[32m+[m[32m    return tmp;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid paging_init(multiboot_info_t *mbi)[m
+[32m+[m[32m{[m
+[32m+[m[32m    // 1. Calculate exactly what we have[m
+[32m+[m[32m    uint32_t mem_upper = 0;[m
+[32m+[m[32m    if (mbi->flags & 1) {[m
+[32m+[m[32m        mem_upper = mbi->mem_upper;[m
+[32m+[m[32m    } else {[m
+[32m+[m[32m        // Fallback to a safe default if no memory info (e.g. 128MB)[m
+[32m+[m[32m        mem_upper = 127 * 1024;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // mem_upper is KB above 1MB. Total memory in MB:[m
+[32m+[m[32m    uint32_t total_mem_mb = (1024 + mem_upper) / 1024;[m
+[32m+[m
+[32m+[m[32m    // Each page table covers 4MB.[m
+[32m+[m[32m    // For 4GB, tables_needed will be 1024.[m
+[32m+[m[32m    uint32_t tables_needed = (total_mem_mb + 3) / 4;[m
+[32m+[m[32m    if (tables_needed > 1024)[m
+[32m+[m[32m        tables_needed = 1024;[m
+[32m+[m
+[32m+[m[32m    // 2. Allocate the Page Directory[m
+[32m+[m[32m    // We use our placement allocator since the heap isn't up yet[m
+[32m+[m[32m    uint32_t *dir = (uint32_t *)kmalloc_low_level(4096, 1);[m
+[32m+[m
+[32m+[m[32m    for (uint32_t i = 0; i < 1024; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        if (i < tables_needed)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            // 3. Dynamically allocate each required Page Table[m
+[32m+[m[32m            uint32_t *table = (uint32_t *)kmalloc_low_level(4096, 1);[m
+[32m+[m
+[32m+[m[32m            for (uint32_t j = 0; j < 1024; j++)[m
+[32m+[m[32m            {[m
+[32m+[m[32m                uint32_t phys_addr = (i * 0x400000) + (j * 0x1000);[m
+[32m+[m[32m                table[j] = phys_addr | 3; // Present + RW[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            dir[i] = ((uint32_t)table) | 3;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        else[m
+[32m+[m[32m        {[m
+[32m+[m[32m            dir[i] = 0 | 2; // Not present[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // 5. Switch[m
+[32m+[m[32m    asm volatile("mov %0, %%cr3" : : "r"(dir));[m
+[32m+[m[32m    uint32_t cr0;[m
+[32m+[m[32m    asm volatile("mov %%cr0, %0" : "=r"(cr0));[m
+[32m+[m[32m    cr0 |= 0x80000000;[m
+[32m+[m[32m    asm volatile("mov %0, %%cr0" : : "r"(cr0));[m
+[32m+[m
+[32m+[m[32m    kernel_end_final = placement_address;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Map a virtual address to a physical address in the first page table[m
+[32m+[m[32m// Note: This is a very limited version for educational purposes[m
+[32m+[m[32mvoid map_page(uint32_t virtual_addr, uint32_t physical_addr)[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t page_index = virtual_addr / 4096;[m
+[32m+[m[32m    if (page_index < 1024)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        first_page_table[page_index] = physical_addr | 3;[m
+[32m+[m[32m        // Invalidate TLB for this address[m
+[32m+[m[32m        asm volatile("invlpg (%0)" ::"r"(virtual_addr) : "memory");[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/kernel/syscall.c b/arch/i386/kernel/syscall.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..cb632ed[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/syscall.c[m
+[36m@@ -0,0 +1,73 @@[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <kernel/kernel.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <kernel/task.h>[m
+[32m+[m[32m#include <arch/idt.h>[m
+[32m+[m[32m#include <kernel/fs.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <kernel/elf.h>[m
+[32m+[m
+[32m+[m[32mint copy_from_user(void *dest, const void *src, size_t n) {[m
+[32m+[m[32m    // For now, identity mapping.[m[41m [m
+[32m+[m[32m    // TODO: Implement proper user/kernel boundary checks when paging is more advanced.[m
+[32m+[m[32m    memcpy(dest, src, n);[m
+[32m+[m[32m    return 0;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Using a table for syscalls as recommended[m
+[32m+[m[32mtypedef void (*syscall_ptr)(struct regs *);[m
+[32m+[m
+[32m+[m[32mstatic void sys_print(struct regs *r) {[m
+[32m+[m[32m    kprint((char*)r->ebx, (uint8_t)r->ecx, 1);[m
+[32m+[m[32m    r->eax = 0;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_clear(struct regs *r) {[m
+[32m+[m[32m    clear_screen();[m
+[32m+[m[32m    r->eax = 0;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_yield(struct regs *r) {[m
+[32m+[m[32m    task_yield();[m
+[32m+[m[32m    r->eax = 0;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_fork(struct regs *r) {[m
+[32m+[m[32m    r->eax = task_fork(r);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_exit(struct regs *r) {[m
+[32m+[m[32m    task_exit(r->ebx);[m
+[32m+[m[32m    r->eax = 0;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_execve(struct regs *r) {[m
+[32m+[m[32m    r->eax = task_execve((const char*)r->ebx, (char* const*)r->ecx, (char* const*)r->edx);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void sys_getpid(struct regs *r) {[m
+[32m+[m[32m    r->eax = task_get_current()->pid;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic syscall_ptr syscall_table[] = {[m
+[32m+[m[32m    NULL,           // 0[m
+[32m+[m[32m    sys_print,      // 1[m
+[32m+[m[32m    sys_clear,      // 2[m
+[32m+[m[32m    sys_yield,      // 3[m
+[32m+[m[32m    sys_fork,       // 4[m
+[32m+[m[32m    sys_exit,       // 5[m
+[32m+[m[32m    sys_execve,     // 6[m
+[32m+[m[32m    sys_getpid,     // 7[m
+[32m+[m[32m};[m
+[32m+[m
+[32m+[m[32m#define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_ptr))[m
+[32m+[m
+[32m+[m[32mvoid syscall_handler(struct regs *r) {[m
+[32m+[m[32m    if (r->eax >= NUM_SYSCALLS || syscall_table[r->eax] == NULL) {[m
+[32m+[m[32m        kprint("Unknown syscall", RED, 1);[m
+[32m+[m[32m        r->eax = -1;[m
+[32m+[m[32m        return;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    syscall_table[r->eax](r);[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/kernel/task.c b/arch/i386/kernel/task.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..544ff58[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/kernel/task.c[m
+[36m@@ -0,0 +1,196 @@[m
+[32m+[m[32m#include <kernel/task.h>[m
+[32m+[m[32m#include <kernel/memorymgr.h>[m
+[32m+[m[32m#include <arch/gdt.h>[m
+[32m+[m[32m#include <kernel/kernel.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <arch/idt.h>[m
+[32m+[m[32m#include <kernel/fs.h>[m
+[32m+[m[32m#include <kernel/elf.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m
+[32m+[m[32mstatic uint32_t next_pid = 1;[m
+[32m+[m
+[32m+[m[32mtask_t *current_task = NULL;[m
+[32m+[m[32mstatic task_t kernel_task;[m
+[32m+[m[32mstatic task_t *task_to_reap = NULL;[m
+[32m+[m
+[32m+[m[32mextern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);[m
+[32m+[m
+[32m+[m[32mvoid task_reap()[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (task_to_reap)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        if (task_to_reap->stack_base)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            kfree((void *)task_to_reap->stack_base);[m
+[32m+[m[32m        }[m
+[32m+[m[32m        kfree(task_to_reap);[m
+[32m+[m[32m        task_to_reap = NULL;[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid task_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t esp;[m
+[32m+[m[32m    asm volatile("mov %%esp, %0" : "=r"(esp));[m
+[32m+[m[32m    kernel_task.pid = next_pid++;[m
+[32m+[m[32m    kernel_task.parent_pid = 0;[m
+[32m+[m[32m    kernel_task.esp = esp;[m
+[32m+[m[32m    kernel_task.stack_base = (esp & ~0xFFF);[m[41m [m
+[32m+[m[32m    kernel_task.next = &kernel_task;[m
+[32m+[m[32m    kernel_task.state = 1;[m
+[32m+[m[32m    current_task = &kernel_task;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mtask_t *task_get_current() {[m
+[32m+[m[32m    return current_task;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid task_create(void (*entry)())[m
+[32m+[m[32m{[m
+[32m+[m[32m    task_t *new_task = (task_t *)kmalloc(sizeof(task_t));[m
+[32m+[m[32m    memset(new_task, 0, sizeof(task_t));[m
+[32m+[m[32m    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);[m
+[32m+[m
+[32m+[m[32m    new_task->pid = next_pid++;[m
+[32m+[m[32m    new_task->stack_base = (uint32_t)stack_mem;[m
+[32m+[m[32m    new_task->entry = entry;[m
+[32m+[m[32m    new_task->state = 1;[m
+[32m+[m
+[32m+[m[32m    uint32_t *stk = (uint32_t *)(stack_mem + 4096);[m
+[32m+[m
+[32m+[m[32m    *(--stk) = (uint32_t)task_bootstrap;[m
+[32m+[m[32m    *(--stk) = 0; // EBP[m
+[32m+[m[32m    *(--stk) = 0; // EBX[m
+[32m+[m[32m    *(--stk) = 0; // ESI[m
+[32m+[m[32m    *(--stk) = 0; // EDI[m
+[32m+[m
+[32m+[m[32m    new_task->esp = (uint32_t)stk;[m
+[32m+[m
+[32m+[m[32m    new_task->next = current_task->next;[m
+[32m+[m[32m    current_task->next = new_task;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid task_bootstrap()[m
+[32m+[m[32m{[m
+[32m+[m[32m    asm volatile("sti");[m
+[32m+[m[32m    current_task->entry();[m
+[32m+[m[32m    task_exit(0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint task_fork(struct regs *r) {[m
+[32m+[m[32m    asm volatile("cli");[m
+[32m+[m[32m    task_t *parent = current_task;[m
+[32m+[m[32m    task_t *child = (task_t *)kmalloc(sizeof(task_t));[m
+[32m+[m[32m    memcpy(child, parent, sizeof(task_t));[m
+[32m+[m
+[32m+[m[32m    child->pid = next_pid++;[m
+[32m+[m[32m    child->parent_pid = parent->pid;[m
+[32m+[m
+[32m+[m[32m    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);[m
+[32m+[m[32m    child->stack_base = (uint32_t)stack_mem;[m
+[32m+[m
+[32m+[m[32m    memcpy(stack_mem, (void *)parent->stack_base, 4096);[m
+[32m+[m
+[32m+[m[32m    uint32_t stack_offset = (uint32_t)r - parent->stack_base;[m
+[32m+[m[32m    child->esp = (uint32_t)stack_mem + stack_offset;[m
+[32m+[m
+[32m+[m[32m    struct regs *child_regs = (struct regs *)child->esp;[m
+[32m+[m[32m    child_regs->eax = 0;[m
+[32m+[m
+[32m+[m[32m    child->next = parent->next;[m
+[32m+[m[32m    parent->next = child;[m
+[32m+[m
+[32m+[m[32m    asm volatile("sti");[m
+[32m+[m[32m    return child->pid;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid task_exit(int status)[m
+[32m+[m[32m{[m
+[32m+[m[32m    (void)status;[m
+[32m+[m[32m    task_t *old = current_task;[m
+[32m+[m[32m    task_t *prev = current_task;[m
+[32m+[m
+[32m+[m[32m    while (prev->next != current_task)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        prev = prev->next;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    if (prev == current_task)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Last task exited. System halt.", RED, 1);[m
+[32m+[m[32m        for (;;)[m
+[32m+[m[32m            ;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    prev->next = current_task->next;[m
+[32m+[m[32m    current_task = current_task->next;[m
+[32m+[m
+[32m+[m[32m    task_to_reap = old;[m
+[32m+[m
+[32m+[m[32m    switch_to_task(&old->esp, current_task->esp);[m
+[32m+[m[32m    for (;;)[m
+[32m+[m[32m        ;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid task_yield()[m
+[32m+[m[32m{[m
+[32m+[m[32m    asm volatile("cli");[m
+[32m+[m[32m    task_reap();[m
+[32m+[m
+[32m+[m[32m    task_t *old = current_task;[m
+[32m+[m[32m    current_task = current_task->next;[m
+[32m+[m
+[32m+[m[32m    if (old != current_task)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        switch_to_task(&old->esp, current_task->esp);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    asm volatile("sti");[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint task_execve(const char *path, char *const argv[], char *const envp[]) {[m
+[32m+[m[32m    (void)argv; (void)envp;[m
+[32m+[m[32m    size_t size;[m
+[32m+[m[32m    void *elf_data = mupixfs_load_file(path, &size);[m
+[32m+[m[32m    if (!elf_data) {[m
+[32m+[m[32m        kprint("execve: file not found", RED, 1);[m
+[32m+[m[32m        return -1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    void *entry_point;[m
+[32m+[m[32m    if (elf_load(elf_data, &entry_point) < 0) {[m
+[32m+[m[32m        kprint("execve: failed to load ELF", RED, 1);[m
+[32m+[m[32m        return -1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    enter_user_mode(entry_point);[m
+[32m+[m[32m    return 0;[m[41m [m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid enter_user_mode(void (*entry)())[m
+[32m+[m[32m{[m
+[32m+[m[32m    void *user_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);[m
+[32m+[m[32m    void *kernel_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);[m
+[32m+[m[32m    tss_set_stack((uint32_t)kernel_stack);[m
+[32m+[m
+[32m+[m[32m    current_task->kernel_stack = (uint32_t)kernel_stack;[m
+[32m+[m
+[32m+[m[32m    asm volatile([m
+[32m+[m[32m        "mov $0x23, %%ax \n"[m
+[32m+[m[32m        "mov %%ax, %%ds  \n"[m
+[32m+[m[32m        "mov %%ax, %%es  \n"[m
+[32m+[m[32m        "mov %%ax, %%fs  \n"[m
+[32m+[m[32m        "mov %%ax, %%gs  \n"[m
+[32m+[m[32m        "push $0x23      \n"[m
+[32m+[m[32m        "push %1         \n"[m
+[32m+[m[32m        "pushf           \n"[m
+[32m+[m[32m        "pop %%eax       \n"[m
+[32m+[m[32m        "or $0x200, %%eax\n"[m
+[32m+[m[32m        "push %%eax      \n"[m
+[32m+[m[32m        "push $0x1B      \n"[m
+[32m+[m[32m        "push %0         \n"[m
+[32m+[m[32m        "iret            \n"[m
+[32m+[m[32m        : : "r"(entry), "r"(user_stack) : "eax");[m
+[32m+[m[32m}[m
+[1mdiff --git a/arch/i386/linker.ld b/arch/i386/linker.ld[m
+[1mnew file mode 100644[m
+[1mindex 0000000..d86fc95[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/linker.ld[m
+[36m@@ -0,0 +1,14 @@[m
+[32m+[m[32mOUTPUT_FORMAT(elf32-i386)[m
+[32m+[m[32mENTRY(start)[m
+[32m+[m[32mSECTIONS {[m
+[32m+[m[32m    . = 1M;[m
+[32m+[m[32m    .text : ALIGN(4K) { *(.multiboot) *(.text) }[m
+[32m+[m[32m    .data : ALIGN(4K) { *(.data) }[m
+[32m+[m[32m    .bss  : ALIGN(4K) {[m[41m [m
+[32m+[m[32m        *(COMMON)[m[41m [m
+[32m+[m[32m        *(.bss)[m[41m [m
+[32m+[m[32m        _bss_end = .;[m[41m [m
+[32m+[m[32m    }[m
+[32m+[m[32m    . = ALIGN(4K);[m
+[32m+[m[32m    end = .;[m
+[32m+[m[32m}[m
+\ No newline at end of file[m
+[1mdiff --git a/arch/i386/make.config b/arch/i386/make.config[m
+[1mnew file mode 100644[m
+[1mindex 0000000..65ca435[m
+[1m--- /dev/null[m
+[1m+++ b/arch/i386/make.config[m
+[36m@@ -0,0 +1,19 @@[m
+[32m+[m[32mARCH_CFLAGS = -m32 -fno-stack-protector -fno-builtin -nostdinc -fno-pie -ffreestanding[m
+[32m+[m[32mARCH_ASFLAGS = -f elf32[m
+[32m+[m[32mARCH_LDFLAGS = -m elf_i386[m
+[32m+[m
+[32m+[m[32mARCH_OBJS = \[m
+[32m+[m[32m    arch/i386/boot/boot.o \[m
+[32m+[m[32m    arch/i386/boot/vectors.o \[m
+[32m+[m[32m    arch/i386/boot/syscall_entry.o \[m
+[32m+[m[32m    arch/i386/boot/switch.o \[m
+[32m+[m[32m    arch/i386/kernel/arch_init.o \[m
+[32m+[m[32m    arch/i386/kernel/gdt.o \[m
+[32m+[m[32m    arch/i386/kernel/idt.o \[m
+[32m+[m[32m    arch/i386/kernel/paging.o \[m
+[32m+[m[32m    arch/i386/kernel/syscall.o \[m
+[32m+[m[32m    arch/i386/kernel/task.o \[m
+[32m+[m[32m    arch/i386/drivers/vga.o \[m
+[32m+[m[32m    arch/i386/drivers/keyboard.o[m
+[32m+[m
+[32m+[m[32mARCH_INCLUDE = -Iarch/i386/include[m
+[1mdiff --git a/arch/riscv/make.config b/arch/riscv/make.config[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b8fb3d1[m
+[1m--- /dev/null[m
+[1m+++ b/arch/riscv/make.config[m
+[36m@@ -0,0 +1,6 @@[m
+[32m+[m[32mARCH_CFLAGS = -ffreestanding -nostdinc[m
+[32m+[m[32mARCH_ASFLAGS =[m[41m [m
+[32m+[m[32mARCH_LDFLAGS =[m[41m [m
+[32m+[m
+[32m+[m[32mARCH_OBJS =[m[41m [m
+[32m+[m[32mARCH_INCLUDE = -Iarch/riscv/include[m
+[1mdiff --git a/build_i386.sh b/build_i386.sh[m
+[1mnew file mode 100755[m
+[1mindex 0000000..8f2314a[m
+[1m--- /dev/null[m
+[1m+++ b/build_i386.sh[m
+[36m@@ -0,0 +1,15 @@[m
+[32m+[m[32m#!/bin/bash[m
+[32m+[m[32m# MUPIX i386 Build script (Legacy wrapper for new Makefile)[m
+[32m+[m
+[32m+[m[32m# Make sure we are in the project root[m
+[32m+[m[32mcd "$(dirname "$0")"[m
+[32m+[m
+[32m+[m[32m# Run the new Makefile[m
+[32m+[m[32mmake ARCH=i386[m
+[32m+[m
+[32m+[m[32mif [ $? -eq 0 ]; then[m
+[32m+[m[32m    echo "MUPIX built successfully: kernel.bin"[m
+[32m+[m[32melse[m
+[32m+[m[32m    echo "Build failed!"[m
+[32m+[m[32m    exit 1[m
+[32m+[m[32mfi[m
+[1mdiff --git a/clean_all.sh b/clean_all.sh[m
+[1mnew file mode 100755[m
+[1mindex 0000000..ff7a21e[m
+[1m--- /dev/null[m
+[1m+++ b/clean_all.sh[m
+[36m@@ -0,0 +1,2 @@[m
+[32m+[m[32m#!/bin/bash[m
+[32m+[m[32mmake clean[m
+[1mdiff --git a/docsmdx/adding-arch.mdx b/docsmdx/adding-arch.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..9b2bd10[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/adding-arch.mdx[m
+[36m@@ -0,0 +1,9 @@[m
+[32m+[m[32m# Adding a New Architecture[m
+[32m+[m
+[32m+[m[32mPorting MUPIX to a new architecture involves a few key steps:[m
+[32m+[m
+[32m+[m[32m1. **Create Directory**: Add `arch/<new_arch>/`.[m
+[32m+[m[32m2. **Implement Boot**: Create boot assembly to set up the environment and call an initialization function.[m
+[32m+[m[32m3. **`make.config`**: Create a configuration file for the Makefile with appropriate compiler flags and objects.[m
+[32m+[m[32m4. **Implement Drivers**: At minimum, a basic serial or video driver is needed for output (`kprint`).[m
+[32m+[m[32m5. **Call `kmain`**: Once the architecture is ready, call the generic `kmain()` to start the OS.[m
+[1mdiff --git a/docsmdx/arch-i386.mdx b/docsmdx/arch-i386.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..106f0bb[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/arch-i386.mdx[m
+[36m@@ -0,0 +1,13 @@[m
+[32m+[m[32m# i386 Architecture[m
+[32m+[m
+[32m+[m[32mMUPIX currently fully supports the i386 architecture.[m
+[32m+[m
+[32m+[m[32m## Boot Process[m
+[32m+[m
+[32m+[m[32m1. **Multiboot Header**: The kernel starts with a Multiboot header in `arch/i386/boot/boot.asm`, which allows it to be loaded by GRUB or QEMU.[m
+[32m+[m[32m2. **`start`**: The assembly entry point sets up the stack and calls `arch_init`.[m
+[32m+[m[32m3. **`arch_init`**: Located in `arch/i386/kernel/arch_init.c`, this function initializes i386-specific hardware (like the IDT) before calling the generic `kmain`.[m
+[32m+[m
+[32m+[m[32m## Interrupts (IDT)[m
+[32m+[m
+[32m+[m[32mInterrupt handling is managed in `arch/i386/kernel/idt.c`. We remap the PIC (Programmable Interrupt Controller) so that hardware interrupts don't conflict with CPU exceptions.[m
+[1mdiff --git a/docsmdx/intro.mdx b/docsmdx/intro.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..9ce9f5a[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/intro.mdx[m
+[36m@@ -0,0 +1,16 @@[m
+[32m+[m[32m# Introduction to MUPIX[m
+[32m+[m
+[32m+[m[32mMUPIX is an educational operating system designed to be simple, modular, and easy to understand. Originally starting as a monolithic i386 kernel, it has been reorganized into a multi-architecture system.[m
+[32m+[m
+[32m+[m[32m## Project Structure[m
+[32m+[m
+[32m+[m[32m- `arch/`: Architecture-specific code (i386, ARM, RISC-V).[m
+[32m+[m[32m- `kernel/`: Architecture-independent kernel core (Memory Management, Scheduling).[m
+[32m+[m[32m- `drivers/`: Generic and architecture-specific device drivers.[m
+[32m+[m[32m- `libc/`: A minimal standard C library for both kernel and user space.[m
+[32m+[m[32m- `user/`: User-space programs and shell.[m
+[32m+[m[32m- `docsmdx/`: Educational documentation.[m
+[32m+[m
+[32m+[m[32m## Goals[m
+[32m+[m
+[32m+[m[32mThe primary goal of MUPIX is to provide a clear example of how an operating system is structured, from the lowest-level assembly boot code to the user-space shell.[m
+[1mdiff --git a/docsmdx/kernel-mm.mdx b/docsmdx/kernel-mm.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..a86bf27[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/kernel-mm.mdx[m
+[36m@@ -0,0 +1,24 @@[m
+[32m+[m[32m# Memory Management[m
+[32m+[m
+[32m+[m[32mThe MUPIX memory manager is located in `kernel/mm/memorymgr.c`.[m
+[32m+[m
+[32m+[m[32m## Heap Allocator[m
+[32m+[m
+[32m+[m[32mMUPIX uses a **First-Fit Linked List Allocator**. This is one of the simplest algorithms to implement and understand, making it perfect for students.[m
+[32m+[m
+[32m+[m[32m- **`kmalloc(size)`**: Searches the linked list for the first free block that is large enough. If the block is significantly larger than requested, it splits the block into two.[m
+[32m+[m[32m- **`kfree(ptr)`**: Marks a block as free. It also performs **coalescing**, which means it merges adjacent free blocks into a single larger block to prevent fragmentation.[m
+[32m+[m
+[32m+[m[32m## Allocation Patterns[m
+[32m+[m
+[32m+[m[32mYou can observe allocation patterns using the `test` command in the shell. It demonstrates:[m
+[32m+[m[32m1. Allocating multiple blocks.[m
+[32m+[m[32m2. Freeing a block in the middle to create a "hole".[m
+[32m+[m[32m3. Allocating a new block that fits into that hole.[m
+[32m+[m[32m4. Coalescing blocks when they are freed.[m
+[32m+[m
+[32m+[m[32m## Physical Memory Management[m
+[32m+[m
+[32m+[m[32mMUPIX uses the Multiboot memory map provided by the bootloader to find usable RAM regions. The heap is initialized starting from the address `kernel_end_final`, which is calculated by the paging system to ensure the heap doesn't overwrite the kernel or its initial page tables.[m
+[32m+[m
+[32m+[m[32mAll allocations and memory regions are 4-byte aligned for performance and compatibility.[m
+[1mdiff --git a/docsmdx/multitasking.mdx b/docsmdx/multitasking.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..3eda008[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/multitasking.mdx[m
+[36m@@ -0,0 +1,31 @@[m
+[32m+[m[32m# Multitasking and Context Switching[m
+[32m+[m
+[32m+[m[32mMUPIX implements a preemptive Round Robin multitasking system.[m
+[32m+[m
+[32m+[m[32m## Context Switch[m
+[32m+[m
+[32m+[m[32mA context switch is the process of saving the state (registers) of the current task and loading the state of the next one.[m[41m [m
+[32m+[m
+[32m+[m[32mIn MUPIX, this is handled by:[m
+[32m+[m[32m1. **`task_yield()`**: Decides which task to run next and performs the switch.[m
+[32m+[m[32m2. **`switch_to_task()`**: An assembly function that performs the stack swap and register restoration.[m
+[32m+[m
+[32m+[m[32m## Preemption[m
+[32m+[m
+[32m+[m[32mMUPIX uses the Programmable Interval Timer (PIT) to trigger periodic interrupts. The timer interrupt handler calls `task_yield()`, which causes the current task to be suspended and the next task in the circular queue to be run. This ensures that no single task can hog the CPU.[m
+[32m+[m
+[32m+[m[32m## Process Management[m
+[32m+[m
+[32m+[m[32mMUPIX supporting standard process management syscalls:[m
+[32m+[m[32m- **`fork()`**: Creates a new process by duplicating the calling process.[m
+[32m+[m[32m- **`execve()`**: Replaces the current process image with a new one from an ELF file.[m
+[32m+[m[32m- **`exit()`**: Terminates the current process.[m
+[32m+[m
+[32m+[m[32m## Ring 0 vs Ring 3[m
+[32m+[m
+[32m+[m[32m- **Ring 0 (Kernel Mode)**: Has full access to hardware. The MUPIX kernel runs here.[m
+[32m+[m[32m- **Ring 3 (User Mode)**: Restricted access. User applications (loaded via `execve`) run here.[m
+[32m+[m
+[32m+[m[32m## Privilege Transitions[m
+[32m+[m
+[32m+[m[32mTransitions from Ring 3 to Ring 0 happen automatically when a software interrupt (`int 0x80`) or hardware interrupt occurs. The CPU uses the **Task State Segment (TSS)** to find the kernel stack to use during this transition.[m
+[1mdiff --git a/docsmdx/mupixfs.mdx b/docsmdx/mupixfs.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..ea85556[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/mupixfs.mdx[m
+[36m@@ -0,0 +1,23 @@[m
+[32m+[m[32m# MUPIXFS v1[m
+[32m+[m
+[32m+[m[32mMUPIXFS is a simple, flat, read-only filesystem used by MUPIX to store system files and user applications.[m
+[32m+[m
+[32m+[m[32m## File Format[m
+[32m+[m
+[32m+[m[32mA MUPIXFS image consists of:[m
+[32m+[m[32m1. **Header**: Magic number (`MUPIXFS1`) and the number of files.[m
+[32m+[m[32m2. **File Entries**: A fixed-size entry for each file, containing the filename, offset within the image, and file size.[m
+[32m+[m[32m3. **Data**: The actual content of the files.[m
+[32m+[m
+[32m+[m[32m## Host Tools[m
+[32m+[m
+[32m+[m[32mThe `mkmupixfs` tool (found in `tools/`) is used to create MUPIXFS images from a set of files on the host system.[m
+[32m+[m
+[32m+[m[32mUsage:[m
+[32m+[m[32m```bash[m
+[32m+[m[32m./tools/mkmupixfs output.img file1 file2 ...[m
+[32m+[m[32m```[m
+[32m+[m
+[32m+[m[32m## Kernel Integration[m
+[32m+[m
+[32m+[m[32mThe kernel locates the MUPIXFS image via Multiboot modules. During initialization, the `mupixfs_init()` function parses the header. Files can then be loaded using `mupixfs_load_file()`.[m
+[1mdiff --git a/docsmdx/paging.mdx b/docsmdx/paging.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..db87939[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/paging.mdx[m
+[36m@@ -0,0 +1,27 @@[m
+[32m+[m[32m# Virtual Memory and Paging[m
+[32m+[m
+[32m+[m[32mMUPIX implements a basic virtual memory system using **Paging** on the i386 architecture.[m
+[32m+[m
+[32m+[m[32m## How it works[m
+[32m+[m
+[32m+[m[32mOn x86, paging is a hardware feature that translates virtual addresses used by programs into physical addresses in RAM.[m[41m [m
+[32m+[m
+[32m+[m[32mMUPIX uses a simple 2-level page hierarchy:[m
+[32m+[m[32m1. **Page Directory**: The top-level table containing 1024 entries.[m
+[32m+[m[32m2. **Page Table**: The second-level table, each covering 4MB of memory.[m
+[32m+[m
+[32m+[m[32m## Identity Mapping[m
+[32m+[m
+[32m+[m[32mTo keep things simple, MUPIX uses **Identity Mapping** for the first 4MB of memory. This means that:[m
+[32m+[m[32m- Virtual address `0x100000` (1MB) maps to Physical address `0x100000`.[m
+[32m+[m[32m- Virtual address `0xB8000` (VGA buffer) maps to Physical address `0xB8000`.[m
+[32m+[m
+[32m+[m[32mThis ensures that the kernel and hardware drivers continue to work exactly as they did before paging was enabled.[m
+[32m+[m
+[32m+[m[32m## Implementation details[m
+[32m+[m
+[32m+[m[32mThe paging setup is located in `arch/i386/kernel/paging.c`. It performs the following steps:[m
+[32m+[m[32m1. Creates a page table and maps the first 1024 pages (4MB).[m
+[32m+[m[32m2. Sets up the page directory to point to this page table.[m
+[32m+[m[32m3. Loads the page directory address into the `CR3` register.[m
+[32m+[m[32m4. Sets the paging bit in the `CR0` register to enable the hardware.[m
+[1mdiff --git a/docsmdx/shell.mdx b/docsmdx/shell.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..6099d27[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/shell.mdx[m
+[36m@@ -0,0 +1,17 @@[m
+[32m+[m[32m# The MUPIX Shell[m
+[32m+[m
+[32m+[m[32mThe shell is a simple interactive interface for the user.[m
+[32m+[m
+[32m+[m[32m## Implementation[m
+[32m+[m
+[32m+[m[32mThe shell's logic is located in `user/shell/shell.c`. Since version 0.3, the shell is decoupled from the interrupt context:[m
+[32m+[m
+[32m+[m[32m1. **Keyboard Handler**: When a key is pressed, the IRQ1 handler in `keyboard.c` puts the ASCII character into a circular buffer.[m
+[32m+[m[32m2. **Main Loop**: The `kmain` loop in `kernel/main.c` continuously polls this buffer using `kbd_getchar()`.[m
+[32m+[m[32m3. **Shell Processing**: If a character is available, it is passed to `shell_putc()`, which handles line buffering and command execution.[m
+[32m+[m
+[32m+[m[32mThis decoupling prevents long-running commands from blocking interrupts and ensures a more stable system.[m
+[32m+[m
+[32m+[m[32m## Future Improvements[m
+[32m+[m
+[32m+[m[32mIn future versions, the shell will be a separate user-mode process communicating with the kernel via system calls, rather than being linked directly into the kernel.[m
+[1mdiff --git a/docsmdx/syscalls.mdx b/docsmdx/syscalls.mdx[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4592d6f[m
+[1m--- /dev/null[m
+[1m+++ b/docsmdx/syscalls.mdx[m
+[36m@@ -0,0 +1,30 @@[m
+[32m+[m[32m# Syscalls in MUPIX[m
+[32m+[m
+[32m+[m[32mMUPIX uses a simple Syscall ABI based on the `int 0x80` software interrupt.[m
+[32m+[m
+[32m+[m[32m## Syscall ABI[m
+[32m+[m
+[32m+[m[32m- **Interrupt**: `int 0x80`[m
+[32m+[m[32m- **Syscall Number**: Passed in the `EAX` register.[m
+[32m+[m[32m- **Arguments**: Passed in `EBX`, `ECX`, and `EDX`.[m
+[32m+[m[32m- **Return Value**: Returned in the `EAX` register.[m
+[32m+[m
+[32m+[m[32m## Available Syscalls[m
+[32m+[m
+[32m+[m[32m| Number | Name | Description |[m
+[32m+[m[32m|---|---|---|[m
+[32m+[m[32m| 1 | `sys_print` | Prints a string to the screen. |[m
+[32m+[m[32m| 2 | `sys_clear` | Clears the terminal. |[m
+[32m+[m[32m| 3 | `sys_yield` | Yields the CPU to the next task. |[m
+[32m+[m[32m| 4 | `sys_fork` | Creates a duplicate process. |[m
+[32m+[m[32m| 5 | `sys_exit` | Terminates the current process. |[m
+[32m+[m[32m| 6 | `sys_execve` | Executes an ELF file from MUPIXFS. |[m
+[32m+[m[32m| 7 | `sys_getpid` | Returns the current Process ID. |[m
+[32m+[m
+[32m+[m[32m## Safe Data Transfer[m
+[32m+[m
+[32m+[m[32mThe kernel provides `copy_from_user` to safely copy data from user space to kernel space, ensuring that user processes cannot trick the kernel into reading from restricted memory areas.[m
+[32m+[m
+[32m+[m[32m## Implementation[m
+[32m+[m
+[32m+[m[32mThe syscall entry point is in `arch/i386/boot/syscall_entry.asm`. It saves all user registers on the stack and calls `syscall_handler` in `arch/i386/kernel/syscall.c`.[m
+[1mdiff --git a/kernel/fs/mupixfs.c b/kernel/fs/mupixfs.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..3e699b6[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/fs/mupixfs.c[m
+[36m@@ -0,0 +1,85 @@[m
+[32m+[m[32m#include <kernel/fs.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <kernel/tty.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m
+[32m+[m[32mstatic void *mupixfs_base = NULL;[m
+[32m+[m[32mstatic struct mupixfs_header *header = NULL;[m
+[32m+[m[32mstatic struct mupixfs_entry *entries = NULL;[m
+[32m+[m
+[32m+[m[32mvoid mupixfs_init(void *mmap_addr)[m
+[32m+[m[32m{[m
+[32m+[m[32m    mupixfs_base = mmap_addr;[m
+[32m+[m[32m    header = (struct mupixfs_header *)mmap_addr;[m
+[32m+[m
+[32m+[m[32m    // MAGIC KONTROLÜ (Bu 0x58465331 çıkmalı demiştik)[m
+[32m+[m[32m    if (header->magic != MUPIXFS_MAGIC)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("FATAL: MUPIXFS MAGIC MISMATCH!", RED, 1);[m
+[32m+[m[32m        kprint("Found instead: ", RED, 0);[m
+[32m+[m[32m        kprint_hex(header->magic, WHITE_COLOR);[m
+[32m+[m[32m        kprint("", BLACK, 1);[m
+[32m+[m[32m        return;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // GÜVENLİ POINTER HESABI[m
+[32m+[m[32m    // sizeof(header) yerine manuel 16 byte ekleyelim (4 magic + 8 null)[m
+[32m+[m[32m    uint8_t *ptr = (uint8_t *)mmap_addr;[m
+[32m+[m[32m    entries = (struct mupixfs_entry *)(ptr + 12);[m
+[32m+[m
+[32m+[m[32m    kprint("Entry Size: ", WHITE_COLOR, 0);[m
+[32m+[m[32m    kprint_hex(sizeof(struct mupixfs_entry), WHITE_COLOR);[m
+[32m+[m
+[32m+[m[32m    char *first_file_name = (char *)((uint8_t *)mmap_addr + 12);[m
+[32m+[m
+[32m+[m[32m    kprint("Manual Name Check: [", WHITE_COLOR, 0);[m
+[32m+[m[32m    kprint(first_file_name, WHITE_COLOR, 0); // Burası "init" yazmalı![m
+[32m+[m[32m    kprint("]\n", WHITE_COLOR, 1);[m
+[32m+[m
+[32m+[m[32m    // KRİTİK DEBUG[m
+[32m+[m[32m    // Eğer burada devasa bir sayı görüyorsan, imaj yanlış oluşturulmuştur.[m
+[32m+[m[32m    kprint("File count: ", WHITE_COLOR, 0);[m
+[32m+[m[32m    kprint_hex(header->num_files, WHITE_COLOR);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid *mupixfs_load_file(const char *name, size_t *size)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (!header)[m
+[32m+[m[32m        return NULL;[m
+[32m+[m
+[32m+[m[32m    uint8_t *base = (uint8_t *)mupixfs_base;[m
+[32m+[m
+[32m+[m[32m    for (uint32_t i = 0; i < header->num_files; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // Debug: İsimleri ve uzunlukları karşılaştıralım[m
+[32m+[m[32m        tty_puts("Checking: [");[m
+[32m+[m[32m        tty_puts(entries[i].name);[m
+[32m+[m[32m        tty_puts("] against [");[m
+[32m+[m[32m        tty_puts((char *)name);[m
+[32m+[m[32m        tty_puts("]\n");[m
+[32m+[m
+[32m+[m[32m        tty_puts("Entries Pointer Check: 0x");[m
+[32m+[m[32m        char buf[32];[m
+[32m+[m[32m        itoa((uint32_t)entries, buf);[m
+[32m+[m[32m        tty_puts(buf);[m
+[32m+[m[32m        tty_puts("\nFirst Name in Load: ");[m
+[32m+[m[32m        tty_puts(entries[0].name);[m
+[32m+[m[32m        tty_puts("\n");[m
+[32m+[m
+[32m+[m[32m        if (strcmp(entries[i].name, name) == 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            // Security check: ensure the file data is within the image[m
+[32m+[m[32m            if (entries[i].offset + entries[i].size > header->image_size)[m
+[32m+[m[32m            {[m
+[32m+[m[32m                kprint("MUPIXFS: File boundary overflow", RED, 1);[m
+[32m+[m[32m                return NULL;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            if (size)[m
+[32m+[m[32m                *size = entries[i].size;[m
+[32m+[m[32m            return (void *)(base + entries[i].offset);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    return NULL;[m
+[32m+[m[32m}[m
+[1mdiff --git a/kernel/include/kernel/elf.h b/kernel/include/kernel/elf.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..87056e1[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/elf.h[m
+[36m@@ -0,0 +1,47 @@[m
+[32m+[m[32m#ifndef _KERNEL_ELF_H[m
+[32m+[m[32m#define _KERNEL_ELF_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32m#define ELF_MAGIC 0x464C457F[m
+[32m+[m
+[32m+[m[32mtypedef uint32_t Elf32_Addr;[m
+[32m+[m[32mtypedef uint16_t Elf32_Half;[m
+[32m+[m[32mtypedef uint32_t Elf32_Off;[m
+[32m+[m[32mtypedef int32_t  Elf32_Sword;[m
+[32m+[m[32mtypedef uint32_t Elf32_Word;[m
+[32m+[m
+[32m+[m[32mtypedef struct {[m
+[32m+[m[32m    unsigned char e_ident[16];[m
+[32m+[m[32m    Elf32_Half    e_type;[m
+[32m+[m[32m    Elf32_Half    e_machine;[m
+[32m+[m[32m    Elf32_Word    e_version;[m
+[32m+[m[32m    Elf32_Addr    e_entry;[m
+[32m+[m[32m    Elf32_Off     e_phoff;[m
+[32m+[m[32m    Elf32_Off     e_shoff;[m
+[32m+[m[32m    Elf32_Word    e_flags;[m
+[32m+[m[32m    Elf32_Half    e_ehsize;[m
+[32m+[m[32m    Elf32_Half    e_phentsize;[m
+[32m+[m[32m    Elf32_Half    e_phnum;[m
+[32m+[m[32m    Elf32_Half    e_shentsize;[m
+[32m+[m[32m    Elf32_Half    e_shnum;[m
+[32m+[m[32m    Elf32_Half    e_shstrndx;[m
+[32m+[m[32m} Elf32_Ehdr;[m
+[32m+[m
+[32m+[m[32mtypedef struct {[m
+[32m+[m[32m    Elf32_Word p_type;[m
+[32m+[m[32m    Elf32_Off  p_offset;[m
+[32m+[m[32m    Elf32_Addr p_vaddr;[m
+[32m+[m[32m    Elf32_Addr p_paddr;[m
+[32m+[m[32m    Elf32_Word p_filesz;[m
+[32m+[m[32m    Elf32_Word p_memsz;[m
+[32m+[m[32m    Elf32_Word p_flags;[m
+[32m+[m[32m    Elf32_Word p_align;[m
+[32m+[m[32m} Elf32_Phdr;[m
+[32m+[m
+[32m+[m[32m#define PT_LOAD 1[m
+[32m+[m
+[32m+[m[32mint elf_load(void *elf_data, void **entry_point);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/kernel/include/kernel/fs.h b/kernel/include/kernel/fs.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..aee29a5[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/fs.h[m
+[36m@@ -0,0 +1,27 @@[m
+[32m+[m[32m#ifndef _KERNEL_FS_H[m
+[32m+[m[32m#define _KERNEL_FS_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32m#define MUPIXFS_MAGIC 0x4D464631U[m
+[32m+[m[32m#define MAX_FILENAME 64[m
+[32m+[m
+[32m+[m[32mstruct mupixfs_header[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t magic;[m
+[32m+[m[32m    uint32_t num_files;[m
+[32m+[m[32m    uint32_t image_size;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mstruct mupixfs_entry[m
+[32m+[m[32m{[m
+[32m+[m[32m    char name[MAX_FILENAME];[m
+[32m+[m[32m    uint32_t offset;[m
+[32m+[m[32m    uint32_t size;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mvoid mupixfs_init(void *mmap_addr);[m
+[32m+[m[32mvoid *mupixfs_load_file(const char *name, size_t *size);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/kernel/include/kernel/kernel.h b/kernel/include/kernel/kernel.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..dc4713e[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/kernel.h[m
+[36m@@ -0,0 +1,27 @@[m
+[32m+[m[32m#ifndef KERNEL_H[m
+[32m+[m[32m#define KERNEL_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32m// Color definitions (standardized for now)[m
+[32m+[m[32m#define BLACK 0[m
+[32m+[m[32m#define GREEN 2[m
+[32m+[m[32m#define RED 4[m
+[32m+[m[32m#define YELLOW 14[m
+[32m+[m[32m#define WHITE_COLOR 15[m
+[32m+[m
+[32m+[m[32m// Generic kernel print functions[m
+[32m+[m[32mvoid kprint(char* str, uint8_t color, char newline);[m
+[32m+[m[32mvoid kprint_char(char c, uint8_t color);[m
+[32m+[m[32mvoid clear_screen(void);[m
+[32m+[m
+[32m+[m[32m// Shell initialization[m
+[32m+[m[32mvoid shell_init(void);[m
+[32m+[m[32mvoid shell_putc(char c);[m
+[32m+[m
+[32m+[m[32m// Arch-specific functions[m
+[32m+[m[32mvoid arch_idle(void);[m
+[32m+[m[32mvoid map_page(uint32_t virtual_addr, uint32_t physical_addr);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/kernel/include/kernel/memorymgr.h b/kernel/include/kernel/memorymgr.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..b4297e6[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/memorymgr.h[m
+[36m@@ -0,0 +1,33 @@[m
+[32m+[m[32m#ifndef MEMORY_H[m
+[32m+[m[32m#define MEMORY_H[m
+[32m+[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32m// Simple Memory Block Header[m
+[32m+[m[32mtypedef struct MemoryBlock[m
+[32m+[m[32m{[m
+[32m+[m[32m    size_t size;[m
+[32m+[m[32m    int is_free;[m
+[32m+[m[32m    struct MemoryBlock *next;[m
+[32m+[m[32m} MemoryBlock;[m
+[32m+[m
+[32m+[m[32mtypedef struct[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t start;[m
+[32m+[m[32m    uint32_t end;[m
+[32m+[m[32m} region_t;[m
+[32m+[m
+[32m+[m[32m#define MAX_REGIONS 32[m
+[32m+[m
+[32m+[m[32m// Initialization[m
+[32m+[m[32mvoid memory_init(void *arch_data);[m
+[32m+[m
+[32m+[m[32m// Kernel Heap Allocator (First-Fit)[m
+[32m+[m[32mvoid *kmalloc(size_t size);[m
+[32m+[m[32mvoid kfree(void *ptr);[m
+[32m+[m
+[32m+[m[32m// Debugging[m
+[32m+[m[32mvoid print_memory_map();[m
+[32m+[m
+[32m+[m[32m#endif /* MEMORY_H */[m
+[1mdiff --git a/kernel/include/kernel/task.h b/kernel/include/kernel/task.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..37eead3[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/task.h[m
+[36m@@ -0,0 +1,29 @@[m
+[32m+[m[32m#ifndef TASK_H[m
+[32m+[m[32m#define TASK_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32mtypedef struct task[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t pid;[m
+[32m+[m[32m    uint32_t parent_pid;[m
+[32m+[m[32m    void (*entry)();[m
+[32m+[m[32m    uint32_t esp;[m
+[32m+[m[32m    uint32_t stack_base;[m
+[32m+[m[32m    uint32_t kernel_stack;[m
+[32m+[m[32m    uint32_t page_directory;[m
+[32m+[m[32m    int state;[m
+[32m+[m[32m    struct task *next;[m
+[32m+[m[32m} task_t;[m
+[32m+[m
+[32m+[m[32mvoid task_init();[m
+[32m+[m[32mvoid task_bootstrap(void);[m
+[32m+[m[32mvoid task_create(void (*entry)());[m
+[32m+[m[32mvoid task_yield();[m
+[32m+[m[32mvoid enter_user_mode(void (*entry)());[m
+[32m+[m[32mtask_t *task_get_current();[m
+[32m+[m[32mvoid task_exit(int status);[m
+[32m+[m[32mint task_fork();[m
+[32m+[m[32mint task_execve(const char *path, char *const argv[], char *const envp[]);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/kernel/include/kernel/tty.h b/kernel/include/kernel/tty.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..7191711[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/include/kernel/tty.h[m
+[36m@@ -0,0 +1,11 @@[m
+[32m+[m[32m#ifndef TTY_H[m
+[32m+[m[32m#define TTY_H[m
+[32m+[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32mvoid tty_init();[m
+[32m+[m[32mvoid tty_putc(const char c);[m
+[32m+[m[32mvoid tty_puts(const char *s);[m
+[32m+[m[32mchar tty_getc();[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/kernel/main.c b/kernel/main.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..2d4f8ab[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/main.c[m
+[36m@@ -0,0 +1,53 @@[m
+[32m+[m[32m#include <kernel/kernel.h>[m
+[32m+[m[32m#include <kernel/memorymgr.h>[m
+[32m+[m[32m#include <kernel/tty.h>[m
+[32m+[m[32m#include <arch/keyboard.h>[m
+[32m+[m[32m#include <stdio.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m[32m#include <kernel/task.h>[m
+[32m+[m[32m#include <kernel/fs.h>[m
+[32m+[m[32m#include <kernel/elf.h>[m
+[32m+[m
+[32m+[m[32mvoid init_wrapper()[m
+[32m+[m[32m{[m
+[32m+[m[32m    size_t size;[m
+[32m+[m[32m    void *elf_data = mupixfs_load_file("init", &size);[m
+[32m+[m[32m    if (!elf_data)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Kernel: init not found in MUPIXFS", RED, 1);[m
+[32m+[m[32m        while (1)[m
+[32m+[m[32m            task_yield();[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    void *entry_point;[m
+[32m+[m[32m    if (elf_load(elf_data, &entry_point) < 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Kernel: failed to load init ELF", RED, 1);[m
+[32m+[m[32m        while (1)[m
+[32m+[m[32m            task_yield();[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    kprint("Kernel: Starting definit...", GREEN, 1);[m
+[32m+[m[32m    enter_user_mode(entry_point);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid kmain(void)[m
+[32m+[m[32m{[m
+[32m+[m[32m    tty_init();[m
+[32m+[m[32m    tty_puts("Kernel loaded.\n");[m
+[32m+[m[32m    tty_puts("[MUPIX - Rooty]\n");[m
+[32m+[m[32m    kprint("[MUPIX - Rooty]", WHITE_COLOR, 1);[m
+[32m+[m[32m    kprint("Ata Ilhan Kokturk, GNUv2", WHITE_COLOR, 1);[m
+[32m+[m
+[32m+[m[32m    // Spawn the init process[m
+[32m+[m[32m    task_create(init_wrapper);[m
+[32m+[m
+[32m+[m[32m    while (1)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // The kernel main loop can now just handle system-wide tasks[m
+[32m+[m[32m        // or just idle.[m
+[32m+[m[32m        // For now, let's keep it responsive to keyboard for the shell if it was still here,[m
+[32m+[m[32m        // but shell should be a user process eventually.[m
+[32m+[m[32m        arch_idle();[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[1mdiff --git a/kernel/mm/memorymgr.c b/kernel/mm/memorymgr.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..f98af98[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/mm/memorymgr.c[m
+[36m@@ -0,0 +1,303 @@[m
+[32m+[m[32m#include "kernel/memorymgr.h"[m
+[32m+[m[32m#include "stdlib.h"[m
+[32m+[m[32m#include "kernel/tty.h"[m
+[32m+[m[32m#include "arch/vga.h"[m
+[32m+[m[32m#include "arch/multiboot.h"[m
+[32m+[m[32m#include "stdio.h"[m
+[32m+[m
+[32m+[m[32mstatic MemoryBlock *free_list = NULL;[m
+[32m+[m[32mstatic uint32_t heap_initialized = 0;[m
+[32m+[m
+[32m+[m[32mstatic region_t regions[MAX_REGIONS];[m
+[32m+[m[32mstatic int region_count = 0;[m
+[32m+[m
+[32m+[m[32mextern uint32_t kernel_end_final;[m
+[32m+[m
+[32m+[m[32m// ---------------- DEBUG HELPERS ----------------[m
+[32m+[m
+[32m+[m[32mstatic void debug_print_u32(const char *label, uint32_t val)[m
+[32m+[m[32m{[m
+[32m+[m[32m    char buf[32];[m
+[32m+[m[32m    tty_puts(label);[m
+[32m+[m[32m    tty_puts(": 0x");[m
+[32m+[m[32m    itoa(val, buf);[m
+[32m+[m[32m    tty_puts(buf);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void panic(const char *msg)[m
+[32m+[m[32m{[m
+[32m+[m[32m    tty_puts("[KERNEL PANIC] ");[m
+[32m+[m[32m    tty_puts(msg);[m
+[32m+[m[32m    asm volatile("cli");[m
+[32m+[m[32m    asm volatile("hlt");[m
+[32m+[m[32m    while (1)[m
+[32m+[m[32m    {[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// ---------------- INIT ----------------[m
+[32m+[m
+[32m+[m[32mstatic void add_region(uint32_t start, uint32_t end)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (region_count >= MAX_REGIONS)[m
+[32m+[m[32m        return;[m
+[32m+[m
+[32m+[m[32m    regions[region_count].start = start;[m
+[32m+[m[32m    regions[region_count].end = end;[m
+[32m+[m[32m    region_count++;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mstatic void exclude_region(uint32_t ex_start, uint32_t ex_end)[m
+[32m+[m[32m{[m
+[32m+[m[32m    for (int i = 0; i < region_count; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        uint32_t r_start = regions[i].start;[m
+[32m+[m[32m        uint32_t r_end = regions[i].end;[m
+[32m+[m
+[32m+[m[32m        // no overlap[m
+[32m+[m[32m        if (ex_end <= r_start || ex_start >= r_end)[m
+[32m+[m[32m            continue;[m
+[32m+[m
+[32m+[m[32m        // FULL COVER[m
+[32m+[m[32m        if (ex_start <= r_start && ex_end >= r_end)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            regions[i] = regions[--region_count];[m
+[32m+[m[32m            i--;[m
+[32m+[m[32m            continue;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // LEFT CUT[m
+[32m+[m[32m        if (ex_start <= r_start)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            regions[i].start = ex_end;[m
+[32m+[m[32m            continue;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // RIGHT CUT[m
+[32m+[m[32m        if (ex_end >= r_end)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            regions[i].end = ex_start;[m
+[32m+[m[32m            continue;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        // SPLIT[m
+[32m+[m[32m        if (region_count >= MAX_REGIONS)[m
+[32m+[m[32m            return;[m
+[32m+[m
+[32m+[m[32m        region_t newr = {ex_end, r_end};[m
+[32m+[m
+[32m+[m[32m        regions[i].end = ex_start;[m
+[32m+[m[32m        regions[region_count++] = newr;[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid memory_init(void *arch_data)[m
+[32m+[m[32m{[m
+[32m+[m[32m    multiboot_info_t *mbi = (multiboot_info_t *)arch_data;[m
+[32m+[m
+[32m+[m[32m    region_count = 0;[m
+[32m+[m
+[32m+[m[32m    // 1. Add all usable regions[m
+[32m+[m[32m    if (mbi->flags & (1 << 6))[m
+[32m+[m[32m    {[m
+[32m+[m[32m        mmap_entry_t *mmap = (mmap_entry_t *)mbi->mmap_addr;[m
+[32m+[m[32m        uint32_t mmap_limit = mbi->mmap_addr + mbi->mmap_length;[m
+[32m+[m
+[32m+[m[32m        while ((uint32_t)mmap < mmap_limit)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            if (mmap->type == 1)[m
+[32m+[m[32m            {[m
+[32m+[m[32m                uint32_t start = mmap->base_addr_low;[m
+[32m+[m[32m                uint32_t end = start + mmap->length_low;[m
+[32m+[m
+[32m+[m[32m                if (end > 0x100000)[m
+[32m+[m[32m                {[m
+[32m+[m[32m                    if (start < 0x100000)[m
+[32m+[m[32m                        start = 0x100000;[m
+[32m+[m[32m                    add_region(start, end);[m
+[32m+[m[32m                }[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + 4);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // 2. EXCLUDE (PROPERLY)[m
+[32m+[m
+[32m+[m[32m    // Use kernel_end_final which includes page tables allocated by paging_init[m
+[32m+[m[32m    uint32_t k_end = (kernel_end_final + 0xFFF) & ~0xFFF;[m
+[32m+[m
+[32m+[m[32m    exclude_region(0, 0x100000);     // low mem[m
+[32m+[m[32m    exclude_region(0x100000, k_end); // kernel + page tables[m
+[32m+[m
+[32m+[m[32m    // Specific MBI exclusions[m
+[32m+[m[32m    exclude_region((uint32_t)mbi, (uint32_t)mbi + sizeof(multiboot_info_t));[m
+[32m+[m
+[32m+[m[32m    if (mbi->flags & (1 << 2))[m
+[32m+[m[32m    {[m
+[32m+[m[32m        exclude_region(mbi->cmdline, mbi->cmdline + 256);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    if (mbi->flags & (1 << 6))[m
+[32m+[m[32m    {[m
+[32m+[m[32m        exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // MODULES STRUCT[m
+[32m+[m[32m    if (mbi->flags & (1 << 3))[m
+[32m+[m[32m    {[m
+[32m+[m[32m        uint32_t mods_start = mbi->mods_addr;[m
+[32m+[m[32m        uint32_t mods_end = mods_start + mbi->mods_count * sizeof(multiboot_module_t);[m
+[32m+[m[32m        exclude_region(mods_start, mods_end);[m
+[32m+[m
+[32m+[m[32m        multiboot_module_t *m = (multiboot_module_t *)mods_start;[m
+[32m+[m
+[32m+[m[32m        for (uint32_t i = 0; i < mbi->mods_count; i++)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            exclude_region(m[i].mod_start, m[i].mod_end);[m
+[32m+[m
+[32m+[m[32m            // cmdline string de koru[m
+[32m+[m[32m            if (m[i].cmdline)[m
+[32m+[m[32m                exclude_region(m[i].cmdline, m[i].cmdline + 256);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    // 3. Heap listesine çevir[m
+[32m+[m[32m    free_list = NULL;[m
+[32m+[m[32m    MemoryBlock *last = NULL;[m
+[32m+[m
+[32m+[m[32m    for (int i = 0; i < region_count; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        uint32_t r_start = (regions[i].start + 15) & ~15;[m
+[32m+[m[32m        uint32_t r_end = regions[i].end & ~15;[m
+[32m+[m
+[32m+[m[32m        if (r_end - r_start < sizeof(MemoryBlock) + 1024)[m
+[32m+[m[32m            continue;[m
+[32m+[m
+[32m+[m[32m        MemoryBlock *block = (MemoryBlock *)r_start;[m
+[32m+[m
+[32m+[m[32m        block->size = r_end - r_start - sizeof(MemoryBlock);[m
+[32m+[m[32m        block->is_free = 1;[m
+[32m+[m[32m        block->next = NULL;[m
+[32m+[m
+[32m+[m[32m        if (!free_list)[m
+[32m+[m[32m            free_list = block;[m
+[32m+[m[32m        else[m
+[32m+[m[32m            last->next = block;[m
+[32m+[m
+[32m+[m[32m        last = block;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    heap_initialized = 1;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// ---------------- KMALLOC ----------------[m
+[32m+[m
+[32m+[m[32mvoid *kmalloc(size_t size)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (!heap_initialized || !free_list)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        panic("kmalloc called before heap init!");[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    size = (size + 3) & ~3;[m
+[32m+[m
+[32m+[m[32m    MemoryBlock *curr = free_list;[m
+[32m+[m
+[32m+[m[32m    while (curr)[m
+[32m+[m[32m    {[m
+[32m+[m
+[32m+[m[32m        if (curr->is_free && curr->size >= size)[m
+[32m+[m[32m        {[m
+[32m+[m
+[32m+[m[32m            // split block[m
+[32m+[m[32m            if (curr->size > size + sizeof(MemoryBlock) + 8)[m
+[32m+[m[32m            {[m
+[32m+[m
+[32m+[m[32m                MemoryBlock *new_block =[m
+[32m+[m[32m                    (MemoryBlock *)((uint8_t *)curr + sizeof(MemoryBlock) + size);[m
+[32m+[m
+[32m+[m[32m                new_block->size = curr->size - size - sizeof(MemoryBlock);[m
+[32m+[m[32m                new_block->is_free = 1;[m
+[32m+[m[32m                new_block->next = curr->next;[m
+[32m+[m
+[32m+[m[32m                curr->size = size;[m
+[32m+[m[32m                curr->next = new_block;[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            curr->is_free = 0;[m
+[32m+[m
+[32m+[m[32m            void *ptr = (uint8_t *)curr + sizeof(MemoryBlock);[m
+[32m+[m[32m            debug_print_u32("[kmalloc] alloc @ ", (uint32_t)ptr);[m
+[32m+[m
+[32m+[m[32m            return ptr;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        curr = curr->next;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    panic("Out of memory in kmalloc!");[m
+[32m+[m[32m    return NULL;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// ---------------- KFREE ----------------[m
+[32m+[m
+[32m+[m[32mvoid kfree(void *ptr)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (!ptr)[m
+[32m+[m[32m        return;[m
+[32m+[m
+[32m+[m[32m    MemoryBlock *block = (MemoryBlock *)((uint8_t *)ptr - sizeof(MemoryBlock));[m
+[32m+[m[32m    block->is_free = 1;[m
+[32m+[m
+[32m+[m[32m    // One-pass Coalescing[m
+[32m+[m[32m    MemoryBlock *curr = free_list;[m
+[32m+[m[32m    while (curr && curr->next)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        // Calculate where THIS block ends[m
+[32m+[m[32m        uint32_t end_of_curr = (uint32_t)curr + sizeof(MemoryBlock) + curr->size;[m
+[32m+[m
+[32m+[m[32m        // If the next block in the list is physically adjacent AND both are free[m
+[32m+[m[32m        if (curr->is_free && curr->next->is_free && (uint32_t)curr->next == end_of_curr)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            curr->size += sizeof(MemoryBlock) + curr->next->size;[m
+[32m+[m[32m            curr->next = curr->next->next;[m
+[32m+[m[32m            // Don't move curr forward; check the new curr->next![m
+[32m+[m[32m        }[m
+[32m+[m[32m        else[m
+[32m+[m[32m        {[m
+[32m+[m[32m            curr = curr->next;[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// ---------------- DEBUG DUMP ----------------[m
+[32m+[m
+[32m+[m[32mvoid print_memory_map()[m
+[32m+[m[32m{[m
+[32m+[m[32m    MemoryBlock *curr = free_list;[m
+[32m+[m
+[32m+[m[32m    kprint("---- HEAP MAP ----", YELLOW, 1);[m
+[32m+[m
+[32m+[m[32m    while (curr)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        char buf[32];[m
+[32m+[m
+[32m+[m[32m        kprint("Block @ 0x", WHITE_COLOR, 0);[m
+[32m+[m[32m        itoa((uint32_t)curr, buf);[m
+[32m+[m[32m        kprint(buf, WHITE_COLOR, 0);[m
+[32m+[m
+[32m+[m[32m        kprint(" size=", WHITE_COLOR, 0);[m
+[32m+[m[32m        itoa(curr->size, buf);[m
+[32m+[m[32m        kprint(buf, WHITE_COLOR, 0);[m
+[32m+[m
+[32m+[m[32m        if (curr->is_free)[m
+[32m+[m[32m            kprint(" [FREE]", GREEN, 1);[m
+[32m+[m[32m        else[m
+[32m+[m[32m            kprint(" [USED]", RED, 1);[m
+[32m+[m
+[32m+[m[32m        curr = curr->next;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    kprint("------------------", YELLOW, 1);[m
+[32m+[m[32m}[m
+[1mdiff --git a/kernel/process/elf.c b/kernel/process/elf.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..cda2085[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/process/elf.c[m
+[36m@@ -0,0 +1,51 @@[m
+[32m+[m[32m#include <kernel/elf.h>[m
+[32m+[m[32m#include <kernel/memorymgr.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m
+[32m+[m[32mint elf_load(void *elf_data, void **entry_point) {[m
+[32m+[m[32m    Elf32_Ehdr *header = (Elf32_Ehdr *)elf_data;[m
+[32m+[m
+[32m+[m[32m    if (header->e_ident[0] != 0x7F ||[m[41m [m
+[32m+[m[32m        header->e_ident[1] != 'E' ||[m[41m [m
+[32m+[m[32m        header->e_ident[2] != 'L' ||[m[41m [m
+[32m+[m[32m        header->e_ident[3] != 'F') {[m
+[32m+[m[32m        kprint("ELF: Invalid magic", RED, 1);[m
+[32m+[m[32m        return -1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    if (header->e_machine != 3) { // i386[m
+[32m+[m[32m        kprint("ELF: Invalid machine type", RED, 1);[m
+[32m+[m[32m        return -1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    Elf32_Phdr *ph = (Elf32_Phdr *)((uint8_t *)elf_data + header->e_phoff);[m
+[32m+[m
+[32m+[m[32m    for (int i = 0; i < header->e_phnum; i++) {[m
+[32m+[m[32m        if (ph[i].p_type == PT_LOAD) {[m
+[32m+[m[32m            // Security checks[m
+[32m+[m[32m            if (ph[i].p_vaddr < 0x1000) { // Keep away from first page[m
+[32m+[m[32m                kprint("ELF: Segment below 0x1000", RED, 1);[m
+[32m+[m[32m                return -1;[m
+[32m+[m[32m            }[m
+[32m+[m[32m            // For now, identity mapped, so we should check against kernel range if we had one defined.[m
+[32m+[m[32m            // MUPIX currently has a very loose memory model.[m
+[32m+[m
+[32m+[m[32m            void *dest = (void *)ph[i].p_vaddr;[m
+[32m+[m[41m            [m
+[32m+[m[32m            // Check for overflow in p_memsz[m
+[32m+[m[32m            if (ph[i].p_memsz < ph[i].p_filesz) {[m
+[32m+[m[32m                kprint("ELF: memsz < filesz", RED, 1);[m
+[32m+[m[32m                return -1;[m
+[32m+[m[32m            }[m
+[32m+[m
+[32m+[m[32m            memcpy(dest, (uint8_t *)elf_data + ph[i].p_offset, ph[i].p_filesz);[m
+[32m+[m[32m            if (ph[i].p_memsz > ph[i].p_filesz) {[m
+[32m+[m[32m                memset((uint8_t *)dest + ph[i].p_filesz, 0, ph[i].p_memsz - ph[i].p_filesz);[m
+[32m+[m[32m            }[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    *entry_point = (void *)header->e_entry;[m
+[32m+[m[32m    return 0;[m
+[32m+[m[32m}[m
+[1mdiff --git a/kernel/tty.c b/kernel/tty.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..65635f4[m
+[1m--- /dev/null[m
+[1m+++ b/kernel/tty.c[m
+[36m@@ -0,0 +1,29 @@[m
+[32m+[m[32m#include <kernel/tty.h>[m
+[32m+[m[32m#include <arch/vga.h>[m
+[32m+[m[32m#include <arch/keyboard.h>[m
+[32m+[m[32m#include <arch/io.h>[m
+[32m+[m[32m#include <arch/serial.h>[m
+[32m+[m
+[32m+[m[32mvoid tty_init()[m
+[32m+[m[32m{[m
+[32m+[m[32m    serial_init();[m
+[32m+[m[32m    tty_puts("TTY Initialized\n");[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid tty_putc(const char c)[m
+[32m+[m[32m{[m
+[32m+[m[32m    serial_write_char(c);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid tty_puts(const char *s)[m
+[32m+[m[32m{[m
+[32m+[m[32m    for (int i = 0; s[i] != '\0'; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        tty_putc(s[i]);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mchar tty_getc()[m
+[32m+[m[32m{[m
+[32m+[m[32m    return kbd_getchar();[m
+[32m+[m[32m}[m
+[1mdiff --git a/libc/include/stddef.h b/libc/include/stddef.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..5ba3818[m
+[1m--- /dev/null[m
+[1m+++ b/libc/include/stddef.h[m
+[36m@@ -0,0 +1,9 @@[m
+[32m+[m[32m#ifndef _STDDEF_H[m
+[32m+[m[32m#define _STDDEF_H[m
+[32m+[m
+[32m+[m[32m#define NULL ((void*)0)[m
+[32m+[m
+[32m+[m[32mtypedef unsigned int size_t;[m
+[32m+[m[32mtypedef int ptrdiff_t;[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/libc/include/stdint.h b/libc/include/stdint.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..8b060b5[m
+[1m--- /dev/null[m
+[1m+++ b/libc/include/stdint.h[m
+[36m@@ -0,0 +1,16 @@[m
+[32m+[m[32m#ifndef _STDINT_H[m
+[32m+[m[32m#define _STDINT_H[m
+[32m+[m
+[32m+[m[32mtypedef signed char int8_t;[m
+[32m+[m[32mtypedef unsigned char uint8_t;[m
+[32m+[m[32mtypedef short int16_t;[m
+[32m+[m[32mtypedef unsigned short uint16_t;[m
+[32m+[m[32mtypedef int int32_t;[m
+[32m+[m[32mtypedef unsigned int uint32_t;[m
+[32m+[m[32mtypedef long long int64_t;[m
+[32m+[m[32mtypedef unsigned long long uint64_t;[m
+[32m+[m
+[32m+[m[32mtypedef uint32_t uintptr_t;[m
+[32m+[m[32mtypedef int32_t intptr_t;[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/libc/include/stdio.h b/libc/include/stdio.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..002f7eb[m
+[1m--- /dev/null[m
+[1m+++ b/libc/include/stdio.h[m
+[36m@@ -0,0 +1,11 @@[m
+[32m+[m[32m#ifndef _STDIO_H[m
+[32m+[m[32m#define _STDIO_H[m
+[32m+[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m
+[32m+[m[32m// MUPIX uses kprint for now, but we can provide a wrapper or just the declaration[m
+[32m+[m[32mvoid kprint(char* str, uint8_t color, char newline);[m
+[32m+[m[32mvoid kprint_char(char c, uint8_t color);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/libc/include/stdlib.h b/libc/include/stdlib.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..ad13098[m
+[1m--- /dev/null[m
+[1m+++ b/libc/include/stdlib.h[m
+[36m@@ -0,0 +1,21 @@[m
+[32m+[m[32m#ifndef _STDLIB_H[m
+[32m+[m[32m#define _STDLIB_H[m
+[32m+[m
+[32m+[m[32m#include "stdint.h"[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32mvoid itoa(int n, char *s);[m
+[32m+[m
+[32m+[m[32mvoid *malloc(size_t size);[m
+[32m+[m[32mvoid free(void *ptr);[m
+[32m+[m
+[32m+[m[32muint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);[m
+[32m+[m
+[32m+[m[32mint fork();[m
+[32m+[m[32mvoid exit(int status);[m
+[32m+[m[32mint execve(const char *path, char *const argv[], char *const envp[]);[m
+[32m+[m[32mint getpid();[m
+[32m+[m[32mvoid yield();[m
+[32m+[m[32mvoid print(const char *str);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/libc/include/string.h b/libc/include/string.h[m
+[1mnew file mode 100644[m
+[1mindex 0000000..70af352[m
+[1m--- /dev/null[m
+[1m+++ b/libc/include/string.h[m
+[36m@@ -0,0 +1,12 @@[m
+[32m+[m[32m#ifndef _STRING_H[m
+[32m+[m[32m#define _STRING_H[m
+[32m+[m
+[32m+[m[32m#include <stddef.h>[m
+[32m+[m
+[32m+[m[32mvoid* memcpy(void* dest, const void* src, size_t n);[m
+[32m+[m[32mvoid* memset(void* s, int c, size_t n);[m
+[32m+[m[32msize_t strlen(const char* s);[m
+[32m+[m[32mchar* strcpy(char* dest, const char* src);[m
+[32m+[m[32mint strcmp(const char* s1, const char* s2);[m
+[32m+[m
+[32m+[m[32m#endif[m
+[1mdiff --git a/libc/src/crt0.asm b/libc/src/crt0.asm[m
+[1mnew file mode 100644[m
+[1mindex 0000000..3831c84[m
+[1m--- /dev/null[m
+[1m+++ b/libc/src/crt0.asm[m
+[36m@@ -0,0 +1,10 @@[m
+[32m+[m[32mbits 32[m
+[32m+[m[32mglobal _start[m
+[32m+[m[32mextern main[m
+[32m+[m[32mextern exit[m
+[32m+[m
+[32m+[m[32m_start:[m
+[32m+[m[32m    call main[m
+[32m+[m[32m    push eax[m
+[32m+[m[32m    call exit[m
+[32m+[m[32m    hlt[m
+[1mdiff --git a/libc/src/stdlib.c b/libc/src/stdlib.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..e194f80[m
+[1m--- /dev/null[m
+[1m+++ b/libc/src/stdlib.c[m
+[36m@@ -0,0 +1,34 @@[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m
+[32m+[m[32mvoid itoa(int n, char* s) {[m
+[32m+[m[32m    int i, sign;[m
+[32m+[m
+[32m+[m[32m    if ((sign = n) < 0)[m
+[32m+[m[32m        n = -n;[m
+[32m+[m[32m    i = 0;[m
+[32m+[m[32m    do {[m
+[32m+[m[32m        s[i++] = n % 10 + '0';[m
+[32m+[m[32m    } while ((n /= 10) > 0);[m
+[32m+[m[32m    if (sign < 0)[m
+[32m+[m[32m        s[i++] = '-';[m
+[32m+[m[32m    s[i] = '\0';[m
+[32m+[m
+[32m+[m[32m    int j, k;[m
+[32m+[m[32m    char temp;[m
+[32m+[m[32m    for (j = 0, k = strlen(s) - 1; j < k; j++, k--) {[m
+[32m+[m[32m        temp = s[j];[m
+[32m+[m[32m        s[j] = s[k];[m
+[32m+[m[32m        s[k] = temp;[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// User-mode malloc/free (placeholders for now)[m
+[32m+[m[32mvoid *malloc(size_t size) {[m
+[32m+[m[32m    (void)size;[m
+[32m+[m[32m    return NULL;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid free(void *ptr) {[m
+[32m+[m[32m    (void)ptr;[m
+[32m+[m[32m}[m
+[1mdiff --git a/libc/src/string.c b/libc/src/string.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..4b0d4da[m
+[1m--- /dev/null[m
+[1m+++ b/libc/src/string.c[m
+[36m@@ -0,0 +1,40 @@[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m
+[32m+[m[32mvoid* memcpy(void* dest, const void* src, size_t n) {[m
+[32m+[m[32m    unsigned char* d = dest;[m
+[32m+[m[32m    const unsigned char* s = src;[m
+[32m+[m[32m    while (n--) {[m
+[32m+[m[32m        *d++ = *s++;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    return dest;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid* memset(void* s, int c, size_t n) {[m
+[32m+[m[32m    unsigned char* p = s;[m
+[32m+[m[32m    while (n--) {[m
+[32m+[m[32m        *p++ = (unsigned char)c;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    return s;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32msize_t strlen(const char* s) {[m
+[32m+[m[32m    size_t len = 0;[m
+[32m+[m[32m    while (s[len]) {[m
+[32m+[m[32m        len++;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    return len;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mchar* strcpy(char* dest, const char* src) {[m
+[32m+[m[32m    char* d = dest;[m
+[32m+[m[32m    while ((*d++ = *src++));[m
+[32m+[m[32m    return dest;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint strcmp(const char* s1, const char* s2) {[m
+[32m+[m[32m    while (*s1 && (*s1 == *s2)) {[m
+[32m+[m[32m        s1++;[m
+[32m+[m[32m        s2++;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    return *(unsigned char*)s1 - *(unsigned char*)s2;[m
+[32m+[m[32m}[m
+[1mdiff --git a/libc/src/syscall.c b/libc/src/syscall.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..7fd4b40[m
+[1m--- /dev/null[m
+[1m+++ b/libc/src/syscall.c[m
+[36m@@ -0,0 +1,36 @@[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m
+[32m+[m[32muint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c) {[m
+[32m+[m[32m    uint32_t ret;[m
+[32m+[m[32m    asm volatile("int $0x80"[m
+[32m+[m[32m        : "=a"(ret)[m
+[32m+[m[32m        : "a"(num), "b"(a), "c"(b), "d"(c)[m
+[32m+[m[32m        : "memory");[m
+[32m+[m[32m    return ret;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint fork() {[m
+[32m+[m[32m    return (int)syscall(4, 0, 0, 0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid exit(int status) {[m
+[32m+[m[32m    syscall(5, (uint32_t)status, 0, 0);[m
+[32m+[m[32m    while(1);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint execve(const char *path, char *const argv[], char *const envp[]) {[m
+[32m+[m[32m    return (int)syscall(6, (uint32_t)path, (uint32_t)argv, (uint32_t)envp);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mint getpid() {[m
+[32m+[m[32m    return (int)syscall(7, 0, 0, 0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid yield() {[m
+[32m+[m[32m    syscall(3, 0, 0, 0);[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid print(const char *str) {[m
+[32m+[m[32m    syscall(1, (uint32_t)str, 7, 0); // 7 is light gray[m
+[32m+[m[32m}[m
+[1mdiff --git a/mupixfs.img b/mupixfs.img[m
+[1mnew file mode 100644[m
+[1mindex 0000000..07598ab[m
+Binary files /dev/null and b/mupixfs.img differ
+[1mdiff --git a/tools/mkmupixfs b/tools/mkmupixfs[m
+[1mnew file mode 100755[m
+[1mindex 0000000..b235e8c[m
+Binary files /dev/null and b/tools/mkmupixfs differ
+[1mdiff --git a/tools/mkmupixfs.c b/tools/mkmupixfs.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..bd0d7bf[m
+[1m--- /dev/null[m
+[1m+++ b/tools/mkmupixfs.c[m
+[36m@@ -0,0 +1,107 @@[m
+[32m+[m[32m#include <stdio.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <stdint.h>[m
+[32m+[m[32m#include <sys/stat.h>[m
+[32m+[m
+[32m+[m[32m#define MUPIXFS_MAGIC 0x4D464631U[m
+[32m+[m[32m#define MAX_FILENAME 64[m
+[32m+[m
+[32m+[m[32mstruct mupixfs_header[m
+[32m+[m[32m{[m
+[32m+[m[32m    uint32_t magic;[m
+[32m+[m[32m    uint32_t num_files;[m
+[32m+[m[32m    uint32_t image_size;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mstruct mupixfs_entry[m
+[32m+[m[32m{[m
+[32m+[m[32m    char name[MAX_FILENAME];[m
+[32m+[m[32m    uint32_t offset;[m
+[32m+[m[32m    uint32_t size;[m
+[32m+[m[32m} __attribute__((packed));[m
+[32m+[m
+[32m+[m[32mint main(int argc, char *argv[])[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (argc < 3)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        fprintf(stderr, "Usage: %s <output_image> <file1> <file2> ...\n", argv[0]);[m
+[32m+[m[32m        return 1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    char *output_filename = argv[1];[m
+[32m+[m[32m    int num_files = argc - 2;[m
+[32m+[m
+[32m+[m[32m    FILE *out = fopen(output_filename, "wb");[m
+[32m+[m[32m    if (!out)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        perror("Error opening output file");[m
+[32m+[m[32m        return 1;[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    struct mupixfs_header header;[m
+[32m+[m[32m    header.magic = MUPIXFS_MAGIC;[m
+[32m+[m[32m    header.num_files = num_files;[m
+[32m+[m[32m    header.image_size = 0; // Will update later[m
+[32m+[m[32m    fwrite(&header, sizeof(header), 1, out);[m
+[32m+[m
+[32m+[m[32m    struct mupixfs_entry *entries = calloc(num_files, sizeof(struct mupixfs_entry));[m
+[32m+[m
+[32m+[m[32m    // Placeholder for entries[m
+[32m+[m[32m    long entries_pos = ftell(out);[m
+[32m+[m[32m    fwrite(entries, sizeof(struct mupixfs_entry), num_files, out);[m
+[32m+[m
+[32m+[m[32m    uint32_t current_offset = ftell(out);[m
+[32m+[m
+[32m+[m[32m    for (int i = 0; i < num_files; i++)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        char *input_filename = argv[i + 2];[m
+[32m+[m[32m        FILE *in = fopen(input_filename, "rb");[m
+[32m+[m[32m        if (!in)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            perror("Error opening input file");[m
+[32m+[m[32m            return 1;[m
+[32m+[m[32m        }[m
+[32m+[m
+[32m+[m[32m        struct stat st;[m
+[32m+[m[32m        stat(input_filename, &st);[m
+[32m+[m
+[32m+[m[32m        // Strip path from filename[m
+[32m+[m[32m        char *base_name = strrchr(input_filename, '/');[m
+[32m+[m[32m        if (base_name)[m
+[32m+[m[32m            base_name++;[m
+[32m+[m[32m        else[m
+[32m+[m[32m            base_name = input_filename;[m
+[32m+[m
+[32m+[m[32m        memset(entries[i].name, 0, MAX_FILENAME);[m
+[32m+[m[32m        strncpy(entries[i].name, base_name, MAX_FILENAME - 1);[m
+[32m+[m[32m        entries[i].offset = current_offset;[m
+[32m+[m[32m        entries[i].size = st.st_size;[m
+[32m+[m
+[32m+[m[32m        char *buffer = malloc(st.st_size);[m
+[32m+[m[32m        if (fread(buffer, st.st_size, 1, in) != 1 && st.st_size > 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            perror("Error reading input file");[m
+[32m+[m[32m            return 1;[m
+[32m+[m[32m        }[m
+[32m+[m[32m        fwrite(buffer, st.st_size, 1, out);[m
+[32m+[m[32m        free(buffer);[m
+[32m+[m
+[32m+[m[32m        current_offset += st.st_size;[m
+[32m+[m[32m        fclose(in);[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    header.image_size = current_offset;[m
+[32m+[m[32m    fseek(out, 0, SEEK_SET);[m
+[32m+[m[32m    fwrite(&header, sizeof(header), 1, out);[m
+[32m+[m
+[32m+[m[32m    fseek(out, entries_pos, SEEK_SET);[m
+[32m+[m[32m    fwrite(entries, sizeof(struct mupixfs_entry), num_files, out);[m
+[32m+[m
+[32m+[m[32m    fclose(out);[m
+[32m+[m[32m    free(entries);[m
+[32m+[m
+[32m+[m[32m    printf("Created MUPIXFS image %s with %d files\n", output_filename, num_files);[m
+[32m+[m
+[32m+[m[32m    return 0;[m
+[32m+[m[32m}[m
+[1mdiff --git a/user/init/init b/user/init/init[m
+[1mnew file mode 100755[m
+[1mindex 0000000..5d4494b[m
+Binary files /dev/null and b/user/init/init differ
+[1mdiff --git a/user/init/init.c b/user/init/init.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..35bdc6a[m
+[1m--- /dev/null[m
+[1m+++ b/user/init/init.c[m
+[36m@@ -0,0 +1,24 @@[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m
+[32m+[m[32mint main() {[m
+[32m+[m[32m    print("definit: Starting system...\n");[m
+[32m+[m[41m    [m
+[32m+[m[32m    int pid = fork();[m
+[32m+[m[32m    if (pid == 0) {[m
+[32m+[m[32m        // In a real system we would exec a shell here.[m
+[32m+[m[32m        // For now, let's just print something from user mode.[m
+[32m+[m[32m        print("definit: Hello from user-mode child!\n");[m
+[32m+[m[32m        while(1) {[m
+[32m+[m[32m            yield();[m
+[32m+[m[32m        }[m
+[32m+[m[32m    } else if (pid > 0) {[m
+[32m+[m[32m        print("definit: Spawned child process\n");[m
+[32m+[m[32m        while(1) {[m
+[32m+[m[32m            yield();[m
+[32m+[m[32m        }[m
+[32m+[m[32m    } else {[m
+[32m+[m[32m        print("definit: Fork failed\n");[m
+[32m+[m[32m    }[m
+[32m+[m
+[32m+[m[32m    return 0;[m
+[32m+[m[32m}[m
+[1mdiff --git a/user/shell/shell.c b/user/shell/shell.c[m
+[1mnew file mode 100644[m
+[1mindex 0000000..14cec50[m
+[1m--- /dev/null[m
+[1m+++ b/user/shell/shell.c[m
+[36m@@ -0,0 +1,118 @@[m
+[32m+[m[32m#include <kernel/kernel.h>[m
+[32m+[m[32m#include <kernel/memorymgr.h>[m
+[32m+[m[32m#include <kernel/task.h>[m
+[32m+[m[32m#include <string.h>[m
+[32m+[m[32m#include <stdlib.h>[m
+[32m+[m
+[32m+[m[32mstatic char cmd_buffer[128];[m
+[32m+[m[32mstatic int cmd_index = 0;[m
+[32m+[m
+[32m+[m[32mvoid dummy_task()[m
+[32m+[m[32m{[m
+[32m+[m[32m    while (1)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Hello from task! Yielding back...", YELLOW, 1);[m
+[32m+[m[32m        task_yield();[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid shell_init(void)[m
+[32m+[m[32m{[m
+[32m+[m[32m    kprint("MUPIX Shell v0.1", GREEN, 1);[m
+[32m+[m[32m    kprint("Type 'help' for commands.", WHITE_COLOR, 1);[m
+[32m+[m[32m    kprint("> ", WHITE_COLOR, 0);[m
+[32m+[m[32m    cmd_index = 0;[m
+[32m+[m[32m    memset(cmd_buffer, 0, sizeof(cmd_buffer));[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid shell_execute_command(char *cmd)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (strcmp(cmd, "help") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Commands: help, version, clear, mem, test, syscall, task", WHITE_COLOR, 1);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "version") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("MUPIX v0.3 (Multi-arch)", YELLOW, 1);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "clear") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        clear_screen();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "mem") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        print_memory_map();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "syscall") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Testing syscall int 0x80...", YELLOW, 1);[m
+[32m+[m[32m        syscall(1, (uint32_t)"Hello from syscall!", WHITE_COLOR, 0);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "task") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Initializing multitasking...", YELLOW, 1);[m
+[32m+[m[32m        task_init();[m
+[32m+[m[32m        task_create(dummy_task);[m
+[32m+[m[32m        kprint("Yielding to new task...", YELLOW, 1);[m
+[32m+[m[32m        task_yield();[m
+[32m+[m[32m        kprint("Back in shell!", GREEN, 1);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strcmp(cmd, "test") == 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Testing kmalloc/kfree pattern...", YELLOW, 1);[m
+[32m+[m[32m        void *p1 = kmalloc(128);[m
+[32m+[m[32m        void *p2 = kmalloc(256);[m
+[32m+[m[32m        void *p3 = kmalloc(64);[m
+[32m+[m[32m        kprint("Allocated 3 blocks. Map:", WHITE_COLOR, 1);[m
+[32m+[m[32m        print_memory_map();[m
+[32m+[m
+[32m+[m[32m        kprint("Freeing middle block...", YELLOW, 1);[m
+[32m+[m[32m        kfree(p2);[m
+[32m+[m[32m        print_memory_map();[m
+[32m+[m
+[32m+[m[32m        kprint("Allocating again (should fit in gap)...", YELLOW, 1);[m
+[32m+[m[32m        void *p4 = kmalloc(100);[m
+[32m+[m[32m        print_memory_map();[m
+[32m+[m
+[32m+[m[32m        kfree(p1);[m
+[32m+[m[32m        kfree(p3);[m
+[32m+[m[32m        kfree(p4);[m
+[32m+[m[32m        kprint("All freed. Map:", WHITE_COLOR, 1);[m
+[32m+[m[32m        print_memory_map();[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (strlen(cmd) > 0)[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint("Unknown command: ", RED, 0);[m
+[32m+[m[32m        kprint(cmd, RED, 1);[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mvoid shell_putc(char c)[m
+[32m+[m[32m{[m
+[32m+[m[32m    if (c == '\n')[m
+[32m+[m[32m    {[m
+[32m+[m[32m        kprint_char('\n', WHITE_COLOR);[m
+[32m+[m[32m        cmd_buffer[cmd_index] = '\0';[m
+[32m+[m[32m        shell_execute_command(cmd_buffer);[m
+[32m+[m[32m        cmd_index = 0;[m
+[32m+[m[32m        memset(cmd_buffer, 0, sizeof(cmd_buffer));[m
+[32m+[m[32m        kprint("> ", WHITE_COLOR, 0);[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else if (c == '\b')[m
+[32m+[m[32m    {[m
+[32m+[m[32m        if (cmd_index > 0)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            cmd_index--;[m
+[32m+[m[32m            cmd_buffer[cmd_index] = '\0';[m
+[32m+[m[32m            kprint_char('\b', WHITE_COLOR);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m    else[m
+[32m+[m[32m    {[m
+[32m+[m[32m        if (cmd_index < 127)[m
+[32m+[m[32m        {[m
+[32m+[m[32m            cmd_buffer[cmd_index++] = c;[m
+[32m+[m[32m            kprint_char(c, WHITE_COLOR);[m
+[32m+[m[32m        }[m
+[32m+[m[32m    }[m
+[32m+[m[32m}[m
+[1mdiff --git a/user/user.ld b/user/user.ld[m
+[1mnew file mode 100644[m
+[1mindex 0000000..507421b[m
+[1m--- /dev/null[m
+[1m+++ b/user/user.ld[m
+[36m@@ -0,0 +1,8 @@[m
+[32m+[m[32mOUTPUT_FORMAT(elf32-i386)[m
+[32m+[m[32mENTRY(_start)[m
+[32m+[m[32mSECTIONS {[m
+[32m+[m[32m    . = 0x400000;[m
+[32m+[m[32m    .text : { *(.text) }[m
+[32m+[m[32m    .data : { *(.data) }[m
+[32m+[m[32m    .bss  : { *(.bss) }[m
+[32m+[m[32m}[m
