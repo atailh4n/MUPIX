@@ -8,6 +8,9 @@
 static MemoryBlock *free_list = NULL;
 static uint32_t heap_initialized = 0;
 
+static region_t regions[MAX_REGIONS];
+static int region_count = 0;
+
 extern uint32_t kernel_end_final;
 
 // ---------------- DEBUG HELPERS ----------------
@@ -91,44 +94,54 @@ static void exclude_region(uint32_t ex_start, uint32_t ex_end)
 void memory_init(void *arch_data)
 {
     multiboot_info_t *mbi = (multiboot_info_t *)arch_data;
-    extern uint32_t end;
 
     region_count = 0;
 
-    mmap_entry_t *mmap = (mmap_entry_t *)mbi->mmap_addr;
-    uint32_t mmap_limit = mbi->mmap_addr + mbi->mmap_length;
-
-    // 1. Tüm usable regionları ekle
-    while ((uint32_t)mmap < mmap_limit)
+    // 1. Add all usable regions
+    if (mbi->flags & (1 << 6))
     {
-        if (mmap->type == 1)
+        mmap_entry_t *mmap = (mmap_entry_t *)mbi->mmap_addr;
+        uint32_t mmap_limit = mbi->mmap_addr + mbi->mmap_length;
+
+        while ((uint32_t)mmap < mmap_limit)
         {
-            uint32_t start = mmap->base_addr_low;
-            uint32_t end = start + mmap->length_low;
-
-            if (end > 0x100000)
+            if (mmap->type == 1)
             {
-                if (start < 0x100000)
-                    start = 0x100000;
-                add_region(start, end);
-            }
-        }
+                uint32_t start = mmap->base_addr_low;
+                uint32_t end = start + mmap->length_low;
 
-        mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + 4);
+                if (end > 0x100000)
+                {
+                    if (start < 0x100000)
+                        start = 0x100000;
+                    add_region(start, end);
+                }
+            }
+
+            mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + 4);
+        }
     }
 
-    // 2. EXCLUDE ET (DOĞRU ŞEKİLDE)
+    // 2. EXCLUDE (PROPERLY)
 
-    uint32_t k_end = ((uint32_t)&end + 0xFFF) & ~0xFFF;
+    // Use kernel_end_final which includes page tables allocated by paging_init
+    uint32_t k_end = (kernel_end_final + 0xFFF) & ~0xFFF;
 
     exclude_region(0, 0x100000);     // low mem
-    exclude_region(0x100000, k_end); // kernel
+    exclude_region(0x100000, k_end); // kernel + page tables
 
-    // MBI + mmap (HACK: geniş tut)
-    uint32_t mbi_start = (uint32_t)mbi;
-    exclude_region(mbi_start, mbi_start + 0x10000);
+    // Specific MBI exclusions
+    exclude_region((uint32_t)mbi, (uint32_t)mbi + sizeof(multiboot_info_t));
 
-    exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);
+    if (mbi->flags & (1 << 2))
+    {
+        exclude_region(mbi->cmdline, mbi->cmdline + 256);
+    }
+
+    if (mbi->flags & (1 << 6))
+    {
+        exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);
+    }
 
     // MODULES STRUCT
     if (mbi->flags & (1 << 3))

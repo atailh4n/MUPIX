@@ -25,13 +25,13 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
         mupixfs_init((void *)mod->mod_start);
     }
 
-    extern void memory_init(void *arch_data);
-    // Initialize Memory Manager
-    memory_init((void *)mb_info);
-
     // Initialize Paging
     extern void paging_init(multiboot_info_t * mbi);
     paging_init(mb_info);
+
+    extern void memory_init(void *arch_data);
+    // Initialize Memory Manager
+    memory_init((void *)mb_info);
 
     // Initialize GDT
     gdt_init();
