@@ -1,5 +1,6 @@
 #include "kernel/memorymgr.h"
 #include "stdlib.h"
+#include "string.h"
 #include "kernel/tty.h"
 #include "arch/vga.h"
 #include "arch/multiboot.h"
@@ -133,9 +134,9 @@ void memory_init(void *arch_data)
     // Specific MBI exclusions
     exclude_region((uint32_t)mbi, (uint32_t)mbi + sizeof(multiboot_info_t));
 
-    if (mbi->flags & (1 << 2))
+    if ((mbi->flags & (1 << 2)) && mbi->cmdline)
     {
-        exclude_region(mbi->cmdline, mbi->cmdline + 256);
+        exclude_region(mbi->cmdline, mbi->cmdline + strlen((const char *)mbi->cmdline) + 1);
     }
 
     if (mbi->flags & (1 << 6))
@@ -156,9 +157,8 @@ void memory_init(void *arch_data)
         {
             exclude_region(m[i].mod_start, m[i].mod_end);
 
-            // cmdline string de koru
             if (m[i].cmdline)
-                exclude_region(m[i].cmdline, m[i].cmdline + 256);
+                exclude_region(m[i].cmdline, m[i].cmdline + strlen((const char *)m[i].cmdline) + 1);
         }
     }
 
