@@ -128,37 +128,38 @@ void memory_init(void *arch_data)
     // Use kernel_end_final which includes page tables allocated by paging_init
     uint32_t k_end = (kernel_end_final + 0xFFF) & ~0xFFF;
 
-    exclude_region(0, 0x100000);     // low mem
-    exclude_region(0x100000, k_end); // kernel + page tables
+    // Reserve everything from 0 to k_end (Low memory + Kernel + Page Tables)
+    exclude_region(0, k_end);
 
-    // Specific MBI exclusions
-    exclude_region((uint32_t)mbi, (uint32_t)mbi + sizeof(multiboot_info_t));
-
-    if ((mbi->flags & (1 << 2)) && mbi->cmdline)
+    // Precise Multiboot info/module reservation
+    if (mbi)
     {
-        exclude_region(mbi->cmdline, mbi->cmdline + strlen((const char *)mbi->cmdline) + 1);
-    }
+        exclude_region((uint32_t)mbi, (uint32_t)mbi + sizeof(multiboot_info_t));
 
-    if (mbi->flags & (1 << 6))
-    {
-        exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);
-    }
-
-    // MODULES STRUCT
-    if (mbi->flags & (1 << 3))
-    {
-        uint32_t mods_start = mbi->mods_addr;
-        uint32_t mods_end = mods_start + mbi->mods_count * sizeof(multiboot_module_t);
-        exclude_region(mods_start, mods_end);
-
-        multiboot_module_t *m = (multiboot_module_t *)mods_start;
-
-        for (uint32_t i = 0; i < mbi->mods_count; i++)
+        if ((mbi->flags & (1 << 2)) && mbi->cmdline)
         {
-            exclude_region(m[i].mod_start, m[i].mod_end);
+            exclude_region(mbi->cmdline, mbi->cmdline + strlen((const char *)mbi->cmdline) + 1);
+        }
 
-            if (m[i].cmdline)
-                exclude_region(m[i].cmdline, m[i].cmdline + strlen((const char *)m[i].cmdline) + 1);
+        if (mbi->flags & (1 << 6))
+        {
+            exclude_region(mbi->mmap_addr, mbi->mmap_addr + mbi->mmap_length);
+        }
+
+        // MODULES AND THEIR DATA
+        if (mbi->flags & (1 << 3))
+        {
+            uint32_t mods_start = mbi->mods_addr;
+            uint32_t mods_end = mods_start + mbi->mods_count * sizeof(multiboot_module_t);
+            exclude_region(mods_start, mods_end);
+
+            multiboot_module_t *m = (multiboot_module_t *)mods_start;
+            for (uint32_t i = 0; i < mbi->mods_count; i++)
+            {
+                exclude_region(m[i].mod_start, m[i].mod_end);
+                if (m[i].cmdline)
+                    exclude_region(m[i].cmdline, m[i].cmdline + strlen((const char *)m[i].cmdline) + 1);
+            }
         }
     }
 

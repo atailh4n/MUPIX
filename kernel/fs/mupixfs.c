@@ -24,14 +24,13 @@ void mupixfs_init(void *mmap_addr)
     }
 
     // GÜVENLİ POINTER HESABI
-    // sizeof(header) = 12 bytes (4 magic + 4 num_files + 4 image_size)
-    uint8_t *ptr = (uint8_t *)mmap_addr;
-    entries = (struct mupixfs_entry *)(ptr + 12);
+    // sizeof(struct mupixfs_header) = 12 bytes (4 magic + 4 num_files + 4 image_size)
+    entries = (struct mupixfs_entry *)((uint8_t *)mmap_addr + sizeof(struct mupixfs_header));
 
     kprint("Entry Size: ", WHITE_COLOR, 0);
     kprint_hex(sizeof(struct mupixfs_entry), WHITE_COLOR);
 
-    char *first_file_name = (char *)((uint8_t *)mmap_addr + 12);
+    char *first_file_name = (char *)((uint8_t *)mmap_addr + sizeof(struct mupixfs_header));
 
     kprint("Manual Name Check: [", WHITE_COLOR, 0);
     kprint(first_file_name, WHITE_COLOR, 0); // Burası "init" yazmalı!
