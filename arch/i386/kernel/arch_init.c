@@ -17,21 +17,21 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 
     clear_screen();
 
-    // Initialize MUPIXFS
+    // 1. Initialize Paging First
+    extern void paging_init(multiboot_info_t * mbi);
+    paging_init(mb_info);
+
+    // 2. Initialize Memory Manager (must be after paging_init to use kernel_end_final)
+    extern void memory_init(void *arch_data);
+    memory_init((void *)mb_info);
+
+    // 3. Initialize MUPIXFS (after memory is reserved)
     if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)
     {
         extern void mupixfs_init(void *mmap_addr);
         multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
         mupixfs_init((void *)mod->mod_start);
     }
-
-    // Initialize Paging
-    extern void paging_init(multiboot_info_t * mbi);
-    paging_init(mb_info);
-
-    extern void memory_init(void *arch_data);
-    // Initialize Memory Manager
-    memory_init((void *)mb_info);
 
     // Initialize GDT
     gdt_init();

@@ -28,8 +28,16 @@ uint32_t kmalloc_low_level(uint32_t size, int align)
 void paging_init(multiboot_info_t *mbi)
 {
     // 1. Calculate exactly what we have
+    uint32_t mem_upper = 0;
+    if (mbi->flags & 1) {
+        mem_upper = mbi->mem_upper;
+    } else {
+        // Fallback to a safe default if no memory info (e.g. 128MB)
+        mem_upper = 127 * 1024;
+    }
+
     // mem_upper is KB above 1MB. Total memory in MB:
-    uint32_t total_mem_mb = (1024 + mbi->mem_upper) / 1024;
+    uint32_t total_mem_mb = (1024 + mem_upper) / 1024;
 
     // Each page table covers 4MB.
     // For 4GB, tables_needed will be 1024.
