@@ -56,8 +56,10 @@ void *mupixfs_load_file(const char *name, size_t *size)
         tty_puts((char *)name);
         tty_puts("]\n");
 
-        tty_puts("Entries Pointer Check: ");
-        tty_puts((uint32_t)entries);
+        tty_puts("Entries Pointer Check: 0x");
+        char buf[32];
+        itoa((uint32_t)entries, buf);
+        tty_puts(buf);
         tty_puts("\nFirst Name in Load: ");
         tty_puts(entries[0].name);
         tty_puts("\n");
