@@ -4,23 +4,27 @@
 #include <stdint.h>
 #include <sys/stat.h>
 
-#define MUPIXFS_MAGIC 0x4D55504958465331ULL
+#define MUPIXFS_MAGIC 0x4D464631U
 #define MAX_FILENAME 64
 
-struct mupixfs_header {
-    uint64_t magic;
+struct mupixfs_header
+{
+    uint32_t magic;
     uint32_t num_files;
     uint32_t image_size;
-};
+} __attribute__((packed));
 
-struct mupixfs_entry {
+struct mupixfs_entry
+{
     char name[MAX_FILENAME];
     uint32_t offset;
     uint32_t size;
-};
+} __attribute__((packed));
 
-int main(int argc, char *argv[]) {
-    if (argc < 3) {
+int main(int argc, char *argv[])
+{
+    if (argc < 3)
+    {
         fprintf(stderr, "Usage: %s <output_image> <file1> <file2> ...\n", argv[0]);
         return 1;
     }
@@ -29,7 +33,8 @@ int main(int argc, char *argv[]) {
     int num_files = argc - 2;
 
     FILE *out = fopen(output_filename, "wb");
-    if (!out) {
+    if (!out)
+    {
         perror("Error opening output file");
         return 1;
     }
@@ -41,17 +46,19 @@ int main(int argc, char *argv[]) {
     fwrite(&header, sizeof(header), 1, out);
 
     struct mupixfs_entry *entries = calloc(num_files, sizeof(struct mupixfs_entry));
-    
+
     // Placeholder for entries
     long entries_pos = ftell(out);
     fwrite(entries, sizeof(struct mupixfs_entry), num_files, out);
 
     uint32_t current_offset = ftell(out);
 
-    for (int i = 0; i < num_files; i++) {
+    for (int i = 0; i < num_files; i++)
+    {
         char *input_filename = argv[i + 2];
         FILE *in = fopen(input_filename, "rb");
-        if (!in) {
+        if (!in)
+        {
             perror("Error opening input file");
             return 1;
         }
@@ -61,8 +68,10 @@ int main(int argc, char *argv[]) {
 
         // Strip path from filename
         char *base_name = strrchr(input_filename, '/');
-        if (base_name) base_name++;
-        else base_name = input_filename;
+        if (base_name)
+            base_name++;
+        else
+            base_name = input_filename;
 
         memset(entries[i].name, 0, MAX_FILENAME);
         strncpy(entries[i].name, base_name, MAX_FILENAME - 1);
@@ -70,7 +79,8 @@ int main(int argc, char *argv[]) {
         entries[i].size = st.st_size;
 
         char *buffer = malloc(st.st_size);
-        if (fread(buffer, st.st_size, 1, in) != 1 && st.st_size > 0) {
+        if (fread(buffer, st.st_size, 1, in) != 1 && st.st_size > 0)
+        {
             perror("Error reading input file");
             return 1;
         }

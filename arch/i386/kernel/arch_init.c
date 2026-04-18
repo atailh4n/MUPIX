@@ -12,6 +12,12 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     if (magic != 0x2BADB002)
     {
         // We can't use kprint yet if VGA isn't ready, but let's assume it is or just halt
+        kprint("WRONG MULTIBOOT MAGIC!", RED, 1);
+        asm volatile("cli");
+        asm volatile("hlt");
+        while (1)
+        {
+        }
         return;
     }
 

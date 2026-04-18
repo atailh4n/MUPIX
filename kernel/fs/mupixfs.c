@@ -17,6 +17,9 @@ void mupixfs_init(void *mmap_addr)
     if (header->magic != MUPIXFS_MAGIC)
     {
         kprint("FATAL: MUPIXFS MAGIC MISMATCH!", RED, 1);
+        kprint("Found instead: ", RED, 0);
+        kprint_hex(header->magic, WHITE_COLOR);
+        kprint("", BLACK, 1);
         return;
     }
 
