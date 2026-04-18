@@ -19,8 +19,6 @@ typedef struct
 } region_t;
 
 #define MAX_REGIONS 32
-static region_t regions[MAX_REGIONS];
-static int region_count = 0;
 
 // Initialization
 void memory_init(void *arch_data);
