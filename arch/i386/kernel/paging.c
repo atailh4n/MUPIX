@@ -27,11 +27,26 @@ uint32_t kmalloc_low_level(uint32_t size, int align)
 
 void paging_init(multiboot_info_t *mbi)
 {
+    // Avoid overwriting multiboot modules and multiboot info
+    if (mbi->flags & (1 << 3))
+    {
+        multiboot_module_t *mods = (multiboot_module_t *)mbi->mods_addr;
+        for (uint32_t i = 0; i < mbi->mods_count; i++)
+        {
+            if (mods[i].mod_end > placement_address)
+                placement_address = mods[i].mod_end;
+        }
+    }
+    if (((uint32_t)mbi + sizeof(multiboot_info_t)) > placement_address)
+        placement_address = (uint32_t)mbi + sizeof(multiboot_info_t);
+
+    placement_address = (placement_address + 0xFFF) & ~0xFFF;
+
     // 1. Calculate exactly what we have
     uint32_t mem_upper = 0;
     if (mbi->flags & 1)
     {
-        mem_upper = mbi->mem;
+        mem_upper = mbi->mem_upper;
     }
     else
     {
