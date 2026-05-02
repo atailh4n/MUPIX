@@ -7,6 +7,59 @@
 
 #define MAX_FILENAME 64
 
+// String uzunluğunu hesaplamak için basit bir yardımcı fonksiyon
+static int custom_strlen(const char *str)
+{
+    int len = 0;
+    while (str[len] != '\0')
+        len++;
+    return len;
+}
+
+void dump_multiboot_info(multiboot_info_t *mbi)
+{
+    tty_puts("--- MULTIBOOT INFO ---\n"); // 22 karakter + \n
+
+    // 1. Bootloader İsmi
+    if (mbi->flags & (1 << 9))
+    {
+        char *name = (char *)mbi->boot_device;
+        tty_puts("Bootloader: ");
+        tty_puts(name);
+        tty_puts("\n");
+    }
+
+    // 2. Mem Map Kontrolü
+    if (mbi->flags & (1 << 6))
+    {
+        tty_puts("Memory Map: Present\n");
+    }
+
+    // 3. Modül Bilgisi
+    if (mbi->flags & (1 << 3))
+    {
+        if (mbi->mods_count > 0)
+        {
+            tty_puts("Modules: Found\n");
+        }
+        else
+        {
+            tty_puts("Modules: None\n");
+        }
+    }
+
+    // 4. Command Line
+    if (mbi->flags & (1 << 2))
+    {
+        char *cmd = (char *)mbi->cmdline;
+        tty_puts("CMD: ");
+        tty_puts(cmd);
+        tty_puts("\n");
+    }
+
+    tty_puts("----------------------\n");
+}
+
 void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 {
     if (magic != 0x2BADB002)
@@ -22,6 +75,8 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     }
 
     clear_screen();
+
+    dump_multiboot_info(mb_info);
 
     // 1. Initialize Paging First
     extern void paging_init(multiboot_info_t * mbi);

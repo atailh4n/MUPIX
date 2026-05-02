@@ -4,8 +4,7 @@
 struct multiboot_info
 {
     unsigned int flags;
-    unsigned int mem_lower;
-    unsigned int mem_upper;
+    uint64_t mem;
     unsigned int boot_device;
     unsigned int cmdline;
     unsigned int mods_count;
@@ -16,22 +15,21 @@ struct multiboot_info
 } __attribute__((packed));
 typedef struct multiboot_info multiboot_info_t;
 
-typedef struct multiboot_module
+struct multiboot_module
 {
     uint32_t mod_start;
     uint32_t mod_end;
     uint32_t cmdline;
     uint32_t pad;
-} multiboot_module_t;
+} __attribute__((packed));
+typedef struct multiboot_module multiboot_module_t;
 
 typedef struct
 {
-    unsigned int size;
-    unsigned int base_addr_low;
-    unsigned int base_addr_high;
-    unsigned int length_low;
-    unsigned int length_high;
-    unsigned int type;
+    uint32_t size;
+    uint64_t addr;
+    uint64_t len;
+    uint32_t type;
 } __attribute__((packed)) mmap_entry_t;
 
 #endif

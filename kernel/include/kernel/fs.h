@@ -4,12 +4,12 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define MUPIXFS_MAGIC 0x4D464631U
+#define MUPIXFS_MAGIC "MFF"
 #define MAX_FILENAME 64
 
 struct mupixfs_header
 {
-    uint32_t magic;
+    char magic[3];
     uint32_t num_files;
     uint32_t image_size;
 } __attribute__((packed));

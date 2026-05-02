@@ -29,9 +29,12 @@ void paging_init(multiboot_info_t *mbi)
 {
     // 1. Calculate exactly what we have
     uint32_t mem_upper = 0;
-    if (mbi->flags & 1) {
-        mem_upper = mbi->mem_upper;
-    } else {
+    if (mbi->flags & 1)
+    {
+        mem_upper = mbi->mem;
+    }
+    else
+    {
         // Fallback to a safe default if no memory info (e.g. 128MB)
         mem_upper = 127 * 1024;
     }

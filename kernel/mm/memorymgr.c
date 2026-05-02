@@ -108,8 +108,8 @@ void memory_init(void *arch_data)
         {
             if (mmap->type == 1)
             {
-                uint32_t start = mmap->base_addr_low;
-                uint32_t end = start + mmap->length_low;
+                uint64_t start = mmap->addr;
+                uint64_t end = start + mmap->len;
 
                 if (end > 0x100000)
                 {
