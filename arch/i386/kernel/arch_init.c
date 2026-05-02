@@ -4,17 +4,9 @@
 #include <arch/multiboot.h>
 #include <kernel/memorymgr.h>
 #include <kernel/kernel.h>
+#include <kernel/tty.h>
 
 #define MAX_FILENAME 64
-
-// String uzunluğunu hesaplamak için basit bir yardımcı fonksiyon
-static int custom_strlen(const char *str)
-{
-    int len = 0;
-    while (str[len] != '\0')
-        len++;
-    return len;
-}
 
 void dump_multiboot_info(multiboot_info_t *mbi)
 {
@@ -23,7 +15,7 @@ void dump_multiboot_info(multiboot_info_t *mbi)
     // 1. Bootloader İsmi
     if (mbi->flags & (1 << 9))
     {
-        char *name = (char *)mbi->boot_device;
+        char *name = (char *)mbi->boot_loader_name;
         tty_puts("Bootloader: ");
         tty_puts(name);
         tty_puts("\n");
@@ -78,21 +70,21 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 
     dump_multiboot_info(mb_info);
 
-    // 1. Initialize Paging First
-    extern void paging_init(multiboot_info_t * mbi);
-    paging_init(mb_info);
-
-    // 2. Initialize Memory Manager (must be after paging_init to use kernel_end_final)
-    extern void memory_init(void *arch_data);
-    memory_init((void *)mb_info);
-
-    // 3. Initialize MUPIXFS (after memory is reserved)
+    // 1. Initialize MUPIXFS Early (while multiboot info is definitely safe)
     if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)
     {
         extern void mupixfs_init(void *mmap_addr);
         multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
         mupixfs_init((void *)mod->mod_start);
     }
+
+    // 2. Initialize Paging First
+    extern void paging_init(multiboot_info_t * mbi);
+    paging_init(mb_info);
+
+    // 3. Initialize Memory Manager (must be after paging_init to use kernel_end_final)
+    extern void memory_init(void *arch_data);
+    memory_init((void *)mb_info);
 
     // Initialize GDT
     gdt_init();

@@ -14,18 +14,18 @@ void mupixfs_init(void *mmap_addr)
     header = (struct mupixfs_header *)mmap_addr;
 
     // Magic contrrol (null terminator is not included as we searching for MFF1)
-    if (memcmp(header->magic, MUPIXFS_MAGIC, 3))
+    if (memcmp(header->magic, MUPIXFS_MAGIC, 4))
     {
         kprint("FATAL: MUPIXFS MAGIC MISMATCH!", RED, 1);
         kprint("Found instead: ", RED, 0);
-        kprint_hex(header->magic, WHITE_COLOR);
+        kprint_hex(*(uint32_t *)header->magic, WHITE_COLOR);
         kprint(header->magic, YELLOW, 0);
         kprint("", BLACK, 1);
         return;
     }
 
-    kprint("FOUND MFF AT: ", GREEN, 0);
-    kprint_hex(header->magic, WHITE_COLOR);
+    kprint("FOUND MFF1 AT: ", GREEN, 0);
+    kprint_hex(*(uint32_t *)header->magic, WHITE_COLOR);
     kprint("", BLACK, 1);
 
     // GÜVENLİ POINTER HESABI
@@ -40,7 +40,7 @@ void *mupixfs_load_file(const char *name, size_t *size)
 
     uint8_t *base = (uint8_t *)mupixfs_base;
 
-    kprint_hex(base, WHITE_COLOR);
+    kprint_hex((uint32_t)base, WHITE_COLOR);
 
     kprint_hex(header->num_files, WHITE_COLOR);
 
