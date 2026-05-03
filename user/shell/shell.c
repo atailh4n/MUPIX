@@ -1,5 +1,5 @@
 #include <kernel/kernel.h>
-#include <kernel/memorymgr.h>
+#include <kernel/malloc.h>
 #include <kernel/task.h>
 #include <string.h>
 #include <stdlib.h>

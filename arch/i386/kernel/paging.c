@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <arch/multiboot.h>
 #include <stddef.h>
+#include <string.h>
 
 // Page directory and first page table
 // Aligned to 4KB as required by hardware
@@ -9,7 +10,7 @@ uint32_t first_page_table[1024] __attribute__((aligned(4096)));
 
 extern uint32_t end;
 uint32_t *kernel_page_dir = NULL;
-uint32_t kernel_end_final = 0;
+uint32_t placement_end = 0;
 uint32_t placement_address = (uint32_t)&end;
 
 uint32_t kmalloc_low_level(uint32_t size, int align)
@@ -98,12 +99,14 @@ void paging_init(multiboot_info_t *mbi)
     cr0 |= 0x80000000;
     asm volatile("mov %0, %%cr0" : : "r"(cr0));
 
-    kernel_end_final = placement_address;
+    placement_end = placement_address;
 }
 
 #define PAGE_PRESENT 0x1
 #define PAGE_RW 0x2
 #define PAGE_USER 0x4
+
+extern uint32_t frame_alloc(void);
 
 void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 {
@@ -112,10 +115,10 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 
     uint32_t *page_dir = kernel_page_dir;
 
-    // Bu vaddr için page table hiç kurulmamışsa, yeni bir tane al
+    // If no page table is present for this vaddr, allocate a new one
     if (!(page_dir[pd_idx] & PAGE_PRESENT))
     {
-        uint32_t new_pt = pmm_alloc_frame();
+        uint32_t new_pt = frame_alloc();
         memset((void *)new_pt, 0, 4096);
         page_dir[pd_idx] = new_pt | PAGE_PRESENT | PAGE_RW | PAGE_USER;
     }
@@ -125,3 +128,4 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");
 }
+
