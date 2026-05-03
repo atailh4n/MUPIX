@@ -5,6 +5,7 @@ MUPIXFS is a simple, flat, read-only filesystem used by MUPIX to store system fi
 ## File Format
 
 A MUPIXFS image consists of:
+
 1. **Header**: Magic number (`MUPIXFS1`) and the number of files.
 2. **File Entries**: A fixed-size entry for each file, containing the filename, offset within the image, and file size.
 3. **Data**: The actual content of the files.
@@ -14,6 +15,7 @@ A MUPIXFS image consists of:
 The `mkmupixfs` tool (found in `tools/`) is used to create MUPIXFS images from a set of files on the host system.
 
 Usage:
+
 ```bash
 ./tools/mkmupixfs output.img file1 file2 ...
 ```
