@@ -19,15 +19,16 @@ void init_wrapper()
             task_yield();
     }
 
-    void *entry_point;
+    void (*entry_point)(void);
     if (elf_load(elf_data, &entry_point) < 0)
     {
         kprint("Kernel: failed to load init ELF", RED, 1);
         while (1)
             task_yield();
     }
+    kprint("elf enterance: ", WHITE_COLOR, 0);
+    kprint_hex(entry_point, WHITE_COLOR);
 
-    kprint("Kernel: Starting definit...", GREEN, 1);
     enter_user_mode(entry_point);
 }
 

@@ -58,3 +58,4 @@ dkms.conf
 
 # debug information files
 *.dwo
+logs_initrd.txt

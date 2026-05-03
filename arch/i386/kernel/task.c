@@ -37,13 +37,15 @@ void task_init()
     kernel_task.pid = next_pid++;
     kernel_task.parent_pid = 0;
     kernel_task.esp = esp;
-    kernel_task.stack_base = (esp & ~0xFFF); 
+    kernel_task.stack_base = (esp & ~0xFFF);
     kernel_task.next = &kernel_task;
     kernel_task.state = 1;
+    kernel_task.page_directory = (uint32_t)kernel_page_dir;
     current_task = &kernel_task;
 }
 
-task_t *task_get_current() {
+task_t *task_get_current()
+{
     return current_task;
 }
 
@@ -57,6 +59,7 @@ void task_create(void (*entry)())
     new_task->stack_base = (uint32_t)stack_mem;
     new_task->entry = entry;
     new_task->state = 1;
+    new_task->page_directory = (uint32_t)kernel_page_dir;
 
     uint32_t *stk = (uint32_t *)(stack_mem + 4096);
 
@@ -79,7 +82,8 @@ void task_bootstrap()
     task_exit(0);
 }
 
-int task_fork(struct regs *r) {
+int task_fork(struct regs *r)
+{
     asm volatile("cli");
     task_t *parent = current_task;
     task_t *child = (task_t *)kmalloc(sizeof(task_t));
@@ -150,32 +154,55 @@ void task_yield()
     asm volatile("sti");
 }
 
-int task_execve(const char *path, char *const argv[], char *const envp[]) {
-    (void)argv; (void)envp;
+int task_execve(const char *path, char *const argv[], char *const envp[])
+{
+    kprint("execve: ", WHITE_COLOR, 0);
+    (void)argv;
+    (void)envp;
     size_t size;
     void *elf_data = mupixfs_load_file(path, &size);
-    if (!elf_data) {
+    if (!elf_data)
+    {
         kprint("execve: file not found", RED, 1);
         return -1;
     }
 
     void *entry_point;
-    if (elf_load(elf_data, &entry_point) < 0) {
+    if (elf_load(elf_data, &entry_point) < 0)
+    {
         kprint("execve: failed to load ELF", RED, 1);
         return -1;
     }
 
     enter_user_mode(entry_point);
-    return 0; 
+    return 0;
 }
 
-void enter_user_mode(void (*entry)())
-{
-    void *user_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);
-    void *kernel_stack = (void *)((uint8_t *)kmalloc(4096) + 4096);
-    tss_set_stack((uint32_t)kernel_stack);
+#define PAGE_PRESENT 0x1
+#define PAGE_RW 0x2
+#define PAGE_USER 0x4
 
-    current_task->kernel_stack = (uint32_t)kernel_stack;
+void enter_user_mode(void (*entry_point)(void))
+{
+    // evet real pointer yazdırdı
+    kprint("entry: ", WHITE_COLOR, 0);
+    kprint_hex(entry_point, WHITE_COLOR);
+    // bozuluyor aşağıda
+    void *ks = kmalloc(4096); // bu bozuyordur.
+    uint32_t kernel_stack_top = (uint32_t)ks;
+    tss_set_stack(kernel_stack_top);
+    current_task->kernel_stack = kernel_stack_top;
+
+    uint32_t phys = pmm_alloc_frame();
+    map_page(0xBFFFF000, phys, PAGE_PRESENT | PAGE_RW | PAGE_USER);
+    uint32_t user_stack_top = 0xBFFFF000 + 4096U;
+
+    kprint("entry: ", WHITE_COLOR, 0);
+    kprint_hex(entry_point, WHITE_COLOR);
+    kprint("stack top: ", WHITE_COLOR, 0);
+    kprint_hex(user_stack_top, WHITE_COLOR);
+    kprint("tss esp0: ", WHITE_COLOR, 0);
+    kprint_hex(kernel_stack_top, WHITE_COLOR);
 
     asm volatile(
         "mov $0x23, %%ax \n"
@@ -192,5 +219,5 @@ void enter_user_mode(void (*entry)())
         "push $0x1B      \n"
         "push %0         \n"
         "iret            \n"
-        : : "r"(entry), "r"(user_stack) : "eax");
+        : : "r"(entry_point), "r"(user_stack_top) : "eax");
 }

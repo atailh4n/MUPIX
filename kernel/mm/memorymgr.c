@@ -5,6 +5,7 @@
 #include "arch/vga.h"
 #include "arch/multiboot.h"
 #include "stdio.h"
+#include <arch/io.h>
 
 static MemoryBlock *free_list = NULL;
 static uint32_t heap_initialized = 0;
@@ -27,13 +28,31 @@ static void debug_print_u32(const char *label, uint32_t val)
 
 static void panic(const char *msg)
 {
+    clear_screen();
+    uint8_t attr = (RED << 4) | WHITE_COLOR;
+    attr &= ~(1 << 7);
+    uint16_t *vga = VGA_ADDRESS;
+
+    for (int i = 0; i < 80 * 25; i++)
+    {
+        vga[i] = (attr << 8) | ' ';
+    }
+
+    kprint("Oh, MUPIX encountered a problem!", attr, 1);
+    kprint("System has encountered a fatal error and cannot continue.", attr, 1);
+    kprint("\nReason:", attr, 1);
+    kprint(msg, attr, 1);
+    kprint("\nThe system has been halted to prevent further damage.", attr, 1);
+    kprint("Please report this issue to the developers.", attr, 1);
+    kprint("-MUPIX", attr, 1);
+
     tty_puts("[KERNEL PANIC] ");
     tty_puts(msg);
     asm volatile("cli");
     asm volatile("hlt");
+    outb(0x64, 0xFE);
     while (1)
-    {
-    }
+        ;
 }
 
 // ---------------- INIT ----------------
@@ -163,7 +182,7 @@ void memory_init(void *arch_data)
         }
     }
 
-    // 3. Heap listesine çevir
+    // 3. Heap list
     free_list = NULL;
     MemoryBlock *last = NULL;
 
@@ -301,4 +320,119 @@ void print_memory_map()
     }
 
     kprint("------------------", YELLOW, 1);
+}
+
+// --- pmm ---
+
+static uint32_t pmm_current_region = 0;
+static uint32_t pmm_current_addr = 0;
+static int pmm_initialized = 0;
+static region_t pmm_regions[MAX_REGIONS];
+static int pmm_region_count = 0;
+static void pmm_exclude_region(uint32_t ex_start, uint32_t ex_end); // fwd decl.
+
+void pmm_init(void)
+{
+    pmm_region_count = 0;
+
+    for (int i = 0; i < region_count; i++)
+    {
+        uint32_t start = (regions[i].start + 0xFFF) & ~0xFFF;
+        uint32_t end = regions[i].end & ~0xFFF;
+
+        if (end > start)
+        {
+            pmm_regions[pmm_region_count].start = start;
+            pmm_regions[pmm_region_count].end = end;
+            pmm_region_count++;
+        }
+    }
+
+    // Heap'in kapladığı alanı PMM'den çıkar
+    if (free_list)
+    {
+        uint32_t heap_start = (uint32_t)free_list;
+        MemoryBlock *curr = free_list;
+        while (curr->next)
+            curr = curr->next;
+        uint32_t heap_end = ((uint32_t)curr + sizeof(MemoryBlock) + curr->size + 0xFFF) & ~0xFFF;
+
+        pmm_exclude_region(heap_start, heap_end);
+    }
+
+    pmm_current_region = 0;
+    pmm_current_addr = pmm_regions[0].start;
+    pmm_initialized = 1;
+
+    // DEBUG
+    kprint("pmm regions after init: ", WHITE_COLOR, 0);
+    for (int i = 0; i < pmm_region_count; i++)
+    {
+        kprint("  start: ", WHITE_COLOR, 0);
+        kprint_hex(pmm_regions[i].start, WHITE_COLOR);
+        kprint("  end:   ", WHITE_COLOR, 0);
+        kprint_hex(pmm_regions[i].end, WHITE_COLOR);
+    }
+    kprint("heap_start: ", WHITE_COLOR, 0);
+    kprint_hex((uint32_t)free_list, WHITE_COLOR);
+}
+
+static void pmm_exclude_region(uint32_t ex_start, uint32_t ex_end)
+{
+    for (int i = 0; i < pmm_region_count; i++)
+    {
+        uint32_t r_start = pmm_regions[i].start;
+        uint32_t r_end = pmm_regions[i].end;
+
+        if (ex_end <= r_start || ex_start >= r_end)
+            continue;
+
+        if (ex_start <= r_start && ex_end >= r_end)
+        {
+            pmm_regions[i] = pmm_regions[--pmm_region_count];
+            i--;
+            continue;
+        }
+
+        if (ex_start <= r_start)
+        {
+            pmm_regions[i].start = ex_end;
+            continue;
+        }
+        if (ex_end >= r_end)
+        {
+            pmm_regions[i].end = ex_start;
+            continue;
+        }
+
+        // split
+        region_t newr = {ex_end, r_end};
+        pmm_regions[i].end = ex_start;
+        pmm_regions[pmm_region_count++] = newr;
+    }
+}
+
+uint32_t pmm_alloc_frame(void)
+{
+    if (!pmm_initialized)
+        panic("pmm_alloc_frame: not initialized!");
+
+    while (pmm_current_region < pmm_region_count) // region_count değil
+    {
+        uint32_t r_end = pmm_regions[pmm_current_region].end & ~0xFFF; // regions değil
+
+        if (pmm_current_addr + 0x1000 <= r_end)
+        {
+            uint32_t frame = pmm_current_addr;
+            pmm_current_addr += 0x1000;
+            return frame;
+        }
+
+        pmm_current_region++;
+        if (pmm_current_region < pmm_region_count)                    // region_count değil
+            pmm_current_addr = pmm_regions[pmm_current_region].start; // regions değil
+    }
+
+    panic("pmm_alloc_frame: out of physical frames");
+    return 0;
 }

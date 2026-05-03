@@ -86,6 +86,9 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     extern void memory_init(void *arch_data);
     memory_init((void *)mb_info);
 
+    extern void pmm_init(void);
+    pmm_init();
+
     // Initialize GDT
     gdt_init();
 

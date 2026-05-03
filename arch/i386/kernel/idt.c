@@ -59,11 +59,25 @@ void idt_init()
 }
 
 static const char *exception_names[] = {
-    "Division By Zero", "Debug", "Non-Maskable Interrupt", "Breakpoint",
-    "Overflow", "Bound Range Exceeded", "Invalid Opcode", "Device Not Available",
-    "Double Fault", "Coprocessor Seg Overrun", "Invalid TSS", "Segment Not Present",
-    "Stack-Segment Fault", "General Protection Fault", "Page Fault", "Reserved",
-    "x87 FPU Exception", "Alignment Check", "Machine Check",
+    "Division By Zero",
+    "Debug",
+    "Non-Maskable Interrupt",
+    "Breakpoint",
+    "Overflow",
+    "Bound Range Exceeded",
+    "Invalid Opcode",
+    "Device Not Available",
+    "Double Fault",
+    "Coprocessor Seg Overrun",
+    "Invalid TSS",
+    "Segment Not Present",
+    "Stack-Segment Fault",
+    "General Protection Fault",
+    "Page Fault",
+    "Reserved",
+    "x87 FPU Exception",
+    "Alignment Check",
+    "Machine Check",
 };
 
 #define IRQ0 32
@@ -77,6 +91,18 @@ extern void task_yield();
 
 void interrupt_handler(struct regs *r)
 {
+    if (r->int_no == 14)
+    {
+        uint32_t cr2;
+        asm volatile("mov %%cr2, %0" : "=r"(cr2));
+        kprint("PAGE FAULT CR2: ", RED, 0);
+        kprint_hex(cr2, RED);
+        kprint("\nERR CODE: ", RED, 0);
+        kprint_hex(r->err_code, RED);
+        kprint("\n", RED, 1);
+        asm volatile("cli; hlt");
+    }
+
     if (r->int_no < 32)
     {
         const char *name = (r->int_no <= 18) ? exception_names[r->int_no] : "Reserved";
@@ -84,9 +110,11 @@ void interrupt_handler(struct regs *r)
         kprint("CPU EXCEPTION #", RED, 0);
         kprint_hex(r->int_no, RED);
         kprint(" (", RED, 0);
-        kprint((char*)name, RED, 0);
+        kprint((char *)name, RED, 0);
         kprint(")\n", RED, 1);
-        for (;;) ;
+        asm volatile("hlt");
+        for (;;)
+            ;
     }
 
     if (r->int_no >= 32 && r->int_no <= 47)

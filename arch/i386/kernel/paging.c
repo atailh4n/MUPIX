@@ -8,6 +8,7 @@ uint32_t page_directory[1024] __attribute__((aligned(4096)));
 uint32_t first_page_table[1024] __attribute__((aligned(4096)));
 
 extern uint32_t end;
+uint32_t *kernel_page_dir = NULL;
 uint32_t kernel_end_final = 0;
 uint32_t placement_address = (uint32_t)&end;
 
@@ -88,6 +89,8 @@ void paging_init(multiboot_info_t *mbi)
         }
     }
 
+    kernel_page_dir = dir;
+
     // 5. Switch
     asm volatile("mov %0, %%cr3" : : "r"(dir));
     uint32_t cr0;
@@ -98,15 +101,27 @@ void paging_init(multiboot_info_t *mbi)
     kernel_end_final = placement_address;
 }
 
-// Map a virtual address to a physical address in the first page table
-// Note: This is a very limited version for educational purposes
-void map_page(uint32_t virtual_addr, uint32_t physical_addr)
+#define PAGE_PRESENT 0x1
+#define PAGE_RW 0x2
+#define PAGE_USER 0x4
+
+void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 {
-    uint32_t page_index = virtual_addr / 4096;
-    if (page_index < 1024)
+    uint32_t pd_idx = vaddr >> 22;
+    uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
+
+    uint32_t *page_dir = kernel_page_dir;
+
+    // Bu vaddr için page table hiç kurulmamışsa, yeni bir tane al
+    if (!(page_dir[pd_idx] & PAGE_PRESENT))
     {
-        first_page_table[page_index] = physical_addr | 3;
-        // Invalidate TLB for this address
-        asm volatile("invlpg (%0)" ::"r"(virtual_addr) : "memory");
+        uint32_t new_pt = pmm_alloc_frame();
+        memset((void *)new_pt, 0, 4096);
+        page_dir[pd_idx] = new_pt | PAGE_PRESENT | PAGE_RW | PAGE_USER;
     }
+
+    uint32_t *pt = (uint32_t *)(page_dir[pd_idx] & ~0xFFF);
+    pt[pt_idx] = paddr | flags;
+
+    asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");
 }
