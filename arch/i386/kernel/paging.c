@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <arch/multiboot.h>
+#include <arch/paging.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -101,10 +102,6 @@ void paging_init(multiboot_info_t *mbi)
 
     placement_end = placement_address;
 }
-
-#define PAGE_PRESENT 0x1
-#define PAGE_RW 0x2
-#define PAGE_USER 0x4
 
 extern uint32_t frame_alloc(void);
 

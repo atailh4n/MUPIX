@@ -1,5 +1,6 @@
 #include <kernel/task.h>
-#include <kernel/malloc.h>
+#include <kernel/sched.h>
+#include <kernel/kmalloc.h>
 #include <arch/gdt.h>
 #include <kernel/kernel.h>
 #include <string.h>
@@ -9,200 +10,105 @@
 #include <arch/vga.h>
 #include <stdlib.h>
 
-static uint32_t next_pid = 1;
+/**
+ * Architecture-Specific Task Management (i386)
+ * 
+ * This module handles low-level task creation, bootstrapping, and 
+ * context switching assembly. Scheduling policy is delegated to 
+ * kernel/mm/sched.c.
+ */
 
-task_t *current_task = NULL;
-static task_t kernel_task;
-static task_t *task_to_reap = NULL;
+static uint32_t next_pid = 100; // User tasks start from 100
 
-extern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);
-
-void task_reap()
-{
-    if (task_to_reap)
-    {
-        if (task_to_reap->stack_base)
-        {
-            kfree((void *)task_to_reap->stack_base);
-        }
-        kfree(task_to_reap);
-        task_to_reap = NULL;
-    }
+/**
+ * task_init - Bootstrap tasking
+ * 
+ * Legacy function, now a thin wrapper for scheduler initialization.
+ */
+void task_init() {
+    // The actual initialization is now handled in arch_init calling sched_init
 }
 
-void task_init()
-{
-    uint32_t esp;
-    asm volatile("mov %%esp, %0" : "=r"(esp));
-    kernel_task.pid = next_pid++;
-    kernel_task.parent_pid = 0;
-    kernel_task.esp = esp;
-    kernel_task.stack_base = (esp & ~0xFFF);
-    kernel_task.next = &kernel_task;
-    kernel_task.state = 1;
-    kernel_task.page_directory = (uint32_t)kernel_page_dir;
-    current_task = &kernel_task;
+/**
+ * task_get_current - Retrieve currently running task
+ */
+task_t *task_get_current() {
+    return (task_t *)sched_get_current();
 }
 
-task_t *task_get_current()
-{
-    return current_task;
-}
+/**
+ * task_create - Create a new kernel-mode task
+ * @entry: Function to start execution at
+ */
+void task_create(void (*entry)()) {
+    sched_task_t *new_task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
+    memset(new_task, 0, sizeof(sched_task_t));
 
-void task_create(void (*entry)())
-{
-    task_t *new_task = (task_t *)kmalloc(sizeof(task_t));
-    memset(new_task, 0, sizeof(task_t));
     uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
-
     new_task->pid = next_pid++;
     new_task->stack_base = (uint32_t)stack_mem;
-    new_task->entry = entry;
-    new_task->state = 1;
-    new_task->page_directory = (uint32_t)kernel_page_dir;
-
+    new_task->time_slice = 10;
+    
     uint32_t *stk = (uint32_t *)(stack_mem + 4096);
 
-    *(--stk) = (uint32_t)task_bootstrap;
+    // Initial context for switch_to_task
+    *(--stk) = (uint32_t)task_bootstrap; // Return address for first switch
     *(--stk) = 0; // EBP
     *(--stk) = 0; // EBX
     *(--stk) = 0; // ESI
     *(--stk) = 0; // EDI
 
     new_task->esp = (uint32_t)stk;
+    new_task->entry = entry;
 
-    new_task->next = current_task->next;
-    current_task->next = new_task;
+    sched_add_task(new_task);
 }
 
-void task_bootstrap()
-{
+/**
+ * task_bootstrap - First function executed by a new task
+ */
+void task_bootstrap() {
     asm volatile("sti");
-    current_task->entry();
+    sched_task_t *curr = sched_get_current();
+    if (curr->entry) {
+        curr->entry();
+    }
     task_exit(0);
 }
 
-int task_fork(struct regs *r)
-{
-    asm volatile("cli");
-    task_t *parent = current_task;
-    task_t *child = (task_t *)kmalloc(sizeof(task_t));
-    memcpy(child, parent, sizeof(task_t));
-
-    child->pid = next_pid++;
-    child->parent_pid = parent->pid;
-
-    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
-    child->stack_base = (uint32_t)stack_mem;
-
-    memcpy(stack_mem, (void *)parent->stack_base, 4096);
-
-    uint32_t stack_offset = (uint32_t)r - parent->stack_base;
-    child->esp = (uint32_t)stack_mem + stack_offset;
-
-    struct regs *child_regs = (struct regs *)child->esp;
-    child_regs->eax = 0;
-
-    child->next = parent->next;
-    parent->next = child;
-
-    asm volatile("sti");
-    return child->pid;
+/**
+ * task_yield - Voluntarily give up the CPU
+ */
+void task_yield() {
+    sched_schedule();
 }
 
-void task_exit(int status)
-{
-    (void)status;
-    task_t *old = current_task;
-    task_t *prev = current_task;
-
-    while (prev->next != current_task)
-    {
-        prev = prev->next;
-    }
-
-    if (prev == current_task)
-    {
-        kprint("Last task exited. System halt.", RED, 1);
-        for (;;)
-            ;
-    }
-
-    prev->next = current_task->next;
-    current_task = current_task->next;
-
-    task_to_reap = old;
-
-    switch_to_task(&old->esp, current_task->esp);
-    for (;;)
-        ;
+/**
+ * task_exit - Current task completion
+ */
+void task_exit(int status) {
+    sched_exit(status);
 }
 
-void task_yield()
-{
-    asm volatile("cli");
-    task_reap();
-
-    task_t *old = current_task;
-    current_task = current_task->next;
-
-    if (old != current_task)
-    {
-        switch_to_task(&old->esp, current_task->esp);
-    }
-
-    asm volatile("sti");
-}
-
-int task_execve(const char *path, char *const argv[], char *const envp[])
-{
-    kprint("execve: ", WHITE_COLOR, 0);
-    (void)argv;
-    (void)envp;
-    size_t size;
-    void *elf_data = mupixfs_load_file(path, &size);
-    if (!elf_data)
-    {
-        kprint("execve: file not found", RED, 1);
-        return -1;
-    }
-
-    void *entry_point;
-    if (elf_load(elf_data, &entry_point) < 0)
-    {
-        kprint("execve: failed to load ELF", RED, 1);
-        return -1;
-    }
-
-    enter_user_mode(entry_point);
-    return 0;
-}
-
-#define PAGE_PRESENT 0x1
-#define PAGE_RW 0x2
-#define PAGE_USER 0x4
-
-void enter_user_mode(void (*entry_point)(void))
-{
-    kprint("entry: ", WHITE_COLOR, 0);
-    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
-
+/**
+ * enter_user_mode - Transition to Ring 3
+ * @entry_point: User-mode address to start execution
+ */
+void enter_user_mode(void (*entry_point)(void)) {
+    // Set up kernel stack for interrupts while in user mode
     void *ks = kmalloc(4096); 
-    uint32_t kernel_stack_top = (uint32_t)ks;
+    uint32_t kernel_stack_top = (uint32_t)ks + 4096;
     tss_set_stack(kernel_stack_top);
-    current_task->kernel_stack = kernel_stack_top;
-
+    
+    // Map a user stack at the top of memory
+    // In a real OS, this would be managed by the VM subsystem
+    extern uint32_t frame_alloc(void);
     uint32_t phys = frame_alloc();
+    extern void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
     map_page(0xBFFFF000, phys, PAGE_PRESENT | PAGE_RW | PAGE_USER);
-    uint32_t user_stack_top = 0xBFFFF000 + 4096U;
+    uint32_t user_stack_top = 0xBFFFF000 + 4096;
 
-    kprint("entry: ", WHITE_COLOR, 0);
-    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
-    kprint("stack top: ", WHITE_COLOR, 0);
-    kprint_hex(user_stack_top, WHITE_COLOR);
-    kprint("tss esp0: ", WHITE_COLOR, 0);
-    kprint_hex(kernel_stack_top, WHITE_COLOR);
-
+    // Use IRET to "return" into user mode
     asm volatile(
         "mov $0x23, %%ax \n"
         "mov %%ax, %%ds  \n"
