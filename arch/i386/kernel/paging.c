@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <arch/multiboot.h>
+#include <arch/paging.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -42,26 +43,58 @@ void paging_init(multiboot_info_t *mbi)
     if (((uint32_t)mbi + sizeof(multiboot_info_t)) > placement_address)
         placement_address = (uint32_t)mbi + sizeof(multiboot_info_t);
 
+    if ((mbi->flags & (1 << 2)) && mbi->cmdline)
+    {
+        uint32_t cmdline_end = mbi->cmdline + strlen((char *)mbi->cmdline) + 1;
+        if (cmdline_end > placement_address)
+            placement_address = cmdline_end;
+    }
+
+    if ((mbi->flags & (1 << 6)) && (mbi->mmap_addr + mbi->mmap_length) > placement_address)
+        placement_address = mbi->mmap_addr + mbi->mmap_length;
+
     placement_address = (placement_address + 0xFFF) & ~0xFFF;
 
     // 1. Calculate exactly what we have
-    uint32_t mem_upper = 0;
-    if (mbi->flags & 1)
+    uint32_t max_addr = 0;
+
+    if (mbi->flags & (1 << 6))
     {
-        mem_upper = mbi->mem_upper;
+        mmap_entry_t *mmap = (mmap_entry_t *)mbi->mmap_addr;
+        uint32_t mmap_end = mbi->mmap_addr + mbi->mmap_length;
+
+        while ((uint32_t)mmap < mmap_end)
+        {
+            if (mmap->type == 1)
+            {
+                uint64_t end_addr = mmap->addr + mmap->len;
+                if (end_addr > 0xFFFFFFFFULL) end_addr = 0xFFFFFFFFULL;
+                
+                if ((uint32_t)end_addr > max_addr)
+                    max_addr = (uint32_t)end_addr;
+            }
+            mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + sizeof(mmap->size));
+        }
     }
-    else
+    
+    // Also check mem_upper as fallback
+    if ((mbi->flags & 1) && max_addr == 0)
     {
-        // Fallback to a safe default if no memory info (e.g. 128MB)
-        mem_upper = 127 * 1024;
+        max_addr = (mbi->mem_upper + 1024) * 1024;
     }
 
-    // mem_upper is KB above 1MB. Total memory in MB:
-    uint32_t total_mem_mb = (1024 + mem_upper) / 1024;
+    // Default to 128MB if nothing else found
+    if (max_addr < 0x8000000)
+        max_addr = 0x8000000;
 
-    // Each page table covers 4MB.
-    // For 4GB, tables_needed will be 1024.
+    // Ensure we map at least up to placement_address
+    if (max_addr < (placement_address + 0x400000))
+        max_addr = placement_address + 0x400000;
+
+    // Round up to 4MB boundary for tables_needed
+    uint32_t total_mem_mb = (max_addr >> 20) + ((max_addr & 0xFFFFF) ? 1 : 0);
     uint32_t tables_needed = (total_mem_mb + 3) / 4;
+
     if (tables_needed > 1024)
         tables_needed = 1024;
 
@@ -102,10 +135,6 @@ void paging_init(multiboot_info_t *mbi)
     placement_end = placement_address;
 }
 
-#define PAGE_PRESENT 0x1
-#define PAGE_RW 0x2
-#define PAGE_USER 0x4
-
 extern uint32_t frame_alloc(void);
 
 void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
@@ -124,6 +153,11 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     }
 
     uint32_t *pt = (uint32_t *)(page_dir[pd_idx] & ~0xFFF);
+
+    // CRITICAL: Upgrade Page Directory entry flags to allow requested access
+    // If a page in the table is USER, the directory entry must also be USER.
+    page_dir[pd_idx] |= (flags & (PAGE_USER | PAGE_RW));
+
     pt[pt_idx] = paddr | flags;
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");

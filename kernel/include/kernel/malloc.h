@@ -1,40 +1,29 @@
 #ifndef MALLOC_H
 #define MALLOC_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "kernel/pmm.h"
+#include "kernel/kmalloc.h"
 
-#define PAGE_PRESENT 0x1
-#define PAGE_RW 0x2
-#define PAGE_USER 0x4
+/**
+ * Combined Memory Management Header
+ * 
+ * Provides a unified interface for both the Physical Memory Manager (PMM)
+ * and the Slab Heap Allocator (KMALLOC).
+ */
 
-// Simple Memory Block Header
-typedef struct MemoryBlock
-{
-    size_t size;
-    int is_free;
-    struct MemoryBlock *next;
-} MemoryBlock;
-
-typedef struct
-{
-    uint32_t start;
-    uint32_t end;
-} phys_region_t;
-
-#define MAX_REGIONS 32
-
-// Initialization
+/* Unified initialization */
 void memory_init(void *arch_data);
 
-// Kernel Heap Allocator (First-Fit)
-void *kmalloc(size_t size);
-void kfree(void *ptr);
-
-// Debugging
-void print_memory_map();
-
+/* Physical Frame Management (Wrappers) */
 void frame_init(void);
 uint32_t frame_alloc(void);
+void frame_free(uint32_t frame);
 
-#endif /* MALLOC_H */
+/* Debugging */
+void print_memory_map(void);
+
+/* Legacy Type Definitions (for backward compatibility) */
+typedef kmalloc_block_t MemoryBlock;
+typedef pmm_region_t phys_region_t;
+
+#endif

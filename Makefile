@@ -15,7 +15,12 @@ USER_LDFLAGS = -m elf_i386 -T user/user.ld
 
 KERNEL_OBJS = \
 	kernel/main.o \
+	kernel/panic.o \
+	kernel/mm/pmm.o \
+	kernel/mm/kmalloc.o \
 	kernel/mm/malloc.o \
+	kernel/mm/vm.o \
+	kernel/mm/sched.o \
 	kernel/tty.o \
 	kernel/fs/mupixfs.o \
 	kernel/process/elf.o \

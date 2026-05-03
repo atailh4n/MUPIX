@@ -4,6 +4,9 @@
 #include <arch/vga.h>
 #include <arch/keyboard.h>
 #include <stdint.h>
+#include <kernel/sched.h>
+#include <kernel/vm.h>
+#include <kernel/panic.h>
 
 struct idt_entry idt[256];
 struct idt_ptr idtp;
@@ -87,34 +90,18 @@ static const char *exception_names[] = {
 #define PIC_EOI 0x20
 
 extern void keyboard_handler(struct regs *r);
-extern void task_yield();
 
 void interrupt_handler(struct regs *r)
 {
     if (r->int_no == 14)
     {
-        uint32_t cr2;
-        asm volatile("mov %%cr2, %0" : "=r"(cr2));
-        kprint("PAGE FAULT CR2: ", RED, 0);
-        kprint_hex(cr2, RED);
-        kprint("\nERR CODE: ", RED, 0);
-        kprint_hex(r->err_code, RED);
-        kprint("\n", RED, 1);
-        asm volatile("cli; hlt");
+        vm_handle_fault(r);
     }
 
     if (r->int_no < 32)
     {
         const char *name = (r->int_no <= 18) ? exception_names[r->int_no] : "Reserved";
-        asm volatile("cli");
-        kprint("CPU EXCEPTION #", RED, 0);
-        kprint_hex(r->int_no, RED);
-        kprint(" (", RED, 0);
-        kprint((char *)name, RED, 0);
-        kprint(")\n", RED, 1);
-        asm volatile("hlt");
-        for (;;)
-            ;
+        panic(name);
     }
 
     if (r->int_no >= 32 && r->int_no <= 47)
@@ -122,7 +109,7 @@ void interrupt_handler(struct regs *r)
         switch (r->int_no)
         {
         case IRQ0:
-            task_yield();
+            sched_tick();
             break;
         case IRQ1:
             keyboard_handler(r);

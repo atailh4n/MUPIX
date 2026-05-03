@@ -22,9 +22,11 @@ isr_syscall:
     call syscall_handler
     add esp, 4
 
+    global isr_syscall_exit
+    isr_syscall_exit:
     ; Restore registers. EAX might have been changed by syscall_handler in the regs struct on stack.
     pop gs
-    pop fs
+
     pop es
     pop ds
     popad
