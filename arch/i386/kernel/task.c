@@ -1,5 +1,5 @@
 #include <kernel/task.h>
-#include <kernel/memorymgr.h>
+#include <kernel/malloc.h>
 #include <arch/gdt.h>
 #include <kernel/kernel.h>
 #include <string.h>
@@ -184,21 +184,20 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
 void enter_user_mode(void (*entry_point)(void))
 {
-    // evet real pointer yazdırdı
     kprint("entry: ", WHITE_COLOR, 0);
-    kprint_hex(entry_point, WHITE_COLOR);
-    // bozuluyor aşağıda
-    void *ks = kmalloc(4096); // bu bozuyordur.
+    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
+
+    void *ks = kmalloc(4096); 
     uint32_t kernel_stack_top = (uint32_t)ks;
     tss_set_stack(kernel_stack_top);
     current_task->kernel_stack = kernel_stack_top;
 
-    uint32_t phys = pmm_alloc_frame();
+    uint32_t phys = frame_alloc();
     map_page(0xBFFFF000, phys, PAGE_PRESENT | PAGE_RW | PAGE_USER);
     uint32_t user_stack_top = 0xBFFFF000 + 4096U;
 
     kprint("entry: ", WHITE_COLOR, 0);
-    kprint_hex(entry_point, WHITE_COLOR);
+    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
     kprint("stack top: ", WHITE_COLOR, 0);
     kprint_hex(user_stack_top, WHITE_COLOR);
     kprint("tss esp0: ", WHITE_COLOR, 0);

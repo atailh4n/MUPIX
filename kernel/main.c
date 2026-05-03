@@ -1,6 +1,7 @@
 #include <kernel/kernel.h>
-#include <kernel/memorymgr.h>
+#include <kernel/malloc.h>
 #include <kernel/tty.h>
+#include <arch/vga.h>
 #include <arch/keyboard.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +20,7 @@ void init_wrapper()
             task_yield();
     }
 
-    void (*entry_point)(void);
+    void *entry_point;
     if (elf_load(elf_data, &entry_point) < 0)
     {
         kprint("Kernel: failed to load init ELF", RED, 1);
@@ -27,9 +28,9 @@ void init_wrapper()
             task_yield();
     }
     kprint("elf enterance: ", WHITE_COLOR, 0);
-    kprint_hex(entry_point, WHITE_COLOR);
+    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
 
-    enter_user_mode(entry_point);
+    enter_user_mode((void (*)(void))entry_point);
 }
 
 void kmain(void)

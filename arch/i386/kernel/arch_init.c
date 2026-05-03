@@ -2,7 +2,7 @@
 #include <arch/gdt.h>
 #include <arch/vga.h>
 #include <arch/multiboot.h>
-#include <kernel/memorymgr.h>
+#include <kernel/malloc.h>
 #include <kernel/kernel.h>
 #include <kernel/tty.h>
 
@@ -10,9 +10,9 @@
 
 void dump_multiboot_info(multiboot_info_t *mbi)
 {
-    tty_puts("--- MULTIBOOT INFO ---\n"); // 22 karakter + \n
+    tty_puts("--- MULTIBOOT INFO ---\n");
 
-    // 1. Bootloader İsmi
+    // 1. Bootloader Name
     if (mbi->flags & (1 << 9))
     {
         char *name = (char *)mbi->boot_loader_name;
@@ -21,13 +21,13 @@ void dump_multiboot_info(multiboot_info_t *mbi)
         tty_puts("\n");
     }
 
-    // 2. Mem Map Kontrolü
+    // 2. Memory Map Check
     if (mbi->flags & (1 << 6))
     {
         tty_puts("Memory Map: Present\n");
     }
 
-    // 3. Modül Bilgisi
+    // 3. Module Info
     if (mbi->flags & (1 << 3))
     {
         if (mbi->mods_count > 0)
@@ -51,6 +51,7 @@ void dump_multiboot_info(multiboot_info_t *mbi)
 
     tty_puts("----------------------\n");
 }
+
 
 void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 {
@@ -82,28 +83,28 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
      * Memory subsystem initialization order (MUST be this sequence):
      *
      * 1. paging_init()    - builds page tables via placement allocator (kmalloc_low_level).
-     *                      Sets kernel_end_final = placement_address after all page table
+     *                      Sets placement_end = placement_address after all page table
      *                      frames are allocated in low memory.
-     * 2. memory_init()    - reads multiboot mmap, then excludes 0..k_end (kernel_end_final
+     * 2. memory_init()    - reads multiboot mmap, then excludes 0..k_end (placement_end
      *                      page-aligned) to remove kernel + page table frames from the heap
      *                      region list. Builds the slab allocator's free list.
-     * 3. pmm_init()       - builds the physical frame allocator's region list from the
+     * 3. frame_init()       - builds the physical frame allocator's region list from the
      *                      cleaned-up heap regions, then excludes the heap itself.
      *
      * Do NOT interleave other subsystem inits between steps 1-3, as each step depends
-     * on state set by the previous one (kernel_end_final, region list, etc.).
+     * on state set by the previous one (placement_end, region list, etc.).
      */
     // 2. Initialize Paging First
     extern void paging_init(multiboot_info_t * mbi);
     paging_init(mb_info);
 
-    // 3. Initialize Memory Manager (must be after paging_init to use kernel_end_final)
+    // 3. Initialize Memory Manager (must be after paging_init to use placement_end)
     extern void memory_init(void *arch_data);
     memory_init((void *)mb_info);
 
     // 4. Initialize Physical Frame Allocator (must be after memory_init for heap regions)
-    extern void pmm_init(void);
-    pmm_init();
+    extern void frame_init(void);
+    frame_init();
 
     // Initialize GDT
     gdt_init();

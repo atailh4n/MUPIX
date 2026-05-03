@@ -1,5 +1,6 @@
 #include <kernel/elf.h>
-#include <kernel/memorymgr.h>
+#include <kernel/malloc.h>
+#include <kernel/kernel.h>
 #include <string.h>
 #include <arch/vga.h>
 

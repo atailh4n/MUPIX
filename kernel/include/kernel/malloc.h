@@ -1,5 +1,5 @@
-#ifndef MEMORY_H
-#define MEMORY_H
+#ifndef MALLOC_H
+#define MALLOC_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -20,7 +20,7 @@ typedef struct
 {
     uint32_t start;
     uint32_t end;
-} region_t;
+} phys_region_t;
 
 #define MAX_REGIONS 32
 
@@ -34,7 +34,7 @@ void kfree(void *ptr);
 // Debugging
 void print_memory_map();
 
-void pmm_init(void);
-uint32_t pmm_alloc_frame(void);
+void frame_init(void);
+uint32_t frame_alloc(void);
 
-#endif /* MEMORY_H */
+#endif /* MALLOC_H */
