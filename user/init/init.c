@@ -1,27 +1,32 @@
+#include <stdio.h> // libc printf
+#include <string.h>
 #include <stdlib.h>
 
-int main()
+int main(int argc, char *argv[])
 {
-    print("definit: Starting system...\n");
+    printf("definit: Starting shell...");
 
     int pid = fork();
-    if (pid == 0)
+
+    if (pid == 101) // Everything starts after 100
     {
-        print("definit: Hello from user-mode child!\n");
-        while (1)
-            yield();
+        // Child: exec shell
+        char *argv[] = {"shell", NULL};
+        execve("shell", argv, NULL);
+        printf("definit: exec failed!");
+        exit(1);
     }
     else if (pid > 0)
     {
-        print("definit: Spawned child process\n");
-        while (1)
-            yield();
+        // Parent: wait for shell to exit
+        int status;
+        wait(&status);
+        printf("definit: Shell exited with status %d, respawning...", status);
     }
     else
     {
-        print("definit: Fork failed\n");
+        printf("definit: fork failed!");
     }
 
-    while (1)
-        ;
+    return 0;
 }

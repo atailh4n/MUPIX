@@ -27,8 +27,6 @@ void init_wrapper()
         while (1)
             task_yield();
     }
-    kprint("elf enterance: ", WHITE_COLOR, 0);
-    kprint_hex((uint32_t)entry_point, WHITE_COLOR);
 
     enter_user_mode((void (*)(void))entry_point);
 }

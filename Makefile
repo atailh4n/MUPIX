@@ -24,36 +24,51 @@ KERNEL_OBJS = \
 	kernel/tty.o \
 	kernel/fs/mupixfs.o \
 	kernel/process/elf.o \
-	user/shell/shell.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o
 
+# Remove user/shell/shell.o from KERNEL_OBJS - it's not a kernel object anymore
+# shell is now a userspace program
+
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 
 LIBC_USER_OBJS = \
+	libc/src/crt0.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o \
-	libc/src/crt0.o
+	libc/src/stdio.o \
+	libc/src/unistd.o
 
 all: kernel.bin mupixfs.img
 
 kernel.bin: $(OBJS)
 	$(LD) $(LDFLAGS) -o $@ $(OBJS)
 
-mupixfs.img: tools/mkmupixfs user/init/init
-	./tools/mkmupixfs $@ user/init/init
+# Build the initrd image with both init and shell
+mupixfs.img: tools/mkmupixfs user/init/init user/shell/shell
+	./tools/mkmupixfs $@ user/init/init user/shell/shell
 
+# Build init program
 user/init/init: user/init/init.o $(LIBC_USER_OBJS)
 	$(LD) $(USER_LDFLAGS) -o $@ $(LIBC_USER_OBJS) user/init/init.o
 
 user/init/init.o: user/init/init.c
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
+# Build shell program
+user/shell/shell: user/shell/shell.o $(LIBC_USER_OBJS)
+	$(LD) $(USER_LDFLAGS) -o $@ $(LIBC_USER_OBJS) user/shell/shell.o
+
+user/shell/shell.o: user/shell/shell.c
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+# Build crt0
 libc/src/crt0.o: libc/src/crt0.asm
 	$(AS) $(ASFLAGS) $< -o $@
 
+# Build mkmupixfs tool
 tools/mkmupixfs: tools/mkmupixfs.c
 	$(CC) -O2 $< -o $@
 
@@ -64,4 +79,10 @@ tools/mkmupixfs: tools/mkmupixfs.c
 	$(AS) $(ASFLAGS) $< -o $@
 
 clean:
-	rm -f $(OBJS) kernel.bin tools/mkmupixfs mupixfs.img user/init/init user/init/init.o libc/src/crt0.o
+	rm -f $(OBJS) kernel.bin tools/mkmupixfs mupixfs.img
+	rm -f user/init/init user/init/init.o
+	rm -f user/shell/shell user/shell/shell.o
+	rm -f libc/src/crt0.o
+
+# Phony targets
+.PHONY: all clean
