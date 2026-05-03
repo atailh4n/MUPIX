@@ -9,29 +9,45 @@
 
 *You can read notes update by update [here](UPDATES.md)*
 
-Basic kernel project written in C and some Assembly. Just prints message for now and can read keyboard and allocates RAM.
+**EN:** Basic kernel project written in C and some Assembly. It features a custom memory manager, paging, multitasking, and a simple filesystem.
 
-It has IRQ and now evolving!
+**TR:** C ve bir miktar Assembly ile yazılmış temel çekirdek projesi. Özel bir bellek yöneticisi, sayfalama, çoklu görev ve basit bir dosya sistemi içerir.
 
 ---
 
-## Requirements
+## Documentation / Dokümantasyon
 
-- qemu or any VM
-- nasm or any assembler
-- gcc or any C compiler
-- A linker software on Windows builds (like MSYS2) or default `ld` linker on Linux.
+**EN:** Comprehensive technical documentation is available in the `docsmdx` directory:
+- [English Documentation](docsmdx/en/intro.mdx)
+- [Turkish Documentation](docsmdx/tr/intro.mdx)
+
+**TR:** Kapsamlı teknik dokümantasyona `docsmdx` dizininden ulaşabilirsiniz:
+- [İngilizce Dokümantasyon](docsmdx/en/intro.mdx)
+- [Türkçe Dokümantasyon](docsmdx/tr/intro.mdx)
+
+---
+
+## Requirements / Gereksinimler
+
+- qemu or any VM / qemu veya herhangi bir Sanal Makine
+- nasm or any assembler / nasm veya herhangi bir assembler
+- gcc or any C compiler / gcc veya herhangi bir C derleyicisi
+- A linker software on Windows builds (like MSYS2) or default `ld` linker on Linux. / Windows yapılarında bir bağlayıcı yazılımı (MSYS2 gibi) veya Linux'ta varsayılan `ld` bağlayıcısı.
 
 > [!NOTE]
-> Optionally use a Linux distro like Ubuntu, because easier and already has linker in it. Windows doesn't have in-built linker, you should use MSYS2
+> **EN:** Optionally use a Linux distro like Ubuntu, because easier and already has linker in it. Windows doesn't have in-built linker, you should use MSYS2.
+>
+> **TR:** Tercihen Ubuntu gibi bir Linux dağıtımı kullanın, çünkü daha kolaydır ve içinde zaten bağlayıcı bulunur. Windows'ta yerleşik bağlayıcı yoktur, MSYS2 kullanmalısınız.
 
 ---
 
-## Setup
+## Setup / Kurulum
 
 `build_i386.sh`
 
-You can build it via [build_i386.sh](build_i386.sh) and you can pass `--fullcln` parameter for clean build and `--dist` for only **kernel.bin**.
+**EN:** You can build it via [build_i386.sh](build_i386.sh) and you can pass `--fullcln` parameter for clean build and `--dist` for only **kernel.bin**.
+
+**TR:** [build_i386.sh](build_i386.sh) üzerinden derleyebilirsiniz; temiz kurulum için `--fullcln` ve sadece **kernel.bin** için `--dist` parametresini geçebilirsiniz.
 
 Also you can use `clean_all.sh` to clean all the *dist* and *build* directories.
 
@@ -40,19 +56,19 @@ Also you can use `clean_all.sh` to clean all the *dist* and *build* directories.
 
 ---
 
-## License
+## License / Lisans
 This project is licensed under the [MIT License](LICENSE.txt).
 Made with 💙 by Ata İlhan Köktürk.
 
 ---
 
-## Contribution
+## Contribution / Katkıda Bulunma
 
-Feel free to open issues or contribute to the project!
+Feel free to open issues or contribute to the project! / Sorun bildirmekten veya projeye katkıda bulunmaktan çekinmeyin!
 
 ---
 
-## Contact
+## Contact / İletişim
 
 You can find me and my socials here: [Click here to visit my profile](https://github.com/atailh4n)
 

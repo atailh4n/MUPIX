@@ -1,0 +1,13 @@
+# i386 Mimarisi
+
+MUPIX şu anda i386 mimarisini tam olarak desteklemektedir.
+
+## Önyükleme Süreci (Boot Process)
+
+1. **Multiboot Başlığı**: Çekirdek, GRUB veya QEMU tarafından yüklenmesini sağlayan `arch/i386/boot/boot.asm` içindeki bir Multiboot başlığı ile başlar.
+2. **`start`**: Assembly giriş noktası yığını (stack) ayarlar ve `arch_init` işlevini çağırır.
+3. **`arch_init`**: `arch/i386/kernel/arch_init.c` içinde bulunan bu işlev, genel `kmain` çağrılmadan önce i386'ya özgü donanımları (IDT gibi) başlatır.
+
+## Kesmeler (IDT)
+
+Kesme yönetimi `arch/i386/kernel/idt.c` dosyasında yönetilir. Donanım kesmelerinin CPU istisnalarıyla (exceptions) çakışmaması için PIC'i (Programlanabilir Kesme Denetleyicisi) yeniden eşliyoruz.
