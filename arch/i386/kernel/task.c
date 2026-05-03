@@ -20,8 +20,6 @@
  * kernel/mm/sched.c.
  */
 
-static uint32_t next_pid = 100; // User tasks start from 100
-
 /**
  * task_init - Bootstrap tasking
  *
@@ -41,6 +39,79 @@ task_t *task_get_current()
 }
 
 /**
+ * task_fork - Create a copy of the current process
+ * @r: Pointer to the register state on the current stack (from syscall)
+ * 
+ * Forking on i386 involves:
+ * 1. Allocating a new task descriptor and kernel stack.
+ * 2. Copying the parent's kernel stack to the child.
+ * 3. Adjusting the child's context so it returns to the syscall exit path.
+ * 4. Setting the return value (EAX) to 0 in the child's stack.
+ * 5. Adding the new task to the scheduler's rotation.
+ */
+extern void isr_syscall_exit(void);
+
+int task_fork(struct regs *r) {
+    asm volatile("cli");
+    sched_task_t *parent = sched_get_current();
+    sched_task_t *child = (sched_task_t *)kmalloc(sizeof(sched_task_t));
+    if (!child) return -1;
+    
+    memcpy(child, parent, sizeof(sched_task_t));
+
+    child->pid = sched_get_next_pid();
+    child->parent_pid = parent->pid;
+    child->run_time = 0;
+
+    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
+    if (!stack_mem) {
+        kfree(child);
+        return -1;
+    }
+    child->stack_base = (uint32_t)stack_mem;
+
+    // Copy the entire 4KB stack
+    memcpy(stack_mem, (void *)parent->stack_base, 4096);
+
+    // Calculate where 'r' is on the child's stack
+    uint32_t regs_offset = (uint32_t)r - parent->stack_base;
+    struct regs *child_regs = (struct regs *)((uint32_t)stack_mem + regs_offset);
+    child_regs->eax = 0; // Child returns 0
+    
+    // Set up child's stack so that switch_to_task will return to isr_syscall_exit
+    // with ESP pointing to child_regs.
+    uint32_t *child_stk = (uint32_t *)child_regs;
+    *(--child_stk) = (uint32_t)isr_syscall_exit;
+    *(--child_stk) = 0; // EBP
+    *(--child_stk) = 0; // EBX
+    *(--child_stk) = 0; // ESI
+    *(--child_stk) = 0; // EDI
+    
+    child->esp = (uint32_t)child_stk;
+
+    sched_add_task(child);
+
+    asm volatile("sti");
+    return child->pid;
+}
+
+/**
+ * task_execve - Replace current process image
+ */
+int task_execve(const char *path, char *const argv[], char *const envp[]) {
+    (void)argv; (void)envp;
+    size_t size;
+    void *elf_data = mupixfs_load_file(path, &size);
+    if (!elf_data) return -1;
+
+    void *entry_point;
+    if (elf_load(elf_data, &entry_point) < 0) return -1;
+
+    enter_user_mode((void (*)(void))entry_point);
+    return 0;
+}
+
+/**
  * task_create - Create a new kernel-mode task
  * @entry: Function to start execution at
  */
@@ -50,7 +121,7 @@ void task_create(void (*entry)())
     memset(new_task, 0, sizeof(sched_task_t));
 
     uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
-    new_task->pid = next_pid++;
+    new_task->pid = sched_get_next_pid();
     new_task->stack_base = (uint32_t)stack_mem;
     new_task->time_slice = 10;
 
