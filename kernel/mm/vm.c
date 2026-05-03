@@ -2,6 +2,8 @@
 #include "kernel/pmm.h"
 #include <arch/paging.h>
 #include <kernel/panic.h>
+#include <kernel/kernel.h>
+#include <arch/vga.h>
 #include <string.h>
 
 /**
@@ -76,18 +78,20 @@ void vm_handle_fault(struct regs *r) {
     uint32_t faulting_address;
     asm volatile("mov %%cr2, %0" : "=r" (faulting_address));
 
-    int present = !(r->err_code & 0x1); // Page not present
+    kprint("PAGE FAULT at 0x", RED, 0);
+    kprint_hex(faulting_address, RED);
+    kprint(" - EIP: 0x", RED, 0);
+    kprint_hex(r->eip, RED);
+    kprint("\n", RED, 1);
+
+    int present = r->err_code & 0x1;       // Page present
     int rw = r->err_code & 0x2;           // Write operation
-    int us = r->err_code & 0x4;           // Processor was in user-mode
-    int reserved = r->err_code & 0x8;     // Overwritten CPU-reserved bits
-    int id = r->err_code & 0x10;          // Caused by an instruction fetch
+    
+    kprint("Reason: ", RED, 0);
+    if (!present) kprint("Not Present ", RED, 0);
+    if (rw) kprint("Write ", RED, 0);
+    kprint("\n", RED, 1);
 
     // For now, any page fault is considered fatal
     panic("PAGE FAULT NOT IMPLEMENTED");
-    
-    // Future implementation:
-    // 1. Check if address is in a valid VMA (Virtual Memory Area)
-    // 2. If valid but not present, call pmm_alloc and vm_map_page (Demand Paging)
-    // 3. If Copy-on-Write (COW), duplicate the frame
-    // 4. If none of the above, send SIGSEGV to process or panic if kernel
 }

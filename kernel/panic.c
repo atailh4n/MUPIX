@@ -44,10 +44,8 @@ void panic(const char *msg) {
     }
     
     // Print Message
-    int offset = 0;
     for (int i = 0; msg[i] != '\0'; i++) {
         vga_buffer[(y * 80 + x + 7 + i) * 2] = msg[i];
-        offset = i;
     }
     
     y = 6;

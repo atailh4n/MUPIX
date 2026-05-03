@@ -86,9 +86,17 @@ void pmm_init(void *mbi_ptr) {
     while ((uint32_t)mmap < mmap_end && region_count < MAX_REGIONS) {
         // type 1 = Usable RAM
         if (mmap->type == 1 && mmap->addr >= 0x100000) {
-            regions[region_count].start = (uint32_t)mmap->addr;
-            regions[region_count].end = (uint32_t)(mmap->addr + mmap->len);
-            region_count++;
+            uint64_t start = (mmap->addr + 0xFFF) & ~0xFFF;
+            uint64_t end = (mmap->addr + mmap->len) & ~0xFFF;
+
+            // Cap to 32-bit address space
+            if (start < 0xFFFFFFFFULL && start < end) {
+                if (end > 0xFFFFFFFFULL) end = 0xFFFFFFFFULL & ~0xFFF;
+
+                regions[region_count].start = (uint32_t)start;
+                regions[region_count].end = (uint32_t)end;
+                region_count++;
+            }
         }
         // Move to next entry: mmap->size doesn't include the size field itself
         mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + sizeof(mmap->size));
