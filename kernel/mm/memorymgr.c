@@ -15,16 +15,7 @@ static int region_count = 0;
 
 extern uint32_t kernel_end_final;
 
-// ---------------- DEBUG HELPERS ----------------
-
-static void debug_print_u32(const char *label, uint32_t val)
-{
-    char buf[32];
-    tty_puts(label);
-    tty_puts(": 0x");
-    itoa(val, buf);
-    tty_puts(buf);
-}
+// ---------------- PANIC ----------------
 
 static void panic(const char *msg)
 {
@@ -248,7 +239,6 @@ void *kmalloc(size_t size)
             curr->is_free = 0;
 
             void *ptr = (uint8_t *)curr + sizeof(MemoryBlock);
-            debug_print_u32("[kmalloc] alloc @ ", (uint32_t)ptr);
 
             return ptr;
         }
@@ -348,7 +338,7 @@ void pmm_init(void)
         }
     }
 
-    // Heap'in kapladığı alanı PMM'den çıkar
+    // Exclude the slab heap region from the physical frame allocator.
     if (free_list)
     {
         uint32_t heap_start = (uint32_t)free_list;
@@ -360,21 +350,16 @@ void pmm_init(void)
         pmm_exclude_region(heap_start, heap_end);
     }
 
+    // Guard: ensure at least one usable region remains after exclusions.
+    if (pmm_region_count == 0)
+    {
+        kprint("pmm_init: no usable regions after exclusions!", RED, 1);
+        panic("pmm_init: region list empty");
+    }
+
     pmm_current_region = 0;
     pmm_current_addr = pmm_regions[0].start;
     pmm_initialized = 1;
-
-    // DEBUG
-    kprint("pmm regions after init: ", WHITE_COLOR, 0);
-    for (int i = 0; i < pmm_region_count; i++)
-    {
-        kprint("  start: ", WHITE_COLOR, 0);
-        kprint_hex(pmm_regions[i].start, WHITE_COLOR);
-        kprint("  end:   ", WHITE_COLOR, 0);
-        kprint_hex(pmm_regions[i].end, WHITE_COLOR);
-    }
-    kprint("heap_start: ", WHITE_COLOR, 0);
-    kprint_hex((uint32_t)free_list, WHITE_COLOR);
 }
 
 static void pmm_exclude_region(uint32_t ex_start, uint32_t ex_end)
@@ -417,9 +402,9 @@ uint32_t pmm_alloc_frame(void)
     if (!pmm_initialized)
         panic("pmm_alloc_frame: not initialized!");
 
-    while (pmm_current_region < pmm_region_count) // region_count değil
+    while (pmm_current_region < pmm_region_count)
     {
-        uint32_t r_end = pmm_regions[pmm_current_region].end & ~0xFFF; // regions değil
+        uint32_t r_end = pmm_regions[pmm_current_region].end & ~0xFFF;
 
         if (pmm_current_addr + 0x1000 <= r_end)
         {
@@ -429,9 +414,23 @@ uint32_t pmm_alloc_frame(void)
         }
 
         pmm_current_region++;
-        if (pmm_current_region < pmm_region_count)                    // region_count değil
-            pmm_current_addr = pmm_regions[pmm_current_region].start; // regions değil
+        if (pmm_current_region < pmm_region_count)
+            pmm_current_addr = pmm_regions[pmm_current_region].start;
     }
+
+    // Diagnostic dump before panic
+    kprint("pmm_alloc_frame: current_region=", WHITE_COLOR, 0);
+    kprint_hex(pmm_current_region, WHITE_COLOR);
+    kprint(" region_count=", WHITE_COLOR, 0);
+    kprint_hex((uint32_t)pmm_region_count, WHITE_COLOR);
+    if (pmm_current_region < pmm_region_count)
+    {
+        kprint(" current region: start=", WHITE_COLOR, 0);
+        kprint_hex(pmm_regions[pmm_current_region].start, WHITE_COLOR);
+        kprint(" end=", WHITE_COLOR, 0);
+        kprint_hex(pmm_regions[pmm_current_region].end, WHITE_COLOR);
+    }
+    kprint("", WHITE_COLOR, 1);
 
     panic("pmm_alloc_frame: out of physical frames");
     return 0;
