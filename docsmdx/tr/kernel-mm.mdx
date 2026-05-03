@@ -1,0 +1,24 @@
+# Bellek Yönetimi
+
+MUPIX bellek yöneticisi `kernel/mm/malloc.c` dosyasında bulunur.
+
+## Yığın Ayırıcı (Heap Allocator)
+
+MUPIX, **First-Fit Bağlı Liste Ayırıcı** kullanır. Bu, uygulanması ve anlaşılması en kolay algoritmalardan biridir ve öğrenciler için mükemmeldir.
+
+- **`kmalloc(size)`**: Bağlı listeyi yeterince büyük olan ilk boş blok için arar. Eğer blok istenenden önemli ölçüde büyükse, bloğu ikiye böler.
+- **`kfree(ptr)`**: Bir bloğu boş olarak işaretler. Ayrıca, parçalanmayı önlemek için bitişik boş blokları tek bir büyük blokta birleştiren **birleştirme (coalescing)** işlemini gerçekleştirir.
+
+## Tahsis Modelleri
+
+Kabuktaki `test` komutunu kullanarak tahsis modellerini gözlemleyebilirsiniz. Şunları gösterir:
+1. Birden fazla blok tahsis etme.
+2. Bir "delik" oluşturmak için ortadaki bir bloğu serbest bırakma.
+3. Bu deliğe sığan yeni bir blok tahsis etme.
+4. Serbest bırakıldıklarında blokları birleştirme.
+
+## Fiziksel Bellek Yönetimi
+
+MUPIX, kullanılabilir RAM bölgelerini bulmak için önyükleyici tarafından sağlanan Multiboot bellek haritasını kullanır. Yığın (heap), yığının çekirdeği veya başlangıç sayfa tablolarını geçersiz kılmamasını sağlamak için sayfalama sistemi tarafından hesaplanan `placement_end` adresinden başlayarak başlatılır.
+
+Tüm tahsisler ve bellek bölgeleri, performans ve uyumluluk için 4 bayt hizalıdır.

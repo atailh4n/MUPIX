@@ -1,0 +1,22 @@
+# MUPIXFS v1
+
+MUPIXFS, sistem dosyalarını ve kullanıcı uygulamalarını depolamak için MUPIX tarafından kullanılan basit, düz, salt okunur bir dosya sistemidir.
+
+## Dosya Formatı
+
+Bir MUPIXFS görüntüsü şunlardan oluşur:
+1. **Başlık (Header)**: Sihirli sayı (`MUPIXFS1`) ve dosya sayısı.
+2. **Dosya Girişleri**: Her dosya için dosya adını, görüntü içindeki konumu ve dosya boyutunu içeren sabit boyutlu bir giriş.
+3. **Veri**: Dosyaların gerçek içeriği.
+
+## Ana Bilgisayar Araçları (Host Tools)
+
+`tools/` dizininde bulunan `mkmupixfs` aracı, ana sistemdeki bir dizi dosyadan MUPIXFS görüntüleri oluşturmak için kullanılır.
+Kullanım:
+```bash
+./tools/mkmupixfs output.img dosya1 dosya2 ...
+```
+
+## Çekirdek Entegrasyonu
+
+Çekirdek, MUPIXFS görüntüsünü Multiboot modülleri aracılığıyla bulur. Başlatma sırasında `mupixfs_init()` işlevi başlığı ayrıştırır. Dosyalar daha sonra `mupixfs_load_file()` kullanılarak yüklenebilir.

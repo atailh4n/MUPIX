@@ -1,0 +1,26 @@
+# Sanal Bellek ve Sayfalama
+
+MUPIX, i386 mimarisinde **Sayfalama (Paging)** kullanarak temel bir sanal bellek sistemi uygular.
+
+## Nasıl çalışır?
+
+x86'da sayfalama, programlar tarafından kullanılan sanal adresleri RAM'deki fiziksel adreslere dönüştüren bir donanım özelliğidir.
+MUPIX basit bir 2 seviyeli sayfa hiyerarşisi kullanır:
+1. **Sayfa Dizini (Page Directory)**: 1024 giriş içeren üst düzey tablo.
+2. **Sayfa Tablosu (Page Table)**: Her biri 4MB belleği kapsayan ikinci düzey tablo.
+
+## Kimlik Eşleme (Identity Mapping)
+
+İşleri basit tutmak için MUPIX, belleğin ilk 4MB'ı için **Kimlik Eşleme** kullanır. Bu şu anlama gelir:
+- Sanal adres `0x100000` (1MB), Fiziksel adres `0x100000`'e eşlenir.
+- Sanal adres `0xB8000` (VGA tamponu), Fiziksel adres `0xB8000`'e eşlenir.
+
+Bu, çekirdek ve donanım sürücülerinin sayfalama etkinleştirilmeden önceki haliyle aynı şekilde çalışmaya devam etmesini sağlar.
+
+## Uygulama Detayları
+
+Sayfalama ayarları `arch/i386/kernel/paging.c` dosyasında bulunur. Aşağıdaki adımları gerçekleştirir:
+1. Bir sayfa tablosu oluşturur ve ilk 1024 sayfayı (4MB) eşler.
+2. Sayfa dizinini bu sayfa tablosuna işaret edecek şekilde ayarlar.
+3. Sayfa dizini adresini `CR3` yazmacına yükler.
+4. Donanımı etkinleştirmek için `CR0` yazmacındaki sayfalama bitini ayarlar.
