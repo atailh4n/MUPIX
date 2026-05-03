@@ -121,6 +121,10 @@ sched_task_t* sched_get_current(void) {
     return current;
 }
 
+uint32_t sched_get_next_pid(void) {
+    return next_pid++;
+}
+
 /**
  * sched_exit - Current task completion
  */

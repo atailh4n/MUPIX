@@ -23,6 +23,7 @@ typedef enum {
  */
 typedef struct sched_task {
     uint32_t pid;
+    uint32_t parent_pid;
     task_state_t state;
     uint8_t priority;
     uint8_t time_slice;
@@ -72,6 +73,12 @@ void sched_tick(void);
  * @return: Pointer to the current task's descriptor
  */
 sched_task_t* sched_get_current(void);
+
+/**
+ * sched_get_next_pid - Generate a new unique process ID
+ * @return: A new PID
+ */
+uint32_t sched_get_next_pid(void);
 
 /**
  * sched_exit - Terminate the current task

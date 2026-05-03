@@ -33,9 +33,7 @@ static void sys_yield(struct regs *r) {
 }
 
 static void sys_fork(struct regs *r) {
-    // task_fork removed in process management rewrite
-    kprint("sys_fork: Not implemented", RED, 1);
-    r->eax = -1;
+    r->eax = task_fork(r);
 }
 
 static void sys_exit(struct regs *r) {
@@ -44,10 +42,7 @@ static void sys_exit(struct regs *r) {
 }
 
 static void sys_execve(struct regs *r) {
-    // task_execve removed in process management rewrite
-    (void)r;
-    kprint("sys_execve: Not implemented", RED, 1);
-    r->eax = -1;
+    r->eax = task_execve((const char*)r->ebx, (char* const*)r->ecx, (char* const*)r->edx);
 }
 
 static void sys_getpid(struct regs *r) {
