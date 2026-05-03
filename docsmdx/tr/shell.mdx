@@ -1,0 +1,16 @@
+# MUPIX Kabuğu (Shell)
+
+Kabuk, kullanıcı için basit bir etkileşimli arayüzdür.
+
+## Uygulama
+
+Kabuğun mantığı `user/shell/shell.c` dosyasında bulunur. Sürüm 0.3'ten beri kabuk, kesme bağlamından ayrılmıştır:
+1. **Klavye İşleyicisi**: Bir tuşa basıldığında, `keyboard.c` içindeki IRQ1 işleyicisi ASCII karakterini dairesel bir tampona yerleştirir.
+2. **Ana Döngü**: `kernel/main.c` içindeki `kmain` döngüsü, `kbd_getchar()` kullanarak bu tamponu sürekli kontrol eder.
+3. **Kabuk İşleme**: Bir karakter mevcutsa, satır tamponlamayı ve komut yürütmeyi yöneten `shell_putc()` işlevine aktarılır.
+
+Bu ayrıştırma, uzun süren komutların kesmeleri engellemesini önler ve daha kararlı bir sistem sağlar.
+
+## Gelecekteki İyileştirmeler
+
+Gelecek sürümlerde kabuk, doğrudan çekirdeğe bağlanmak yerine sistem çağrıları aracılığıyla çekirdekle iletişim kuran ayrı bir kullanıcı modu süreci olacaktır.
