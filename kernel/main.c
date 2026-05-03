@@ -70,7 +70,7 @@ void kmain(void)
 
     // Spawn the init process
     task_create(init_wrapper);
-
+    
     while (1)
     {
         // The kernel main loop can now just handle system-wide tasks

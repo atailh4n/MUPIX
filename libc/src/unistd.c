@@ -35,7 +35,7 @@ void gets(char *buf, int max)
     while (i < max - 1)
     {
         char c;
-        syscall(11, &c, 1, 0);
+        syscall(11, (uint32_t)&c, 1, 0);
 
         if (c == '\n' || c == '\r')
         {

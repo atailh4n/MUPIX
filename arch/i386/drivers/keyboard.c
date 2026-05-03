@@ -128,6 +128,7 @@ static int shift_pressed = 0;
 
 void keyboard_handler(struct regs *r)
 {
+    (void)r;
     unsigned char scancode = inb(0x60);
 
     // If the highest bit is 1 (0x80), the key is released (Break Code)
