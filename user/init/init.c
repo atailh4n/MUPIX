@@ -4,7 +4,7 @@
 
 int main(int argc, char *argv[])
 {
-    printf("definit: Starting shell...");
+    printf("definit: Starting interactive shell...\n");
 
     int pid = fork();
 

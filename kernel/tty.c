@@ -7,7 +7,7 @@
 void tty_init()
 {
     serial_init();
-    tty_puts("TTY Initialized\n");
+    tty_puts("[OK] TTY init\n");
 }
 
 void tty_putc(const char c)

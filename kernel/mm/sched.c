@@ -1,6 +1,7 @@
 #include "kernel/sched.h"
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
+#include <arch/vga.h>
 #include <string.h>
 
 /**
@@ -41,6 +42,8 @@ void sched_init(void)
     kernel_task->next = kernel_task; // Circular
     ready_queue = kernel_task;
     current = kernel_task;
+
+    kprint("[OK] sched init", GREEN, 1);
 }
 
 /**

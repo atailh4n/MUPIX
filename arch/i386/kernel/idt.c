@@ -59,6 +59,8 @@ void idt_init()
     idtp.base = (unsigned int)&idt;
     asm volatile("lidt %0" : : "m"(idtp));
     asm volatile("sti");
+
+    kprint("[OK] idt init", GREEN, 1);
 }
 
 static const char *exception_names[] = {

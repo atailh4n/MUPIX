@@ -16,7 +16,7 @@ void mupixfs_init(void *mmap_addr)
     // Magic contrrol (null terminator is not included as we searching for MFF1)
     if (memcmp(header->magic, MUPIXFS_MAGIC, 4))
     {
-        kprint("FATAL: MUPIXFS MAGIC MISMATCH!", RED, 1);
+        kprint("[ERR]: MUPIXFS magic mismatch.", RED, 1);
         kprint("Found instead: ", RED, 0);
         kprint_hex(*(uint32_t *)header->magic, WHITE_COLOR);
         kprint(header->magic, YELLOW, 0);
@@ -26,6 +26,8 @@ void mupixfs_init(void *mmap_addr)
 
     // sizeof(struct mupixfs_header) = 12 bytes (4 magic + 4 num_files + 4 image_size)
     entries = (struct mupixfs_entry *)((uint8_t *)mmap_addr + sizeof(struct mupixfs_header));
+
+    kprint("[OK] fs init", GREEN, 1);
 }
 
 void *mupixfs_load_file(const char *name, size_t *size)

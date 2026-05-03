@@ -1,4 +1,5 @@
 #include <arch/gdt.h>
+#include <arch/vga.h>
 
 struct gdt_entry gdt[7];
 struct gdt_ptr gp;
@@ -79,6 +80,7 @@ void gdt_init()
     gdt_flush((uint32_t)&gp);
     tss_flush();
     ldt_init();
+    kprint("[OK] gdt init", GREEN, 1);
 }
 
 void tss_set_stack(uint32_t stack)

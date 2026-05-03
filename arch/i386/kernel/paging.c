@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <arch/multiboot.h>
 #include <arch/paging.h>
+#include <arch/vga.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -68,15 +69,16 @@ void paging_init(multiboot_info_t *mbi)
             if (mmap->type == 1)
             {
                 uint64_t end_addr = mmap->addr + mmap->len;
-                if (end_addr > 0xFFFFFFFFULL) end_addr = 0xFFFFFFFFULL;
-                
+                if (end_addr > 0xFFFFFFFFULL)
+                    end_addr = 0xFFFFFFFFULL;
+
                 if ((uint32_t)end_addr > max_addr)
                     max_addr = (uint32_t)end_addr;
             }
             mmap = (mmap_entry_t *)((uint32_t)mmap + mmap->size + sizeof(mmap->size));
         }
     }
-    
+
     // Also check mem_upper as fallback
     if ((mbi->flags & 1) && max_addr == 0)
     {
@@ -133,6 +135,7 @@ void paging_init(multiboot_info_t *mbi)
     asm volatile("mov %0, %%cr0" : : "r"(cr0));
 
     placement_end = placement_address;
+    kprint("[OK] paging init", GREEN, 1);
 }
 
 extern uint32_t frame_alloc(void);
@@ -162,4 +165,3 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");
 }
-
