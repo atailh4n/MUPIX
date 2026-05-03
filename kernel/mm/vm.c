@@ -8,35 +8,43 @@
 
 /**
  * VM Implementation
- * 
+ *
  * This module provides a high-level interface for managing virtual memory.
- * It currently uses a two-level page table structure as defined by the x86 
+ * It currently uses a two-level page table structure as defined by the x86
  * architecture.
  */
 
-void vm_init(void) {
+void vm_init(void)
+{
     // Ensuring the kernel page directory is initialized
-    if (kernel_page_dir == NULL) {
+    if (kernel_page_dir == NULL)
+    {
         panic("VM: Kernel page directory not found. paging_init must run first.");
     }
+    kprint("[OK] vm init", GREEN, 1);
 }
 
-int vm_map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags) {
+int vm_map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
+{
     // If no physical address provided, allocate one from PMM
-    if (paddr == 0) {
+    if (paddr == 0)
+    {
         paddr = pmm_alloc();
-        if (paddr == 0) return -1;
+        if (paddr == 0)
+            return -1;
     }
 
     map_page(vaddr, paddr, flags);
     return 0;
 }
 
-int vm_unmap_page(uint32_t vaddr) {
+int vm_unmap_page(uint32_t vaddr)
+{
     uint32_t pd_idx = vaddr >> 22;
     uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
-    if (!(kernel_page_dir[pd_idx] & PAGE_PRESENT)) {
+    if (!(kernel_page_dir[pd_idx] & PAGE_PRESENT))
+    {
         return -1;
     }
 
@@ -49,52 +57,63 @@ int vm_unmap_page(uint32_t vaddr) {
     return 0;
 }
 
-int vm_get_page_info(uint32_t vaddr, uint32_t *paddr, uint32_t *flags) {
+int vm_get_page_info(uint32_t vaddr, uint32_t *paddr, uint32_t *flags)
+{
     uint32_t pd_idx = vaddr >> 22;
     uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
-    if (!(kernel_page_dir[pd_idx] & PAGE_PRESENT)) {
+    if (!(kernel_page_dir[pd_idx] & PAGE_PRESENT))
+    {
         return 0;
     }
 
     uint32_t *pt = (uint32_t *)(kernel_page_dir[pd_idx] & ~0xFFF);
-    if (!(pt[pt_idx] & PAGE_PRESENT)) {
+    if (!(pt[pt_idx] & PAGE_PRESENT))
+    {
         return 0;
     }
 
-    if (paddr) *paddr = pt[pt_idx] & ~0xFFF;
-    if (flags) *flags = pt[pt_idx] & 0xFFF;
+    if (paddr)
+        *paddr = pt[pt_idx] & ~0xFFF;
+    if (flags)
+        *flags = pt[pt_idx] & 0xFFF;
 
     return 1;
 }
 
 /**
  * vm_handle_fault - Page Fault Handler
- * 
- * Triggered by CPU Exception 14. 
+ *
+ * Triggered by CPU Exception 14.
  * CR2 register contains the faulting virtual address.
  */
-void vm_handle_fault(struct regs *r) {
+void vm_handle_fault(struct regs *r)
+{
     uint32_t faulting_address;
-    asm volatile("mov %%cr2, %0" : "=r" (faulting_address));
+    asm volatile("mov %%cr2, %0" : "=r"(faulting_address));
 
     // Log to serial as VGA will be cleared by panic
     tty_puts("\nPAGE FAULT at 0x");
     // Simple hex to serial without kprint_hex (which might be risky here)
     char hex[] = "0123456789ABCDEF";
-    for(int i=28; i>=0; i-=4) tty_putc(hex[(faulting_address >> i) & 0xF]);
+    for (int i = 28; i >= 0; i -= 4)
+        tty_putc(hex[(faulting_address >> i) & 0xF]);
     tty_puts(" - EIP: 0x");
-    for(int i=28; i>=0; i-=4) tty_putc(hex[(r->eip >> i) & 0xF]);
+    for (int i = 28; i >= 0; i -= 4)
+        tty_putc(hex[(r->eip >> i) & 0xF]);
     tty_puts("\n");
 
-    int present = r->err_code & 0x1;       // Page present
-    int rw = r->err_code & 0x2;           // Write operation
-    
-    if (!present) tty_puts("Reason: Not Present\n");
-    if (rw) tty_puts("Reason: Write access\n");
-    
+    int present = r->err_code & 0x1; // Page present
+    int rw = r->err_code & 0x2;      // Write operation
+
+    if (!present)
+        tty_puts("Reason: Not Present\n");
+    if (rw)
+        tty_puts("Reason: Write access\n");
+
     tty_puts("Error code: 0x");
-    for(int i=28; i>=0; i-=4) tty_putc(hex[(r->err_code >> i) & 0xF]);
+    for (int i = 28; i >= 0; i -= 4)
+        tty_putc(hex[(r->err_code >> i) & 0xF]);
     tty_puts("\n");
 
     // For now, any page fault is considered fatal

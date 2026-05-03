@@ -15,7 +15,7 @@ void init_wrapper()
     void *elf_data = mupixfs_load_file("init", &size);
     if (!elf_data)
     {
-        kprint("Kernel: init not found in MUPIXFS", RED, 1);
+        kprint("[ERR]: init not found in MUPIXFS", RED, 1);
         while (1)
             task_yield();
     }
@@ -23,7 +23,7 @@ void init_wrapper()
     void *entry_point;
     if (elf_load(elf_data, &entry_point) < 0)
     {
-        kprint("Kernel: failed to load init ELF", RED, 1);
+        kprint("[ERR]: failed to load init ELF", RED, 1);
         while (1)
             task_yield();
     }
@@ -35,9 +35,38 @@ void kmain(void)
 {
     tty_init();
     tty_puts("Kernel loaded.\n");
-    tty_puts("[MUPIX - Rooty]\n");
-    kprint("[MUPIX - Rooty]", WHITE_COLOR, 1);
-    kprint("Ata Ilhan Kokturk, GNUv2", WHITE_COLOR, 1);
+    tty_puts("[MUPIX - Microkernel, Unified, POSIX]\n");
+    kprint("[MUPIX - Microkernel, Unified, POSIX]", WHITE_COLOR, 1);
+
+    tty_puts("Copyright (C) 2026 Ata Ilhan Kokturk\n");
+    tty_puts("\n");
+    tty_puts("This program is free software; you can redistribute it and/or modify\n");
+    tty_puts("it under the terms of the GNU General Public License as published by\n");
+    tty_puts("the Free Software Foundation; either version 2 of the License, or\n");
+    tty_puts("(at your option) any later version.\n");
+    tty_puts("\n");
+    tty_puts("This program is distributed in the hope that it will be useful,\n");
+    tty_puts("but WITHOUT ANY WARRANTY; without even the implied warranty of\n");
+    tty_puts("MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
+    tty_puts("See the GNU General Public License for more details.\n");
+    tty_puts("\n");
+
+    kprint("Copyright (C) 2026 Ata Ilhan Kokturk", LIGHT_GRAY, 1);
+    kprint("", BLACK, 1);
+
+    kprint("This program is free software; you can redistribute it and/or modify", LIGHT_GRAY, 1);
+    kprint("it under the terms of the GNU General Public License as published by", LIGHT_GRAY, 1);
+    kprint("the Free Software Foundation; either version 2 of the License, or", LIGHT_GRAY, 1);
+    kprint("(at your option) any later version.", LIGHT_GRAY, 1);
+
+    kprint("", BLACK, 1);
+
+    kprint("This program is distributed in the hope that it will be useful,", LIGHT_GRAY, 1);
+    kprint("but WITHOUT ANY WARRANTY; without even the implied warranty of", LIGHT_GRAY, 1);
+    kprint("MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.", LIGHT_GRAY, 1);
+    kprint("See the GNU General Public License for more details.", LIGHT_GRAY, 1);
+
+    kprint("", BLACK, 1);
 
     // Spawn the init process
     task_create(init_wrapper);
