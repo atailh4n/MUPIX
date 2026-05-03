@@ -1,0 +1,30 @@
+# MUPIX'te Sistem Çağrıları (Syscalls)
+
+MUPIX, `int 0x80` yazılım kesmesine dayalı basit bir Sistem Çağrısı ABI'si kullanır.
+
+## Sistem Çağrısı ABI
+
+- **Kesme**: `int 0x80`
+- **Sistem Çağrısı Numarası**: `EAX` yazmacında iletilir.
+- **Argümanlar**: `EBX`, `ECX` ve `EDX` yazmaçlarında iletilir.
+- **Dönüş Değeri**: `EAX` yazmacında döndürülür.
+
+## Mevcut Sistem Çağrıları
+
+| Numara | İsim | Açıklama |
+|---|---|---|
+| 1 | `sys_print` | Ekrana bir dize yazdırır. |
+| 2 | `sys_clear` | Terminali temizler. |
+| 3 | `sys_yield` | CPU'yu bir sonraki göreve bırakır. |
+| 4 | `sys_fork` | Kopya bir süreç oluşturur. |
+| 5 | `sys_exit` | Mevcut süreci sonlandırır. |
+| 6 | `sys_execve` | MUPIXFS'ten bir ELF dosyasını çalıştırır. |
+| 7 | `sys_getpid` | Mevcut Süreç Kimliğini (PID) döndürür. |
+
+## Güvenli Veri Transferi
+
+Çekirdek, verileri kullanıcı alanından çekirdek alanına güvenli bir şekilde kopyalamak için `copy_from_user` sağlar ve kullanıcı süreçlerinin çekirdeği kısıtlı bellek alanlarından okuma yapmaya zorlayamamasını sağlar.
+
+## Uygulama
+
+Sistem çağrısı giriş noktası `arch/i386/boot/syscall_entry.asm` dosyasındadır. Tüm kullanıcı yazmaçlarını yığında saklar ve `arch/i386/kernel/syscall.c` içindeki `syscall_handler` işlevini çağırır.

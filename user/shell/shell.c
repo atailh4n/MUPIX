@@ -13,7 +13,7 @@ int main(int argc, char *argv[])
 
     while (1)
     {
-        syscall(1, "> ", 15, 0);
+        syscall(1, (uint32_t)"> ", 15, 0);
         memset(cmd, 0, sizeof(cmd));
         gets(cmd, sizeof(cmd));
 

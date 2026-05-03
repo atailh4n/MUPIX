@@ -1,0 +1,16 @@
+# MUPIX'e Giriş
+
+MUPIX, basit, modüler ve anlaşılması kolay olacak şekilde tasarlanmış eğitici bir işletim sistemidir. Başlangıçta monolitik bir i386 çekirdeği olarak başlamış olsa da, çok mimarili bir sistem haline getirilmiştir.
+
+## Proje Yapısı
+
+- `arch/`: Mimariye özgü kodlar (i386, ARM, RISC-V).
+- `kernel/`: Mimariden bağımsız çekirdek merkezi (Bellek Yönetimi, Zamanlama).
+- `drivers/`: Genel ve mimariye özgü cihaz sürücüleri.
+- `libc/`: Hem çekirdek hem de kullanıcı alanı için minimal bir standart C kütüphanesi.
+- `user/`: Kullanıcı alanı programları ve kabuk (shell).
+- `docsmdx/`: Eğitici dokümantasyon.
+
+## Hedefler
+
+MUPIX'in temel hedefi, en alt düzey assembly önyükleme kodundan kullanıcı alanı kabuğuna kadar bir işletim sisteminin nasıl yapılandırıldığına dair net bir örnek sunmaktır.

@@ -9,7 +9,6 @@
 #include <kernel/elf.h>
 #include <kernel/panic.h>
 #include <arch/io.h>
-#include <kernel/task.h>
 
 // Maximum string length to copy from userspace
 #define MAX_USER_STRING 1024
@@ -26,7 +25,6 @@
 int copy_from_user(void *dest, const void *src, size_t n)
 {
     uint32_t user_addr = (uint32_t)src;
-    uint32_t kernel_addr = (uint32_t)dest;
 
     // Check if the entire user range is valid (below user space limit)
     if (user_addr + n > USER_SPACE_LIMIT || user_addr + n < user_addr)
@@ -226,6 +224,7 @@ static void sys_sleep(struct regs *r)
  */
 static void sys_reboot(struct regs *r)
 {
+    (void)r;
     kprint("System rebooting...", RED, 1);
     // Keyboard controller reboot
     outb(0x64, 0xFE);
@@ -240,7 +239,7 @@ static void sys_reboot(struct regs *r)
  */
 static void sys_wait(struct regs *r)
 {
-    int *status = (int *)r->ebx;
+    (void)r->ebx;
 
     // TODO: Proper wait implementation with child tracking
     // For now, just yield and return -1 (no child yet)

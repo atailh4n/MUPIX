@@ -1,0 +1,30 @@
+# Çoklu Görev ve Bağlam Değiştirme
+
+MUPIX, öncelikli (preemptive) bir Round Robin çoklu görev sistemi uygular.
+
+## Bağlam Değiştirme (Context Switch)
+
+Bağlam değiştirme, mevcut görevin durumunu (yazmaçlarını) kaydetme ve bir sonrakinin durumunu yükleme işlemidir.
+MUPIX'te bu şu şekilde yönetilir:
+1. **`task_yield()`**: Bir sonraki çalışacak göreve karar verir ve geçişi gerçekleştirir.
+2. **`switch_to_task()`**: Yığın değişimini ve yazmaçların geri yüklenmesini gerçekleştiren bir assembly işlevidir.
+
+## Öncelikli Görevlendirme (Preemption)
+
+MUPIX, periyodik kesmeleri tetiklemek için Programlanabilir Aralık Zamanlayıcısını (PIT) kullanır. Zamanlayıcı kesme işleyicisi, mevcut görevin askıya alınmasına ve dairesel kuyruktaki bir sonraki görevin çalıştırılmasına neden olan `task_yield()` işlevini çağırır. Bu, hiçbir görevin CPU'yu tek başına işgal edememesini sağlar.
+
+## Süreç Yönetimi
+
+MUPIX standart süreç yönetimi sistem çağrılarını destekler:
+- **`fork()`**: Çağıran süreci kopyalayarak yeni bir süreç oluşturur.
+- **`execve()`**: Mevcut süreç görüntüsünü bir ELF dosyasından yenisiyle değiştirir.
+- **`exit()`**: Mevcut süreci sonlandırır.
+
+## Ring 0 ve Ring 3
+
+- **Ring 0 (Çekirdek Modu)**: Donanıma tam erişime sahiptir. MUPIX çekirdeği burada çalışır.
+- **Ring 3 (Kullanıcı Modu)**: Kısıtlı erişim. Kullanıcı uygulamaları (`execve` aracılığıyla yüklenenler) burada çalışır.
+
+## Ayrıcalık Geçişleri
+
+Ring 3'ten Ring 0'a geçişler, bir yazılım kesmesi (`int 0x80`) veya donanım kesmesi oluştuğunda otomatik olarak gerçekleşir. İşlemci, bu geçiş sırasında kullanılacak çekirdek yığınını bulmak için **Görev Durum Segmentini (TSS)** kullanır.

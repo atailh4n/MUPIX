@@ -2,6 +2,7 @@
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
 #include <arch/vga.h>
+#include <arch/gdt.h>
 #include <string.h>
 
 /**

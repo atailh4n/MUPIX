@@ -1,0 +1,9 @@
+# Yeni Bir Mimari Ekleme
+
+MUPIX'i yeni bir mimariye taşımak birkaç temel adımı içerir:
+
+1. **Dizin Oluşturma**: `arch/<yeni_mimari>/` dizinini ekleyin.
+2. **Önyükleme (Boot) Uygulama**: Ortamı ayarlamak ve bir başlatma işlevini çağırmak için önyükleme montaj kodunu (assembly) oluşturun.
+3. **`make.config`**: Makefile için uygun derleyici bayraklarını ve nesnelerini içeren bir yapılandırma dosyası oluşturun.
+4. **Sürücüleri Uygulama**: Çıktı (`kprint`) için en azından temel bir seri veya video sürücüsü gereklidir.
+5. **`kmain` Çağrısı**: Mimari hazır olduğunda, işletim sistemini başlatmak için genel `kmain()` işlevini çağırın.

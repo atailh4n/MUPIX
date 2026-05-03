@@ -31,30 +31,6 @@ void init_wrapper()
     enter_user_mode((void (*)(void))entry_point);
 }
 
-/**
- * shell_wrapper - Kernel task to run the interactive shell
- * 
- * This task polls the keyboard and feeds characters to the shell subsystem.
- * It allows the shell to run concurrently with the init process.
- */
-void shell_wrapper()
-{
-    extern void shell_init(void);
-    extern void shell_putc(char c);
-    extern char kbd_getchar(void);
-
-    shell_init();
-    while (1)
-    {
-        char c = kbd_getchar();
-        if (c != 0)
-        {
-            shell_putc(c);
-        }
-        task_yield();
-    }
-}
-
 void kmain(void)
 {
     tty_init();
@@ -95,9 +71,6 @@ void kmain(void)
     // Spawn the init process
     task_create(init_wrapper);
     
-    // Spawn the shell task
-    task_create(shell_wrapper);
-
     while (1)
     {
         // The kernel main loop can now just handle system-wide tasks
