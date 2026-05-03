@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/github/last-commit/atailh4n/KokKernel?display_timestamp=author&style=flat-square" alt="GitHub last commit">
 </p>
 
-*You can read notes update by update [here](UPDATES.md)*
+_You can read notes update by update [here](UPDATES.md)_
 
 **EN:** Basic kernel project written in C and some Assembly. It features a custom memory manager, paging, multitasking, and a simple filesystem.
 
@@ -18,10 +18,12 @@
 ## Documentation / Dokümantasyon
 
 **EN:** Comprehensive technical documentation is available in the `docsmdx` directory:
+
 - [English Documentation](docsmdx/en/intro.mdx)
 - [Turkish Documentation](docsmdx/tr/intro.mdx)
 
 **TR:** Kapsamlı teknik dokümantasyona `docsmdx` dizininden ulaşabilirsiniz:
+
 - [İngilizce Dokümantasyon](docsmdx/en/intro.mdx)
 - [Türkçe Dokümantasyon](docsmdx/tr/intro.mdx)
 
@@ -49,7 +51,7 @@
 
 **TR:** [build_i386.sh](build_i386.sh) üzerinden derleyebilirsiniz; temiz kurulum için `--fullcln` ve sadece **kernel.bin** için `--dist` parametresini geçebilirsiniz.
 
-Also you can use `clean_all.sh` to clean all the *dist* and *build* directories.
+Also you can use `clean_all.sh` to clean all the _dist_ and _build_ directories.
 
 > [!IMPORTANT]
 > It automatically starts it. so just be sure you added correct files on [src](src) in the `OBJS` value at the [src/Makefile](src/Makefile) and `LINKER_FILES` at the [build_i386.sh](build_i386.sh)
@@ -57,6 +59,7 @@ Also you can use `clean_all.sh` to clean all the *dist* and *build* directories.
 ---
 
 ## License / Lisans
+
 This project is licensed under the [MIT License](LICENSE.txt).
 Made with 💙 by Ata İlhan Köktürk.
 
