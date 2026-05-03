@@ -153,6 +153,11 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     }
 
     uint32_t *pt = (uint32_t *)(page_dir[pd_idx] & ~0xFFF);
+
+    // CRITICAL: Upgrade Page Directory entry flags to allow requested access
+    // If a page in the table is USER, the directory entry must also be USER.
+    page_dir[pd_idx] |= (flags & (PAGE_USER | PAGE_RW));
+
     pt[pt_idx] = paddr | flags;
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");

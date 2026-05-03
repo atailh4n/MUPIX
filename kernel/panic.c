@@ -1,6 +1,7 @@
 #include "kernel/panic.h"
 #include <arch/vga.h>
 #include <arch/io.h>
+#include <kernel/tty.h>
 
 /**
  * panic - Unrecoverable kernel error
@@ -15,6 +16,11 @@
 void panic(const char *msg) {
     // Disable interrupts immediately to prevent further issues
     asm volatile("cli");
+
+    // Also log to serial for persistence
+    tty_puts("\n*** KERNEL PANIC: ");
+    tty_puts(msg);
+    tty_puts(" ***\n");
 
     unsigned char *vga_buffer = (unsigned char *)VGA_ADDRESS;
     

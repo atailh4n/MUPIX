@@ -78,19 +78,24 @@ void vm_handle_fault(struct regs *r) {
     uint32_t faulting_address;
     asm volatile("mov %%cr2, %0" : "=r" (faulting_address));
 
-    kprint("PAGE FAULT at 0x", RED, 0);
-    kprint_hex(faulting_address, RED);
-    kprint(" - EIP: 0x", RED, 0);
-    kprint_hex(r->eip, RED);
-    kprint("\n", RED, 1);
+    // Log to serial as VGA will be cleared by panic
+    tty_puts("\nPAGE FAULT at 0x");
+    // Simple hex to serial without kprint_hex (which might be risky here)
+    char hex[] = "0123456789ABCDEF";
+    for(int i=28; i>=0; i-=4) tty_putc(hex[(faulting_address >> i) & 0xF]);
+    tty_puts(" - EIP: 0x");
+    for(int i=28; i>=0; i-=4) tty_putc(hex[(r->eip >> i) & 0xF]);
+    tty_puts("\n");
 
     int present = r->err_code & 0x1;       // Page present
     int rw = r->err_code & 0x2;           // Write operation
     
-    kprint("Reason: ", RED, 0);
-    if (!present) kprint("Not Present ", RED, 0);
-    if (rw) kprint("Write ", RED, 0);
-    kprint("\n", RED, 1);
+    if (!present) tty_puts("Reason: Not Present\n");
+    if (rw) tty_puts("Reason: Write access\n");
+    
+    tty_puts("Error code: 0x");
+    for(int i=28; i>=0; i-=4) tty_putc(hex[(r->err_code >> i) & 0xF]);
+    tty_puts("\n");
 
     // For now, any page fault is considered fatal
     panic("PAGE FAULT NOT IMPLEMENTED");
