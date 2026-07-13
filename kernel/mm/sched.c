@@ -2,6 +2,7 @@
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
 #include <arch/vga.h>
+#include <arch/gdt.h>
 #include <string.h>
 
 /**
@@ -139,6 +140,10 @@ void sched_tick(void)
 sched_task_t *sched_get_current(void)
 {
     return current;
+}
+
+uint32_t sched_get_next_pid(void) {
+    return next_pid++;
 }
 
 /**

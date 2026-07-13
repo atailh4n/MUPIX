@@ -23,7 +23,8 @@ void task_yield();
 void enter_user_mode(void (*entry)());
 task_t *task_get_current();
 void task_exit(int status);
-int task_fork();
+struct regs;
+int task_fork(struct regs *r);
 int task_execve(const char *path, char *const argv[], char *const envp[]);
 
 #endif

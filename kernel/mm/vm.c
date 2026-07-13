@@ -3,6 +3,7 @@
 #include <arch/paging.h>
 #include <kernel/panic.h>
 #include <kernel/kernel.h>
+#include <kernel/tty.h>
 #include <arch/vga.h>
 #include <string.h>
 
