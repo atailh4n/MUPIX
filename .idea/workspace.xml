@@ -1,0 +1,274 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="SELECTIVE" />
+  </component>
+  <component name="BackendCodeEditorMiscSettings">
+    <option name="/Default/Housekeeping/FeatureSuggestion/FeatureSuggestionManager/DisabledSuggesters/=SwitchToGoToActionSuggester/@EntryIndexedValue" value="true" type="bool" />
+  </component>
+  <component name="CMakePresetLoader"><![CDATA[{
+  "useNewFormat": true
+}]]></component>
+  <component name="CMakeProjectFlavorService">
+    <option name="flavorId" value="CMakePlainProjectFlavor" />
+  </component>
+  <component name="CMakeReloadState">
+    <option name="reloaded" value="true" />
+  </component>
+  <component name="CMakeRunConfigurationManager">
+    <generated>
+      <config projectName="MUPIX" targetName="Makefile" />
+      <config projectName="MUPIX" targetName="all" />
+      <config projectName="MUPIX" targetName="kernel.bin" />
+      <config projectName="MUPIX" targetName="MUPIX" />
+    </generated>
+  </component>
+  <component name="CMakeSettings">
+    <configurations>
+      <configuration PROFILE_NAME="Debug" ENABLED="true" CONFIG_NAME="Debug" />
+    </configurations>
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="150cfe30-cbe8-427c-b5e3-a47b6fde6882" name="Changes" comment="">
+      <change afterPath="$PROJECT_DIR$/kernel/include/kernel/kmsg.h" afterDir="false" />
+      <change afterPath="$PROJECT_DIR$/kernel/utility/kmsg.c" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="ClangdSettings">
+    <option name="formatViaClangd" value="false" />
+  </component>
+  <component name="ExternalProjectsData">
+    <projectState path="$PROJECT_DIR$">
+      <ProjectState />
+    </projectState>
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$" />
+  </component>
+  <component name="MacroExpansionManager">
+    <option name="directoryName" value="rpS9fMP1" />
+  </component>
+  <component name="MakefileLocalSettings">
+    <option name="availableProjects">
+      <map>
+        <entry>
+          <key>
+            <ExternalProjectPojo>
+              <option name="name" value="MUPIX" />
+              <option name="path" value="$PROJECT_DIR$" />
+            </ExternalProjectPojo>
+          </key>
+          <value>
+            <list>
+              <ExternalProjectPojo>
+                <option name="name" value="MUPIX" />
+                <option name="path" value="$PROJECT_DIR$" />
+              </ExternalProjectPojo>
+            </list>
+          </value>
+        </entry>
+      </map>
+    </option>
+    <option name="projectSyncType">
+      <map>
+        <entry key="$PROJECT_DIR$" value="RE_IMPORT" />
+      </map>
+    </option>
+  </component>
+  <component name="McpProjectServerCommands">
+    <commands />
+    <urls />
+  </component>
+  <component name="NextEditCompletionFeaturesState">
+    <decayedCancelled>
+      <entry key="MS100" value="1.0000000000000477" />
+      <entry key="MS500" value="1.0021671278751325" />
+      <entry key="S2" value="1.2157600999318097" />
+      <entry key="S5" value="1.5414875227629623" />
+      <entry key="S10" value="1.7358583578128077" />
+      <entry key="S30" value="1.9028135645871884" />
+      <entry key="S60" value="1.9501650196608946" />
+      <entry key="M2" value="1.9747640841049154" />
+      <entry key="M5" value="1.9898281660683867" />
+      <entry key="M10" value="1.9950106243059915" />
+      <entry key="M15" value="2.0074054648635054" />
+      <entry key="M30" value="3.33799694135189" />
+      <entry key="H1" value="18.413940132168403" />
+      <entry key="H2" value="60.99631106518424" />
+      <entry key="H4" value="114.62144147193439" />
+      <entry key="D1" value="195.71910323542244" />
+      <entry key="W1" value="214.66488058717883" />
+    </decayedCancelled>
+    <decayedSelected>
+      <entry key="MS100" value="7.496796689523436E-24" />
+      <entry key="MS500" value="2.3712380028810127E-5" />
+      <entry key="S2" value="0.0697934097162145" />
+      <entry key="S5" value="0.35526406118895787" />
+      <entry key="S10" value="0.6897138440565218" />
+      <entry key="S30" value="1.3054606527579835" />
+      <entry key="S60" value="1.5992511470076096" />
+      <entry key="M2" value="1.783744688687057" />
+      <entry key="M5" value="1.909308082956054" />
+      <entry key="M10" value="1.9540104227022974" />
+      <entry key="M15" value="1.9743827564728995" />
+      <entry key="M30" value="2.3466348913756674" />
+      <entry key="H1" value="5.313210644211926" />
+      <entry key="H2" value="12.451927247781377" />
+      <entry key="H4" value="20.77142460736816" />
+      <entry key="D1" value="32.7761977730582" />
+      <entry key="W1" value="35.519048606393845" />
+    </decayedSelected>
+    <decayedShown>
+      <entry key="MS100" value="1.1140466518077338E-13" />
+      <entry key="MS500" value="0.0031317725041031257" />
+      <entry key="S2" value="0.4060314508011767" />
+      <entry key="S5" value="1.2599038397934432" />
+      <entry key="S10" value="1.9423021933397633" />
+      <entry key="S30" value="2.875016927737628" />
+      <entry key="S60" value="3.3262853815973035" />
+      <entry key="M2" value="3.6270783120666295" />
+      <entry key="M5" value="3.8408144192499982" />
+      <entry key="M10" value="3.9188067360981695" />
+      <entry key="M15" value="3.9613933567601527" />
+      <entry key="M30" value="5.673928735420005" />
+      <entry key="H1" value="23.720036191832836" />
+      <entry key="H2" value="73.44243763243044" />
+      <entry key="H4" value="135.38860491269043" />
+      <entry key="D1" value="228.49425406024386" />
+      <entry key="W1" value="250.18376847586617" />
+    </decayedShown>
+  </component>
+  <component name="ProjectApplicationVersion">
+    <option name="ide" value="CLion" />
+    <option name="majorVersion" value="2026" />
+    <option name="minorVersion" value="1.2" />
+    <option name="productBranch" value="Classic" />
+  </component>
+  <component name="ProjectColorInfo">{
+  &quot;associatedIndex&quot;: 1,
+  &quot;fromUser&quot;: false
+}</component>
+  <component name="ProjectId" id="3G4frjYHHHMtrthWB4wTRcQOK1X" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "Native Application.Makefile.executor": "Run",
+    "Native Application.all.executor": "Run",
+    "Native Application.clean.executor": "Run",
+    "RunOnceActivity.MCP Project settings loaded": "true",
+    "RunOnceActivity.RadMigrateCodeStyle": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.TerminalTabsStorage.copyFrom.TerminalArrangementManager.252": "true",
+    "RunOnceActivity.cidr.known.project.marker": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.readMode.enableVisualFormatting": "true",
+    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
+    "RunOnceActivity.west.config.association.type.startup.service": "true",
+    "cf.first.check.clang-format": "false",
+    "cidr.known.project.marker": "true",
+    "com.intellij.ml.llm.matterhorn.ej.ui.settings.DefaultModelSelectionForGA.v1": "true",
+    "git-widget-placeholder": "main",
+    "junie.onboarding.icon.badge.shown": "true",
+    "last_opened_file_path": "/home/ataik/Projects/MUPIX",
+    "node.js.detected.package.eslint": "true",
+    "node.js.detected.package.tslint": "true",
+    "node.js.selected.package.eslint": "(autodetect)",
+    "node.js.selected.package.tslint": "(autodetect)",
+    "nodejs_package_manager_path": "npm",
+    "org.rust.first.attach.projects": "true",
+    "settings.editor.selected.configurable": "preferences.editor",
+    "to.speed.mode.migration.done": "true",
+    "vue.rearranger.settings.migration": "true"
+  }
+}]]></component>
+  <component name="RecentsManager">
+    <key name="MoveFile.RECENT_KEYS">
+      <recent name="$PROJECT_DIR$/kernel/include/kernel" />
+      <recent name="$PROJECT_DIR$/kernel/include" />
+    </key>
+  </component>
+  <component name="RunManager" selected="Native Application.all">
+    <configuration default="true" type="CLionExternalRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
+      <method v="2">
+        <option name="CLION.EXTERNAL.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="Makefile" type="CLionNativeAppRunConfigurationType" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="Makefile" CONFIG_NAME="Makefile" version="1" RUN_TARGET_PROJECT_NAME="MUPIX" RUN_TARGET_NAME="Makefile">
+      <method v="2">
+        <option name="CLION.COMPOUND.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="all" type="CLionNativeAppRunConfigurationType" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="all" CONFIG_NAME="all" version="1" RUN_TARGET_PROJECT_NAME="MUPIX" RUN_TARGET_NAME="all">
+      <method v="2">
+        <option name="CLION.COMPOUND.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="clean" type="CLionNativeAppRunConfigurationType" nameIsGenerated="true" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="clean" CONFIG_NAME="clean" version="1" RUN_TARGET_PROJECT_NAME="MUPIX" RUN_TARGET_NAME="all">
+      <method v="2">
+        <option name="CLION.COMPOUND.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="kernel.bin" type="CLionNativeAppRunConfigurationType" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="kernel.bin" CONFIG_NAME="kernel.bin" version="1" RUN_TARGET_PROJECT_NAME="MUPIX" RUN_TARGET_NAME="kernel.bin">
+      <method v="2">
+        <option name="CLION.COMPOUND.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration name="mupixfs.img" type="CLionNativeAppRunConfigurationType" nameIsGenerated="true" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="mupixfs.img" CONFIG_NAME="mupixfs.img" version="1">
+      <method v="2">
+        <option name="CLION.COMPOUND.BUILD" enabled="true" />
+      </method>
+    </configuration>
+    <configuration default="true" type="CMakeBoostTestRunConfigurationType" factoryName="Boost Test" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
+      <method v="2" />
+    </configuration>
+    <configuration default="true" type="CMakeCatchTestRunConfigurationType" factoryName="Catch Test" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
+      <method v="2" />
+    </configuration>
+    <configuration default="true" type="CMakeDoctestTestRunConfigurationType" factoryName="doctest Test" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
+      <method v="2" />
+    </configuration>
+    <configuration default="true" type="CMakeGoogleTestRunConfigurationType" factoryName="Google Test" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true">
+      <method v="2" />
+    </configuration>
+    <configuration name="MUPIX" type="CMakeRunConfiguration" factoryName="Application" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="MUPIX" TARGET_NAME="MUPIX" CONFIG_NAME="Debug" RUN_TARGET_PROJECT_NAME="MUPIX" RUN_TARGET_NAME="MUPIX">
+      <method v="2">
+        <option name="com.jetbrains.cidr.execution.CidrBuildBeforeRunTaskProvider$BuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <list>
+      <item itemvalue="CMake Application.MUPIX" />
+      <item itemvalue="Native Application.mupixfs.img" />
+      <item itemvalue="Native Application.clean" />
+      <item itemvalue="Native Application.all" />
+      <item itemvalue="Native Application.kernel.bin" />
+      <item itemvalue="Native Application.Makefile" />
+    </list>
+  </component>
+  <component name="RustProjectSettings">
+    <option name="toolchainHomeDirectory" value="$USER_HOME$/.cargo/bin" />
+  </component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="150cfe30-cbe8-427c-b5e3-a47b6fde6882" name="Changes" comment="" />
+      <created>1783235967256</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1783235967256</updated>
+      <workItem from="1783235971824" duration="5418000" />
+      <workItem from="1783508152210" duration="3121000" />
+      <workItem from="1783883156532" duration="5610000" />
+    </task>
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+</project>
