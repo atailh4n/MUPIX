@@ -49,10 +49,10 @@ jobs:
 
       - name: Verify userspace binaries
         run: |
-          file user/init/init
-          file user/shell/shell
-          readelf -h user/init/init
-          readelf -h user/shell/shell
+          file build/i386/user/init/init
+          file build/i386/user/shell/shell
+          readelf -h build/i386/user/init/init
+          readelf -h build/i386/user/shell/shell
 
       - name: Verify initrd image
         run: |
