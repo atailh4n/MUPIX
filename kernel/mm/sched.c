@@ -2,6 +2,7 @@
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
 #include <arch/vga.h>
+#include <arch/paging.h>
 #include <kernel/console.h>
 #include <string.h>
 
@@ -42,6 +43,7 @@ void sched_init(void)
     kernel_task->state = TASK_RUNNING;
     kernel_task->priority = 1;
     kernel_task->time_slice = 10;
+    kernel_task->page_dir = 0; // The boot task runs in the kernel address space
 
     // Initial ESP will be saved by switch_to_task when we first switch away
     kernel_task->next = kernel_task; // Circular
@@ -82,6 +84,12 @@ void sched_schedule(void)
         {
             tss_set_stack(next->kernel_stack_top);
         }
+
+        /*
+         * Every space maps the kernel half, so the CR3 switch is safe
+         * before the stack switch.  It also flushes the TLB.
+         */
+        paging_switch(next->page_dir);
 
         current = next;
         switch_to_task(&old->esp, current->esp);
@@ -174,8 +182,14 @@ int sched_wait_child(int *status)
                 *status = node->exit_status;
             int pid = node->pid;
 
-            /* Reap */
-            kfree((void *)(uintptr_t)(node->stack_base - 4096)); /* best effort */
+            /*
+             * Reap.  The zombie can no longer run, so its address space
+             * (and every user frame in it) can go now.  Kernel tasks have
+             * page_dir == 0, for which paging_destroy_dir() is a no-op.
+             */
+            paging_destroy_dir(node->page_dir);
+            kfree((void *)(uintptr_t)node->stack_base);
+            kfree(node->user_regs);
             kfree(node);
 
             return pid;

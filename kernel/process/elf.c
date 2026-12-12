@@ -3,6 +3,7 @@
 #include <kernel/vm.h>
 #include <kernel/pmm.h>
 #include <string.h>
+#include <arch/memlayout.h>
 #include <arch/paging.h>
 
 #include "arch/vga.h"
@@ -43,6 +44,17 @@ int elf_load(void *elf_data, void (**entry)(void)) {
         // Security check: avoid mapping into low memory (0-4KB)
         if (ph[i].p_vaddr < 0x1000) {
             console_puts("ELF: Security violation - segment below 0x1000"); console_putc('\n');
+            return -1;
+        }
+
+        /*
+         * The segment must stay entirely in user space: mapping at or
+         * above KERNEL_VIRT_BASE would overwrite the shared kernel half.
+         * The subtraction form also rejects p_vaddr + p_memsz overflow.
+         */
+        if (ph[i].p_vaddr >= KERNEL_VIRT_BASE ||
+            ph[i].p_memsz > KERNEL_VIRT_BASE - ph[i].p_vaddr) {
+            console_puts("ELF: Security violation - segment in kernel space"); console_putc('\n');
             return -1;
         }
 

@@ -58,6 +58,7 @@ void task_create(void (*entry)(void))
     new_task->pid = sched_alloc_pid();
     new_task->stack_base = (uint32_t)stack_mem;
     new_task->time_slice = 10;
+    new_task->page_dir = 0; // Kernel task: the kernel address space
 
     uint32_t *stk = (uint32_t *)(stack_mem + 4096);
 
@@ -74,6 +75,56 @@ void task_create(void (*entry)(void))
     sched_add_task(new_task);
 }
 
+/*
+ * Stack image consumed by popad + iret: pusha order (edi first) followed
+ * by the frame the CPU pushes on an interrupt from ring 3.
+ */
+struct user_entry_frame
+{
+    uint32_t edi, esi, ebp, esp, ebx, edx, ecx, eax;
+    uint32_t eip, cs, eflags, useresp, ss;
+} __attribute__((packed));
+
+/**
+ * enter_user_from_regs - Resume a forked child in ring 3
+ * @r: Saved register state copied from the parent's syscall
+ *
+ * Unlike task_bootstrap's plain iret, this restores the whole general
+ * register set through popad, exactly like a normal syscall return.
+ * The child's EAX is 0 (fork's return value in the child); a stale
+ * kernel register must never leak into the child's first instructions.
+ */
+static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
+{
+    const struct user_entry_frame frame = {
+        .edi = r->edi,
+        .esi = r->esi,
+        .ebp = r->ebp,
+        .esp = 0, // Ignored by popad
+        .ebx = r->ebx,
+        .edx = r->edx,
+        .ecx = r->ecx,
+        .eax = 0, // fork() returns 0 in the child
+        .eip = r->eip,
+        .cs = 0x1B,
+        .eflags = r->eflags,
+        .useresp = r->useresp,
+        .ss = 0x23,
+    };
+
+    asm volatile(
+        "mov %0, %%esp \n"
+        "mov $0x23, %%ax \n"
+        "mov %%ax, %%ds \n"
+        "mov %%ax, %%es \n"
+        "mov %%ax, %%fs \n"
+        "mov %%ax, %%gs \n"
+        "popal \n"
+        "iret \n"
+        : : "r"(&frame) : "memory");
+    __builtin_unreachable();
+}
+
 /**
  * task_bootstrap - First function executed by a new task
  */
@@ -83,22 +134,7 @@ void task_bootstrap()
     sched_task_t *curr = sched_get_current();
     if (curr->user_regs)
     {
-        struct regs *r = curr->user_regs;
-        asm volatile(
-            "mov $0x23, %%ax \n"
-            "mov %%ax, %%ds \n"
-            "mov %%ax, %%es \n"
-            "mov %%ax, %%fs \n"
-            "mov %%ax, %%gs \n"
-            "push $0x23 \n"
-            "push %1 \n"
-            "push %2 \n"
-            "push $0x1B \n"
-            "push %3 \n"
-            "iret \n"
-            : : "r"(r), "r"(r->useresp), "r"(r->eflags), "r"(r->eip)
-            : "eax");
-        return;
+        enter_user_from_regs(curr->user_regs);
     }
 
     if (curr->entry)
@@ -135,6 +171,15 @@ void enter_user_mode(void (*entry_point)(void))
 {
     void *ks = kmalloc(4096);
     const uint32_t kernel_stack_top = (uint32_t)ks + 4096;
+
+    /*
+     * Keep the scheduler's view in sync first: if an interrupt lands
+     * before the TSS register is updated, sched_schedule() will reload
+     * TSS.esp0 from this field when the task is resumed.
+     */
+    sched_task_t *current = sched_get_current();
+    if (current)
+        current->kernel_stack_top = kernel_stack_top;
     tss_set_stack(kernel_stack_top);
 
     // Map user stack: 4 pages = 16KB at 0xBFFFC000–0xBFFFFFFF
@@ -188,22 +233,34 @@ int task_fork(struct regs *parent_regs)
     child->state = TASK_READY;
     child->entry = NULL; // User task, not kernel thread
 
-    // Allocate kernel stack for child
-    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
-    if (!stack_mem)
+    /*
+     * The child gets a private copy of the parent's user pages.  A parent
+     * in the kernel address space (page_dir == 0) is cloned from the
+     * kernel directory's user half.
+     */
+    child->page_dir = paging_clone_dir(parent->page_dir);
+    if (child->page_dir == 0)
     {
         kfree(child);
         return -1;
     }
-    child->stack_base = (uint32_t)stack_mem;
 
-    // CRITICAL FIX: Set kernel stack top for this task
-    child->stack_base = (uint32_t)stack_mem + 4096;
+    // Allocate kernel stack for child
+    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
+    if (!stack_mem)
+    {
+        paging_destroy_dir(child->page_dir);
+        kfree(child);
+        return -1;
+    }
+    child->stack_base = (uint32_t)stack_mem;
+    child->kernel_stack_top = (uint32_t)stack_mem + 4096;
 
     struct regs *child_regs = (struct regs *)kmalloc(sizeof(struct regs));
     if (!child_regs)
     {
         kfree(stack_mem);
+        paging_destroy_dir(child->page_dir);
         kfree(child);
         return -1;
     }
@@ -221,7 +278,6 @@ int task_fork(struct regs *parent_regs)
     *(--stk) = 0;
 
     child->esp = (uint32_t)stk;
-    child->kernel_stack_top = (uint32_t)stack_mem + 4096;
 
     // Add to scheduler
     sched_add_task(child);
@@ -244,24 +300,46 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         return -1;
 
     // Load the ELF binary
-    // elf_load should set up user mode and jump
     size_t size;
     void *elf_data = mupixfs_load_file(path, &size);
 
     if (!elf_data)
     {
         console_puts("Program not found in MUPIXFS"); console_putc('\n');
-        while (1)
-            task_yield();
+        return -1;
     }
+
+    /*
+     * Build a brand-new address space and switch to it before loading:
+     * elf_load() maps into whatever directory is current.  The old
+     * directory stays alive until the new image is in place, and is
+     * never freed while still loaded in CR3.
+     */
+    const phys_addr_t old_dir = current->page_dir;
+    const phys_addr_t new_dir = paging_create_user_dir();
+    if (new_dir == 0)
+        return -1;
+
+    /*
+     * Publish the descriptor before the CR3 write: if a timer interrupt
+     * lands in between, sched_schedule() reloads CR3 from page_dir when
+     * this task is resumed, so the two can never stay out of sync.
+     */
+    current->page_dir = new_dir;
+    paging_switch(new_dir);
 
     void (*entry_point)(void);
     if (elf_load(elf_data, &entry_point) < 0)
     {
         console_puts("Failed to load program ELF"); console_putc('\n');
-        while (1)
-            task_yield();
+        current->page_dir = old_dir;
+        paging_switch(old_dir);
+        paging_destroy_dir(new_dir);
+        return -1;
     }
+
+    /* The old image is unreachable now; release it (0 = kernel dir: no-op). */
+    paging_destroy_dir(old_dir);
 
     enter_user_mode(entry_point);
 

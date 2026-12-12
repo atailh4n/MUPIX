@@ -2,6 +2,7 @@
 #define SCHED_H
 
 #include <stdint.h>
+#include <kernel/types.h>
 #include <arch/idt.h>
 
 /**
@@ -36,6 +37,13 @@ typedef struct sched_task
     uint32_t esp;        // Saved stack pointer (context)
     uint32_t stack_base; // Base address of the task's stack
     uint32_t kernel_stack_top;
+
+    /*
+     * Physical address of the task's page directory.  0 means the
+     * kernel address space (kernel-only tasks); user tasks own a
+     * directory whose kernel half is shared.
+     */
+    phys_addr_t page_dir;
 
     uint32_t parent_pid;
     int      exit_status;

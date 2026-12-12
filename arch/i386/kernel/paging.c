@@ -31,6 +31,9 @@
 
 uint32_t *kernel_page_dir = NULL;
 
+/* Physical address of the directory paging_init() built. */
+static phys_addr_t kernel_dir_phys = 0;
+
 /**
  * map_direct_range - Map [phys_start, phys_end) at KERNEL_VIRT_BASE + phys
  */
@@ -120,6 +123,7 @@ void paging_init(const boot_memmap_t *memmap)
         panic("paging: VGA is not uncached");
 
     kernel_page_dir = dir;
+    kernel_dir_phys = dir_phys;
 
     /*
      * Keep interrupts out across the switch: handlers must never run
@@ -172,6 +176,14 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     if (page_dir == NULL)
         panic("map_page: paging not initialized");
 
+    /*
+     * User pages live in the private lower half only.  A user mapping at
+     * or above KERNEL_VIRT_BASE would alias the direct map or the kernel
+     * image into ring 3.
+     */
+    if ((flags & PAGING_PAGE_USER) && vaddr >= KERNEL_VIRT_BASE)
+        panic("map_page: user mapping above KERNEL_VIRT_BASE");
+
     if (!(page_dir[pd_idx] & PAGING_PAGE_PRESENT))
     {
         const phys_addr_t new_pt = pmm_alloc();
@@ -189,4 +201,135 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     pt[pt_idx] = paddr | flags;
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");
+}
+
+phys_addr_t paging_kernel_dir_phys(void)
+{
+    return kernel_dir_phys;
+}
+
+phys_addr_t paging_create_user_dir(void)
+{
+    if (kernel_dir_phys == 0)
+        return 0;
+
+    const phys_addr_t dir_phys = pmm_alloc();
+    if (dir_phys == 0)
+        return 0;
+
+    uint32_t *dir = (uint32_t *)phys_to_virt(dir_phys);
+    const uint32_t *kdir = (const uint32_t *)phys_to_virt(kernel_dir_phys);
+
+    /*
+     * Private user half, shared kernel half.  The kernel page tables
+     * (direct map, kernel image, VGA) are referenced, never copied.
+     */
+    memset(dir, 0, PMM_FRAME_SIZE);
+    for (uint32_t i = 768; i < 1024; i++)
+        dir[i] = kdir[i];
+
+    return dir_phys;
+}
+
+void paging_destroy_dir(phys_addr_t dir_phys)
+{
+    if (dir_phys == 0)
+        return;
+
+    if (dir_phys == kernel_dir_phys)
+        panic("paging_destroy_dir: refusing to destroy the kernel directory");
+
+    uint32_t *dir = (uint32_t *)phys_to_virt(dir_phys);
+    if (dir == kernel_page_dir)
+        panic("paging_destroy_dir: refusing to destroy the active directory");
+
+    for (uint32_t i = 0; i < 768; i++)
+    {
+        if (!(dir[i] & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t *pt = (uint32_t *)phys_to_virt(dir[i] & ~0xFFFu);
+        for (uint32_t j = 0; j < 1024; j++)
+        {
+            if (pt[j] & PAGING_PAGE_PRESENT)
+                pmm_free(pt[j] & ~0xFFFu);
+        }
+
+        pmm_free(dir[i] & ~0xFFFu);
+        dir[i] = 0;
+    }
+
+    pmm_free(dir_phys);
+}
+
+phys_addr_t paging_clone_dir(phys_addr_t src_phys)
+{
+    if (src_phys == 0)
+        src_phys = kernel_dir_phys;
+    if (src_phys == 0)
+        return 0;
+
+    const phys_addr_t dst_phys = paging_create_user_dir();
+    if (dst_phys == 0)
+        return 0;
+
+    const uint32_t *src = (const uint32_t *)phys_to_virt(src_phys);
+    uint32_t *dst = (uint32_t *)phys_to_virt(dst_phys);
+
+    for (uint32_t i = 0; i < 768; i++)
+    {
+        if (!(src[i] & PAGING_PAGE_PRESENT))
+            continue;
+
+        const uint32_t *src_pt = (const uint32_t *)phys_to_virt(src[i] & ~0xFFFu);
+
+        for (uint32_t j = 0; j < 1024; j++)
+        {
+            if (!(src_pt[j] & PAGING_PAGE_PRESENT))
+                continue;
+
+            const phys_addr_t frame = pmm_alloc();
+            if (frame == 0)
+            {
+                paging_destroy_dir(dst_phys);
+                return 0;
+            }
+
+            memcpy(phys_to_virt(frame), phys_to_virt(src_pt[j] & ~0xFFFu),
+                   PMM_FRAME_SIZE);
+
+            if (!(dst[i] & PAGING_PAGE_PRESENT))
+            {
+                const phys_addr_t pt_phys = pmm_alloc();
+                if (pt_phys == 0)
+                {
+                    pmm_free(frame);
+                    paging_destroy_dir(dst_phys);
+                    return 0;
+                }
+
+                memset(phys_to_virt(pt_phys), 0, PMM_FRAME_SIZE);
+                dst[i] = (uint32_t)pt_phys | (src[i] & 0xFFF);
+            }
+
+            uint32_t *dst_pt = (uint32_t *)phys_to_virt(dst[i] & ~0xFFFu);
+            dst_pt[j] = (uint32_t)frame | (src_pt[j] & 0xFFF);
+        }
+    }
+
+    return dst_phys;
+}
+
+void paging_switch(phys_addr_t dir_phys)
+{
+    const phys_addr_t target = (dir_phys != 0) ? dir_phys : kernel_dir_phys;
+    uint32_t *dir = (uint32_t *)phys_to_virt(target);
+
+    if (dir == kernel_page_dir)
+        return;
+
+    kernel_page_dir = dir;
+
+    /* The only CR3 write outside paging_init(). */
+    asm volatile("mov %0, %%cr3" : : "r"((uint32_t)target) : "memory");
 }

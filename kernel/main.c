@@ -1,6 +1,7 @@
 #include <kernel/console.h>
 #include <arch/vga.h>
 #include <arch/keyboard.h>
+#include <arch/paging.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <kernel/task.h>
@@ -10,6 +11,20 @@
 
 void init_wrapper()
 {
+    /*
+     * init is a user process: give it a private address space before
+     * loading.  Its first exec replaces and frees this directory.
+     */
+    const phys_addr_t init_dir = paging_create_user_dir();
+    if (init_dir == 0)
+    {
+        console_puts("[ERR]: no memory for init address space"); console_putc('\n');
+        while (1)
+            task_yield();
+    }
+    task_get_current()->page_dir = init_dir;
+    paging_switch(init_dir);
+
     size_t size;
     void *elf_data = mupixfs_load_file("init", &size);
     if (!elf_data)
