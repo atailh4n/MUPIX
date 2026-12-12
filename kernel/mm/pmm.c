@@ -57,11 +57,18 @@ static size_t bitmap_phys_size = 0;
 
 /*
  * Reservation log. Every range that is marked used during init is kept
- * here so the optional self-check can rebuild a reference bitmap. The
- * capacity covers the Multiboot reservations plus the mmap regions,
- * the kernel, the low 1 MiB and the bitmap itself.
+ * here so the optional self-check can rebuild a reference bitmap.
+ *
+ * Worst case number of entries:
+ *   1  null-pointer guard [0, 0x1000)
+ *   1  kernel image
+ *  32  non-usable mmap entries          (<= PMM_MAX_REGIONS)
+ *  33  gaps in the mmap union           (<= PMM_MAX_REGIONS + 1)
+ *  64  bootloader-owned MBI ranges      (<= PMM_MAX_RESERVED)
+ *   1  the bitmap itself
+ * = 132. The capacity below keeps 4 entries of headroom.
  */
-#define PMM_RESERVED_CAPACITY (PMM_MAX_RESERVED + PMM_MAX_REGIONS + 4)
+#define PMM_RESERVED_CAPACITY (PMM_MAX_RESERVED + 2 * PMM_MAX_REGIONS + 8)
 static pmm_reserved_region_t reserved_list[PMM_RESERVED_CAPACITY];
 static size_t reserved_list_count = 0;
 
@@ -128,6 +135,73 @@ static void reserve_range(const phys_addr_t start, const phys_addr_t end)
     reserved_list_count++;
 
     pmm_mark_used(start, end - start);
+}
+
+/**
+ * reserve_gaps - Reserve every address in [0, max_phys) that no mmap
+ * entry describes.
+ *
+ * The Multiboot map is not required to be sorted or non-overlapping, and
+ * firmware may omit a range entirely instead of marking it reserved
+ * (SeaBIOS removes 0xA0000-0xF0000, and QEMU does not describe the PCI
+ * MMIO window). "Absent from the map" therefore means "not allocatable",
+ * never "free". This builds the sorted, merged union of every entry
+ * (usable and non-usable alike) and reserves the complement.
+ *
+ * Ends are handled in 64 bits so a region ending at 4 GiB merges
+ * correctly; the reservations themselves are clamped to max_phys, which
+ * is always a 32-bit managed address.
+ */
+static void reserve_gaps(const boot_mem_region_t *regions, const size_t count,
+                         const phys_addr_t max_phys)
+{
+    pmm_region_t sorted[PMM_MAX_REGIONS];
+    size_t sorted_count = 0;
+
+    // Insertion sort by start address (PMM_MAX_REGIONS is 32).
+    for (size_t i = 0; i < count; i++)
+    {
+        if (regions[i].end <= regions[i].start)
+            continue;
+
+        size_t pos = sorted_count;
+        while (pos > 0 && sorted[pos - 1].start > regions[i].start)
+        {
+            sorted[pos] = sorted[pos - 1];
+            pos--;
+        }
+        sorted[pos].start = regions[i].start;
+        sorted[pos].end   = regions[i].end;
+        sorted_count++;
+    }
+
+    uint64_t cursor = 0;
+    for (size_t i = 0; i < sorted_count; i++)
+    {
+        // Compare in 64 bits without copying 64-bit values around: the
+        // kernel runs without SSE, and clang lowers 8-byte memory-to-
+        // memory copies to movsd. Region ends are 32-bit, so all
+        // assignments below are zero-extensions.
+        const phys_addr_t region_start = sorted[i].start;
+        const phys_addr_t region_end   = sorted[i].end;
+
+        if ((uint64_t)region_start > cursor)
+        {
+            uint64_t gap_end = (uint64_t)region_start;
+            if (gap_end > (uint64_t)max_phys)
+                gap_end = (uint64_t)max_phys;
+            if (cursor < gap_end)
+                reserve_range((phys_addr_t)cursor, (phys_addr_t)gap_end);
+        }
+
+        if ((uint64_t)region_end > cursor)
+            cursor = (uint64_t)region_end;
+        if (cursor >= (uint64_t)max_phys)
+            break;
+    }
+
+    if (cursor < (uint64_t)max_phys)
+        reserve_range((phys_addr_t)cursor, max_phys);
 }
 
 /**
@@ -240,6 +314,8 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
 {
     if (pmm_mmap == NULL || pmm_mmap->regions == NULL || pmm_mmap->region_count == 0)
         panic("PMM: invalid memory map");
+    if (pmm_mmap->region_count > PMM_MAX_REGIONS)
+        panic("PMM: too many memory map regions");
 
     kernel_size = k_end - k_start;
     min_phys_addr = k_end;
@@ -269,12 +345,12 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     reserve_range(k_start, k_start + kernel_size);
 
     /*
-     * Low 1 MiB. The QEMU/GRUB e820 map covers 0x0-0x9FC00 (usable),
-     * 0x9FC00-0xA0000 and 0xF0000-0x100000 (reserved), but leaves
-     * 0xA0000-0xF0000 (VGA/ROM) with no entry at all. Without this
-     * blanket that 320 KiB hole would stay allocatable, so it is kept.
+     * Null-pointer guard. The old blanket over the whole low 1 MiB is
+     * gone: conventional RAM below 0x9FC00 is genuinely usable. The
+     * EBDA/BIOS ranges come from the mmap and the VGA/ROM hole comes
+     * from the gap pass below.
      */
-    reserve_range(0x0, 0x100000);
+    reserve_range(0x0, PMM_FRAME_SIZE);
 
     // Every non-usable mmap entry (may lie above max_phys_addr; harmless)
     for (size_t i = 0; i < pmm_mmap->region_count; i++) {
@@ -283,7 +359,11 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
             reserve_range(mr->start, mr->end);
     }
 
-    // Bootloader-owned ranges from Multiboot (MBI, cmdline, mmap, modules)
+    // Anything the firmware simply did not describe is not allocatable.
+    reserve_gaps(pmm_mmap->regions, pmm_mmap->region_count, max_phys_addr);
+
+    // Bootloader-owned ranges from Multiboot (MBI, cmdline, mmap, modules,
+    // module descriptors, boot loader name, ELF section headers)
     for (size_t i = 0; i < pmm_mmap->reserved_count; i++) {
         reserve_range(pmm_mmap->reserved[i].start, pmm_mmap->reserved[i].end);
     }

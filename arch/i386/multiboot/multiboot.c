@@ -38,6 +38,26 @@ static bool reserve_push(pmm_reserved_region_t *reserved, size_t capacity,
     return true;
 }
 
+/*
+ * 64-bit variant for ranges whose end is computed from a count/size
+ * product. phys_addr_t is 32-bit, so an end at or above 4 GiB is
+ * clamped to 0xFFFFFFFF. That loses at most the final byte, which still
+ * lies in the last managed 4 KiB frame: the PMM marks whole frames, so
+ * the frame is reserved anyway. Such ranges are only ever bootloader
+ * data at the very top of the address space.
+ */
+static bool reserve_push_u64(pmm_reserved_region_t *reserved, size_t capacity,
+                             size_t *count, uint64_t start, uint64_t end)
+{
+    if (end <= start)
+        return true;
+    if (start > 0xFFFFFFFFULL)
+        return true;
+    if (end > 0xFFFFFFFFULL)
+        end = 0xFFFFFFFFULL;
+    return reserve_push(reserved, capacity, count, (uintptr_t)start, (uintptr_t)end);
+}
+
 bool multiboot_build_memmap(const multiboot_info_t *mbi,
                             boot_mem_region_t *regions, size_t capacity,
                             pmm_reserved_region_t *reserved, size_t reserved_capacity,
@@ -104,11 +124,57 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
                       (uintptr_t)mbi->mmap_addr + mbi->mmap_length))
         return false;
 
+    // Boot loader name string (flags bit 9)
+    if ((mbi->flags & (1 << 9)) && mbi->boot_loader_name)
+    {
+        const uintptr_t name = (uintptr_t)mbi->boot_loader_name;
+        if (!reserve_push(reserved, reserved_capacity, &reserved_count,
+                          name, name + strlen((const char *)name) + 1))
+            return false;
+    }
+
+    /*
+     * Bootloader symbol tables. The syms[4] array is a union:
+     *   bit 4 (a.out):  [0]=tabsize, [1]=strsize, [2]=addr
+     *   bit 5 (ELF):    [0]=shnum,   [1]=shsize, [2]=addr, [3]=shndx
+     * The address is syms[2] in both cases; preferring bit 5 matches GRUB
+     * for an ELF kernel. Sizes are count*size (ELF) or tab+str (a.out).
+     */
+    if (mbi->flags & (1 << 5))
+    {
+        const uint64_t shdr_addr = mbi->syms[2];
+        const uint64_t shdr_size = (uint64_t)mbi->syms[0] * (uint64_t)mbi->syms[1];
+        if (shdr_addr && shdr_size)
+        {
+            if (!reserve_push_u64(reserved, reserved_capacity, &reserved_count,
+                                  shdr_addr, shdr_addr + shdr_size))
+                return false;
+        }
+    }
+    else if (mbi->flags & (1 << 4))
+    {
+        const uint64_t aout_addr = mbi->syms[2];
+        const uint64_t aout_size = (uint64_t)mbi->syms[0] + (uint64_t)mbi->syms[1];
+        if (aout_addr && aout_size)
+        {
+            if (!reserve_push_u64(reserved, reserved_capacity, &reserved_count,
+                                  aout_addr, aout_addr + aout_size))
+                return false;
+        }
+    }
+
     // Multiboot modules (the initrd) and their command lines
     if ((mbi->flags & (1 << 3)) && mbi->mods_count && mbi->mods_addr)
     {
         const multiboot_module_t *mods =
             (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
+
+        // The module descriptor array itself
+        if (!reserve_push_u64(reserved, reserved_capacity, &reserved_count,
+                              mbi->mods_addr,
+                              (uint64_t)mbi->mods_addr +
+                                  (uint64_t)mbi->mods_count * sizeof(multiboot_module_t)))
+            return false;
 
         for (uint32_t i = 0; i < mbi->mods_count; i++)
         {

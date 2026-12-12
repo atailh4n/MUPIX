@@ -48,6 +48,21 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     extern void paging_init(multiboot_info_t * mbi);
     paging_init(mb_info);
 
+    /*
+     * paging_init() carves its page directory and page tables out of
+     * the first free frames after the kernel, above the Multiboot data
+     * and modules. Those frames are not otherwise known to the PMM, so
+     * reserve the whole [kernel_end, placement_end) span before the heap
+     * (kmalloc_init) or the scheduler can hand them out. The span is
+     * derived from the kernel image and paging placement, not a fixed
+     * physical range; anything already reserved inside it (modules, MBI)
+     * is simply reserved twice.
+     */
+    extern uint8_t __kernel_end;
+    const phys_addr_t paging_start = (phys_addr_t)&__kernel_end;
+    if (placement_end > paging_start)
+        pmm_mark_used(paging_start, placement_end - paging_start);
+
     vm_init();
 
     kmalloc_init(KMALLOC_DEFAULT_SIZE);

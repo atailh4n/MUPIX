@@ -88,6 +88,57 @@ static int pmm_is_used(const pmm_state_t *pmm, size_t page) {
     return (pmm->bitmap[page / 8] >> (page % 8)) & 1;
 }
 
+// Mirrors the kernel's reserve_gaps(): sort all mmap entries by start,
+// merge overlaps, then reserve everything in [0, max_phys) that the
+// merged union does not describe. Entries may be unsorted and overlap.
+typedef struct {
+    uint32_t start;
+    uint32_t end;
+    bool usable;
+} test_region_t;
+
+static void reserve_gaps_test(pmm_state_t *pmm, const test_region_t *regions,
+                              size_t count, uint32_t max_phys) {
+    uint32_t sorted_start[64];
+    uint32_t sorted_end[64];
+    size_t n = 0;
+
+    for (size_t i = 0; i < count; i++) {
+        if (regions[i].end <= regions[i].start)
+            continue;
+
+        size_t pos = n;
+        while (pos > 0 && sorted_start[pos - 1] > regions[i].start) {
+            sorted_start[pos] = sorted_start[pos - 1];
+            sorted_end[pos] = sorted_end[pos - 1];
+            pos--;
+        }
+        sorted_start[pos] = regions[i].start;
+        sorted_end[pos] = regions[i].end;
+        n++;
+    }
+
+    uint64_t cursor = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t start = sorted_start[i];
+        uint64_t end = sorted_end[i];
+
+        if (start > cursor) {
+            uint64_t gap_end = start;
+            if (gap_end > max_phys)
+                gap_end = max_phys;
+            if (cursor < gap_end)
+                pmm_mark_used(pmm, (uint32_t)cursor, (size_t)(gap_end - cursor));
+        }
+        if (end > cursor)
+            cursor = end;
+        if (cursor >= max_phys)
+            break;
+    }
+    if (cursor < max_phys)
+        pmm_mark_used(pmm, (uint32_t)cursor, (size_t)(max_phys - cursor));
+}
+
 static uint32_t pmm_alloc_frame(pmm_state_t *pmm) {
     // Use pool first
     if (pmm->pool_index > 0) {
@@ -454,6 +505,78 @@ static void test_free_count() {
     pmm_cleanup(&pmm1g);
 }
 
+// A hole absent from the map must be non-allocatable; conventional RAM
+// described as usable must stay allocatable; the null page must not.
+static void test_gap_reservation() {
+    printf("\n=== Test: Gap Reservation ===\n");
+
+    pmm_state_t pmm;
+    pmm_init_test(&pmm, 16);  // 16 MiB
+
+    // QEMU/SeaBIOS-like map: 0xA0000-0xF0000 is simply absent.
+    const test_region_t map[] = {
+        { 0x100000, 16 * 1024 * 1024, true  },
+        { 0,        0x9FC00,          true  },
+        { 0xF0000,  0x100000,         false },
+        { 0x9FC00,  0xA0000,          false },
+    };
+
+    // Kernel's reservation order: null guard, non-usable entries, gaps.
+    pmm_mark_used(&pmm, 0, PMM_FRAME_SIZE);
+    for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if (!map[i].usable)
+            pmm_mark_used(&pmm, map[i].start, map[i].end - map[i].start);
+    }
+    reserve_gaps_test(&pmm, map, sizeof(map) / sizeof(map[0]), 16 * 1024 * 1024);
+
+    // Bootloader-owned pointers from the MBI.
+    pmm_mark_used(&pmm, 0x10000, 16);  // module descriptor array
+    pmm_mark_used(&pmm, 0x20000, 8);   // boot loader name
+
+    TEST_ASSERT(pmm_is_used(&pmm, 0), "Null page stays reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, 1), "0x1000 conventional RAM allocatable");
+    TEST_ASSERT(!pmm_is_used(&pmm, 0x9E), "0x9E000 conventional RAM allocatable");
+    TEST_ASSERT(pmm_is_used(&pmm, 0x9F), "EBDA reserved from the map");
+    TEST_ASSERT(pmm_is_used(&pmm, 0xA0), "0xA0000 hole reserved by gap pass");
+    TEST_ASSERT(pmm_is_used(&pmm, 0xEF), "0xEF000 hole reserved by gap pass");
+    TEST_ASSERT(pmm_is_used(&pmm, 0xF0), "BIOS reserved from the map");
+    TEST_ASSERT(pmm_is_used(&pmm, 0x10), "Module descriptor array reserved");
+    TEST_ASSERT(pmm_is_used(&pmm, 0x20), "Boot loader name reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, 0x100), "1 MiB and above still usable");
+
+    // 4096 pages: null(1) + EBDA(1) + gap(80) + BIOS(16) + mods(1) + name(1).
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), 4096 - 100,
+                   "Free count after gap and pointer reservations");
+
+    pmm_cleanup(&pmm);
+}
+
+// Unsorted, overlapping entries must merge into one union, never leaving
+// an allocatable hole inside an overlap.
+static void test_gap_union_unsorted_overlap() {
+    printf("\n=== Test: Gap Union (unsorted, overlapping) ===\n");
+
+    pmm_state_t pmm;
+    pmm_init_test(&pmm, 1);  // 1 MiB managed
+
+    const test_region_t map[] = {
+        { 0x5000, 0x6000, true  },
+        { 0x1000, 0x3000, false },
+        { 0,      0x2000, true  },
+        { 0x2000, 0x4000, false },
+    };
+    reserve_gaps_test(&pmm, map, sizeof(map) / sizeof(map[0]), 0x8000);
+
+    TEST_ASSERT(!pmm_is_used(&pmm, 0), "Union covers page 0");
+    TEST_ASSERT(!pmm_is_used(&pmm, 3), "Overlapping entries merge at 0x3000");
+    TEST_ASSERT(pmm_is_used(&pmm, 4), "Gap 0x4000-0x5000 reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, 5), "0x5000-0x6000 is described");
+    TEST_ASSERT(pmm_is_used(&pmm, 6), "Gap 0x6000-0x8000 reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, 8), "Above max_phys untouched");
+
+    pmm_cleanup(&pmm);
+}
+
 int main() {
     printf("PMM Allocator Tests\n");
     printf("===================\n");
@@ -470,6 +593,8 @@ int main() {
     test_mark_used_clamped();
     test_reserved_not_allocatable();
     test_free_count();
+    test_gap_reservation();
+    test_gap_union_unsorted_overlap();
     
     printf("\n===================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

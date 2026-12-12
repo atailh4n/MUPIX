@@ -8,6 +8,12 @@
 #define PMM_FRAME_SIZE     4096
 #define PMM_POOL_SIZE      64
 #define PMM_MAX_REGIONS    32
+/*
+ * Maximum number of bootloader-owned ranges reported by the Multiboot
+ * layer (MBI, cmdline, mmap array, module descriptors + cmdlines,
+ * boot loader name, ELF section headers). 64 leaves room for ~29
+ * modules, which is far beyond what the initrd needs.
+ */
 #define PMM_MAX_RESERVED   64
 #define PMM_BOOTSTRAP_SIZE 1024*32
 
