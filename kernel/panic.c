@@ -1,4 +1,5 @@
 #include "kernel/panic.h"
+#include <arch/memlayout.h>
 #include <arch/vga.h>
 #include <arch/io.h>
 #include <kernel/console.h>
@@ -23,7 +24,7 @@ void panic(const char *msg)
     console_puts(msg);
     console_puts(" ***\n");
 
-    unsigned char *vga_buffer = (unsigned char *)VGA_ADDRESS;
+    unsigned char *vga_buffer = (unsigned char *)phys_to_virt(VGA_PHYS);
 
     // Clear screen with red background
     for (int i = 0; i < 80 * 25; i++)

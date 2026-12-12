@@ -1,5 +1,6 @@
 #include "kernel/vm.h"
 #include "kernel/pmm.h"
+#include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <kernel/panic.h>
 #include <arch/vga.h>
@@ -49,7 +50,7 @@ int vm_unmap_page(uint32_t vaddr)
         return -1;
     }
 
-    uint32_t *pt = (uint32_t *)(kernel_page_dir[pd_idx] & ~0xFFF);
+    uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFF);
     pt[pt_idx] = 0; // Clear the entry
 
     // Invalidate TLB entry for this address
@@ -68,7 +69,7 @@ int vm_get_page_info(uint32_t vaddr, uint32_t *paddr, uint32_t *flags)
         return 0;
     }
 
-    uint32_t *pt = (uint32_t *)(kernel_page_dir[pd_idx] & ~0xFFF);
+    uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFF);
     if (!(pt[pt_idx] & PAGING_PAGE_PRESENT))
     {
         return 0;

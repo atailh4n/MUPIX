@@ -1,7 +1,7 @@
 #include "kernel/pmm.h"
 #include <kernel/panic.h>
 #include <string.h>
-#include <arch/vga.h>
+#include <arch/memlayout.h>
 #include <kernel/console.h>
 
 /**
@@ -10,9 +10,10 @@
  * The PMM manages physical memory frames (4KB) with a bitmap. Bits are
  * 1 for "used/reserved" and 0 for "free/allocatable".
  *
- * Bootstrap: a small static bitmap (bootstrap_bitmap) is used until
- * pmm_bitmap_move() is called. That call allocates a proper bitmap,
- * copies everything over, and then frees the static buffer.
+ * The bitmap is a static array in .bss: PMM_BOOTSTRAP_SIZE bytes cover
+ * the whole 1 GiB direct-map window (32 KiB), so it never needs to be
+ * relocated. Frames the kernel cannot reach through the direct map are
+ * not managed at all: total_pages is clamped to DIRECT_MAP_LIMIT.
  *
  * Accounting is honest: total_pages is derived from the highest usable
  * frame and free_frames is counted from the live bitmap, so reserved
@@ -25,35 +26,29 @@
 #define PMM_SELF_CHECK 0
 #endif
 
-// Kernel boundaries from the linker
+// Kernel boundaries from the linker (virtual; converted to physical).
 extern uint8_t __kernel_start;
 extern uint8_t __kernel_end;
 
-static phys_addr_t k_start = (phys_addr_t)&__kernel_start;
-static phys_addr_t k_end   = (phys_addr_t)&__kernel_end;
+static phys_addr_t k_start = virt_to_phys(&__kernel_start);
+static phys_addr_t k_end   = virt_to_phys(&__kernel_end);
 static size_t kernel_size;
 
 static phys_addr_t pool[PMM_POOL_SIZE];
 static int pool_index = 0;
 
-static pmm_region_t usable_regions[PMM_MAX_REGIONS];
-static int usable_region_count = 0;
-
 /* ---- Bitmap management ---- */
 static uint8_t bootstrap_bitmap[PMM_BOOTSTRAP_SIZE];
 static uint8_t *bitmap = bootstrap_bitmap;
-static bool relocated = false;
 
 static size_t bitmap_length = 0;   // size of the bitmap in bytes
 static size_t total_pages;         // total frames managed
 
-/* Physical address range */
-static phys_addr_t min_phys_addr;
+/* Highest managed physical address */
 static phys_addr_t max_phys_addr;
 
-/* Where the bootstrap bitmap was placed (exposed for later relocation). */
-static phys_addr_t bitmap_phys_start = 0;
-static size_t bitmap_phys_size = 0;
+/* Usable RAM above DIRECT_MAP_LIMIT that the kernel cannot address. */
+static phys_addr_t unmanaged_bytes = 0;
 
 /*
  * Reservation log. Every range that is marked used during init is kept
@@ -204,30 +199,6 @@ static void reserve_gaps(const boot_mem_region_t *regions, const size_t count,
         reserve_range((phys_addr_t)cursor, max_phys);
 }
 
-/**
- * range_is_free - True if every frame in [start, start+len) is free
- */
-static bool range_is_free(const phys_addr_t start, const size_t len)
-{
-    if (len == 0)
-        return false;
-
-    const uint64_t end = (uint64_t)start + (uint64_t)len;
-    const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
-    if (start >= managed_end || end > managed_end)
-        return false;
-
-    const size_t first_page = start / PMM_FRAME_SIZE;
-    const size_t last_page  = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
-
-    for (size_t page = first_page; page < last_page; page++)
-    {
-        if (bitmap[page / 8] & (uint8_t)(1u << (page % 8)))
-            return false;
-    }
-    return true;
-}
-
 #if PMM_SELF_CHECK
 /**
  * pmm_self_check - Rebuild a reference bitmap from the reservation log
@@ -318,7 +289,6 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
         panic("PMM: too many memory map regions");
 
     kernel_size = k_end - k_start;
-    min_phys_addr = k_end;
     max_phys_addr = k_end;
 
     // Find the highest usable physical address
@@ -328,17 +298,33 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
             max_phys_addr = mr->end;
     }
 
+    /*
+     * The kernel can only dereference physical memory through the direct
+     * map, which covers the first GiB. Anything above it is not managed:
+     * handing out such frames would fault on first use.
+     */
+    if (max_phys_addr > DIRECT_MAP_LIMIT) {
+        unmanaged_bytes = max_phys_addr - DIRECT_MAP_LIMIT;
+        max_phys_addr = DIRECT_MAP_LIMIT;
+
+        console_puts("[PMM] RAM above the 1 GiB direct-map window ignored: ");
+        console_put_hex((uint32_t)unmanaged_bytes);
+        console_puts(" bytes\n");
+    }
+
     // Calculate total pages and bitmap size
     total_pages   = (max_phys_addr + 0xFFF) / PMM_FRAME_SIZE;
     bitmap_length = (total_pages + 7) / 8;   // bytes needed
 
-    // Ensure the static bootstrap array is large enough
+    // The static bitmap must cover the whole direct-map window. It lives
+    // in .bss inside the kernel image, which is reserved below, so it
+    // never needs a frame of its own.
     if (bitmap_length > PMM_BOOTSTRAP_SIZE)
         panic("PMM: bootstrap bitmap too small for physical memory");
 
     /*
      * 1. Reserve everything that must never be handed out, BEFORE the
-     * bitmap is placed or the frame pool is carved.
+     * frame pool is carved.
      */
 
     // Kernel image
@@ -366,57 +352,6 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     // module descriptors, boot loader name, ELF section headers)
     for (size_t i = 0; i < pmm_mmap->reserved_count; i++) {
         reserve_range(pmm_mmap->reserved[i].start, pmm_mmap->reserved[i].end);
-    }
-
-    /*
-     * 2. Place the bitmap inside a usable region, entirely above the
-     * reservations already applied. Testing the live bitmap guarantees
-     * we never collide with the kernel, modules, Multiboot data or a
-     * non-usable entry.
-     */
-    bool bitmap_found = false;
-    for (size_t i = 0; i < pmm_mmap->region_count && !bitmap_found; i++) {
-        const boot_mem_region_t *mr = &pmm_mmap->regions[i];
-        if (!mr->usable)
-            continue;
-
-        phys_addr_t region_start = mr->start;
-        if (region_start < min_phys_addr)
-            region_start = min_phys_addr;   // clamp, don't skip
-        if (region_start >= mr->end)
-            continue;   // nothing left after clamping
-
-        // Page-align the candidate start upwards.
-        region_start = (region_start + PMM_FRAME_SIZE - 1) & ~(phys_addr_t)(PMM_FRAME_SIZE - 1);
-
-        // First-fit scan inside the region: the first frame after the
-        // kernel may be taken by a module, so try every page-aligned
-        // candidate until one has bitmap_length free bytes.
-        for (phys_addr_t cand = region_start;
-             cand < mr->end && (mr->end - cand) >= bitmap_length;
-             cand += PMM_FRAME_SIZE) {
-            if (!range_is_free(cand, bitmap_length))
-                continue;
-
-            bitmap_phys_start = cand;
-            bitmap_phys_size  = bitmap_length;
-            reserve_range(cand, cand + bitmap_length);
-            bitmap_found = true;
-            break;
-        }
-    }
-
-    if (!bitmap_found)
-        panic("PMM: no suitable place for PMM allocator");
-
-    // Build the list of usable regions for future queries
-    for (size_t i = 0; i < pmm_mmap->region_count; i++) {
-        const boot_mem_region_t *mr = &pmm_mmap->regions[i];
-        if (mr->usable) {
-            usable_regions[usable_region_count].start = mr->start;
-            usable_regions[usable_region_count].end   = mr->end;
-            usable_region_count++;
-        }
     }
 
 #if PMM_SELF_CHECK
@@ -468,45 +403,6 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
     return false;
 }
 
-/**
- * pmm_bitmap_move - Replace the bootstrap bitmap with a dynamically
- * allocated one and release the old static buffer.
- *
- * Call this once the system is ready (e.g., after paging is enabled).
- * After the call the old bootstrap_bitmap is freed and may be reused.
- */
-void pmm_bitmap_move(void)
-{
-    if (relocated)
-        return;
-
-    // How many pages are needed to hold the full bitmap?
-    const size_t pages_needed = (bitmap_length + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    phys_addr_t new_addr;
-
-    // Allocate contiguous physical memory for the new bitmap
-    if (!pmm_alloc_contiguous(pages_needed, &new_addr))
-        panic("PMM: cannot allocate memory for bitmap relocation");
-
-    // Copy the old bitmap contents to the new location
-    memcpy((void*)new_addr, bitmap, bitmap_length);
-
-    // Switch to the new bitmap
-    bitmap = (uint8_t*)new_addr;
-    relocated = true;
-
-    // Now free every physical page that was occupied by the old static array.
-    // Because the static array is part of the kernel image, its physical address
-    // equals its virtual address (identity mapped).
-    phys_addr_t old_start = (phys_addr_t)bootstrap_bitmap;
-    size_t old_pages = (PMM_BOOTSTRAP_SIZE + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-
-    for (size_t i = 0; i < old_pages; i++) {
-        // pmm_free uses the *new* bitmap, so the old pages become free.
-        pmm_free(old_start + i * PMM_FRAME_SIZE);
-    }
-}
-
 void pmm_free(phys_addr_t frame)
 {
     size_t page = frame / PMM_FRAME_SIZE;
@@ -554,15 +450,6 @@ pmm_stats_t pmm_get_stats(void)
     stats.total_frames = total_pages;
     stats.free_frames  = pmm_free_frames();
     stats.used_frames  = stats.total_frames - stats.free_frames;
+    stats.unmanaged_bytes = unmanaged_bytes;
     return stats;
-}
-
-phys_addr_t pmm_bitmap_phys(void)
-{
-    return bitmap_phys_start;
-}
-
-size_t pmm_bitmap_size(void)
-{
-    return bitmap_phys_size;
 }

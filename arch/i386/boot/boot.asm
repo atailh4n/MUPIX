@@ -1,5 +1,17 @@
 [bits 32]
 
+%define KERNEL_VIRT_BASE 0xC0000000
+
+; Bootstrap window: identity + direct map for the first 64 MiB.
+; That covers the kernel image, the Multiboot data and the stacks, plus
+; enough low RAM for the page tables paging_init() allocates before the
+; final page directory is installed.  16 page tables are shared between
+; the identity map and the direct map: the page-table index of a virtual
+; address and of its direct-map alias is the same, only the page
+; directory index differs by 768.
+%define BOOTSTRAP_MAP_MB   64
+%define BOOTSTRAP_PT_COUNT (BOOTSTRAP_MAP_MB / 4)
+
 section .multiboot               ;according to multiboot spec
     MULTIBOOT_PAGE_ALIGN   equ  1 << 0
     MULTIBOOT_MEMORY_INFO  equ  1 << 1
@@ -12,23 +24,92 @@ section .multiboot               ;according to multiboot spec
     dd MULTIBOOT_CHECKSUM
 
 section .text
-global start
+global _start
 
-start:
+_start:
         cli
-        mov esp, stack_space
-        
-        ; Align stack to 16 bytes as required by some BIOS/Bootloaders
-        and esp, -16 
+        cld
+        ; The stack is linked in the higher half; before paging is on it
+        ; is only reachable through its physical alias.
+        mov esp, boot_stack_top - KERNEL_VIRT_BASE
+        and esp, -16
 
-        push ebx         ; Second parameter (mb_info struct address)
-        push eax         ; First parameter (0x2BADB002)
+        push ebx         ; Multiboot info structure (physical address)
+        push eax         ; Multiboot magic
+
+        ; ------------------------------------------------------------
+        ; Bootstrap page directory: identity-map [0, 64 MiB) and
+        ; direct-map the same range at 0xC0000000.
+        ; ------------------------------------------------------------
+        mov edi, boot_page_directory - KERNEL_VIRT_BASE
+        xor eax, eax
+        mov ecx, 1024
+        rep stosd
+
+        mov esi, boot_page_tables - KERNEL_VIRT_BASE   ; current table (physical)
+        mov edi, boot_page_directory - KERNEL_VIRT_BASE
+        lea ebp, [edi + 768 * 4]                       ; direct-map PD slot
+        xor ebx, ebx                                  ; physical base of this 4 MiB chunk
+        mov ecx, BOOTSTRAP_PT_COUNT
+
+.build_tables:
+        ; Fill one page table: entry j maps (ebx + j * 4K).
+        push ecx
+        push edi
+        mov edi, esi
+        mov eax, ebx
+        mov ecx, 1024
+.fill_table:
+        mov [edi], eax
+        or dword [edi], 3                             ; present + rw
+        add eax, 0x1000
+        add edi, 4
+        dec ecx
+        jnz .fill_table
+        pop edi
+
+        mov eax, esi
+        or eax, 3
+        mov [edi], eax                                ; identity PD slot
+        mov [ebp], eax                                ; direct-map PD slot
+
+        add esi, 4096
+        add ebx, 0x400000
+        add edi, 4
+        add ebp, 4
+        pop ecx
+        dec ecx
+        jnz .build_tables
+
+        ; Load the bootstrap directory and enable paging.
+        mov eax, boot_page_directory - KERNEL_VIRT_BASE
+        mov cr3, eax
+        mov eax, cr0
+        or eax, 0x80000000
+        mov cr0, eax
+
+        ; Paging is live: continue in the higher half.  The direct map
+        ; covers the kernel image, so this jump lands on the same
+        ; physical code.
+        mov eax, higher_half_entry
+        jmp eax
+
+higher_half_entry:
+        ; Move the stack to its direct-map alias so the identity map can
+        ; be dropped later.
+        add esp, KERNEL_VIRT_BASE
+        pop eax          ; Multiboot magic
+        pop ebx          ; Multiboot info (physical)
+        push ebx
+        push eax
 
         extern arch_init
         call arch_init
-        
+
         ; Infinite loop if arch_init returns (it shouldn't)
-        jmp $
+.hang:
+        hlt
+        jmp .hang
 
 global gdt_flush
 gdt_flush:
@@ -51,5 +132,14 @@ tss_flush:
     ret
 
 section .bss
-resb 8192                        ; 8KB for stack
-stack_space:
+align 16
+boot_stack:
+    resb 16384                       ; 16 KiB bootstrap stack
+boot_stack_top:
+
+align 4096
+boot_page_directory:
+    resb 4096
+align 4096
+boot_page_tables:
+    resb BOOTSTRAP_PT_COUNT * 4096

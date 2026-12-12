@@ -1,11 +1,28 @@
 #include <arch/vga.h>
+#include <arch/memlayout.h>
 #include <arch/serial.h>
 #include <arch/io.h>
 
-unsigned char *terminal_buffer = (unsigned char *)VGA_ADDRESS;
+/*
+ * The text buffer is physical 0xB8000, reached through the direct map.
+ * The direct map marks the VGA/ROM window uncached (PCD).
+ */
+unsigned char *terminal_buffer = (unsigned char *)phys_to_virt(VGA_PHYS);
 unsigned int vga_index = 0;
 int cursor_x = 0;
 int cursor_y = 0;
+
+bool vga_mapping_ok(void)
+{
+    volatile unsigned char *cell = terminal_buffer + (80 * 25 - 1) * 2;
+    const unsigned char saved = *cell;
+
+    *cell = 0xA5;
+    const bool ok = (*cell == 0xA5);
+    *cell = saved;
+
+    return ok;
+}
 
 /*
     Clears all of the screen

@@ -2,6 +2,7 @@
 #include "kernel/kmalloc.h"
 #include <kernel/pmm.h>
 #include <kernel/panic.h>
+#include <arch/memlayout.h>
 #include <arch/vga.h>
 #include <string.h>
 
@@ -32,7 +33,8 @@ void kmalloc_init(size_t heap_size)
         panic("kmalloc: not enough contiguous physical memory for heap");
     }
 
-    kmalloc_block_t *block = (kmalloc_block_t *)heap_phys;
+    /* The heap is a physical span from the PMM: reach it via the direct map. */
+    kmalloc_block_t *block = (kmalloc_block_t *)phys_to_virt(heap_phys);
     block->size    = (num_frames * PMM_FRAME_SIZE) - sizeof(kmalloc_block_t);
     block->is_free = 1;
     block->next    = NULL;

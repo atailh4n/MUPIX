@@ -2,6 +2,7 @@
 #include <arch/idt.h>
 #include <arch/gdt.h>
 #include <arch/vga.h>
+#include <arch/memlayout.h>
 #include <arch/multiboot.h>
 #include <arch/paging.h>
 #include <kernel/panic.h>
@@ -18,14 +19,19 @@
  * This module orchestrates the boot process for the i386 architecture.
  * It sets up memory management, hardware tables (GDT/IDT), and starts
  * the scheduler before handing off to the generic kernel main.
+ *
+ * The kernel runs in the higher half; the Multiboot pointer the
+ * bootloader hands over is physical and is translated once, here.
  */
 
-void arch_init(unsigned int magic, multiboot_info_t *mb_info)
+void arch_init(unsigned int magic, uint32_t mb_info_phys)
 {
     if (magic != MULTIBOOT_MAGIC)
     {
         panic("arch_init: Wrong MULTIBOOT_MAGIC");
     }
+
+    multiboot_info_t *mb_info = (multiboot_info_t *)phys_to_virt(mb_info_phys);
 
     gdt_init();
     idt_init();
@@ -45,23 +51,7 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 
     pmm_init(&memmap);
 
-    extern void paging_init(multiboot_info_t * mbi);
-    paging_init(mb_info);
-
-    /*
-     * paging_init() carves its page directory and page tables out of
-     * the first free frames after the kernel, above the Multiboot data
-     * and modules. Those frames are not otherwise known to the PMM, so
-     * reserve the whole [kernel_end, placement_end) span before the heap
-     * (kmalloc_init) or the scheduler can hand them out. The span is
-     * derived from the kernel image and paging placement, not a fixed
-     * physical range; anything already reserved inside it (modules, MBI)
-     * is simply reserved twice.
-     */
-    extern uint8_t __kernel_end;
-    const phys_addr_t paging_start = (phys_addr_t)&__kernel_end;
-    if (placement_end > paging_start)
-        pmm_mark_used(paging_start, placement_end - paging_start);
+    paging_init(&memmap);
 
     vm_init();
 
@@ -69,11 +59,16 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
 
     sched_init();
 
-    if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)
+    if ((mb_info->flags & (1 << 3)) && mb_info->mods_count > 0)
     {
-        multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
+        multiboot_module_t *mod =
+            (multiboot_module_t *)phys_to_virt(mb_info->mods_addr);
 
-        mupixfs_init((void *)mod->mod_start);
+        /* The whole initrd must be inside the direct-map window. */
+        if (mod->mod_start >= DIRECT_MAP_LIMIT || mod->mod_end > DIRECT_MAP_LIMIT)
+            panic("arch_init: initrd above the direct-map window");
+
+        mupixfs_init(phys_to_virt(mod->mod_start));
     }
 
     extern void kmain(void);

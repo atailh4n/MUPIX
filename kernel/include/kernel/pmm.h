@@ -15,6 +15,7 @@
  * modules, which is far beyond what the initrd needs.
  */
 #define PMM_MAX_RESERVED   64
+/* Covers the whole 1 GiB direct-map window (1 bit per 4 KiB frame). */
 #define PMM_BOOTSTRAP_SIZE 1024*32
 
 /**
@@ -56,6 +57,8 @@ typedef struct pmm_stats {
     size_t total_frames;
     size_t used_frames;
     size_t free_frames;
+    /* Usable RAM above the direct-map window that is not managed. */
+    phys_addr_t unmanaged_bytes;
 } pmm_stats_t;
 
 /**
@@ -65,8 +68,10 @@ typedef struct pmm_stats {
  * @returns
  * `void`: Initializes the PMM, carving out a pool of frames and preparing for allocation.
  * 
- * Parses multiboot memory map, excludes kernel and bootloader regions,
- * and carves a 64-frame pool from the highest usable region.
+ * Parses the Multiboot memory map, reserves the kernel, bootloader data
+ * and mmap gaps, and pre-allocates a small frame pool for early page
+ * tables. RAM above the 1 GiB direct-map window is not managed and is
+ * reported.
  */
 void pmm_init(const boot_memmap_t *pmm_mmap);
 
@@ -85,9 +90,6 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr);
 /**
  * pmm_free - Free a physical frame
  * @param frame Physical address of the frame to free
- * 
- * Note: Currently implemented as a bump allocator, so free just
- * marks it (placeholder for future bitmap/stack allocator).
  */
 void pmm_free(phys_addr_t frame);
 phys_addr_t pmm_max_phys(void);
@@ -118,18 +120,4 @@ size_t pmm_free_frames(void);
  */
 pmm_stats_t pmm_get_stats(void);
 
-/**
- * pmm_bitmap_phys - Physical address where the frame bitmap was placed
- *
- * Recorded during pmm_init(). After pmm_bitmap_move() the live bitmap
- * lives elsewhere; this still reports the bootstrap placement.
- */
-phys_addr_t pmm_bitmap_phys(void);
-
-/**
- * pmm_bitmap_size - Size of the frame bitmap in bytes
- */
-size_t pmm_bitmap_size(void);
-
 #endif
-    

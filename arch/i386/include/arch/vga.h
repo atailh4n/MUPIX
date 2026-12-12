@@ -1,9 +1,11 @@
 #ifndef VGA_H
 #define VGA_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
-#define VGA_ADDRESS 0xB8000
+/* Physical address of the VGA text buffer; reach it via phys_to_virt(). */
+#define VGA_PHYS 0xB8000
 
 
 #define VGA_BLACK       0
@@ -22,5 +24,13 @@ extern unsigned int vga_index;
 void print_char(char str, unsigned char color);
 void vga_clear_screen(void);
 void update_cursor(int x, int y);
+
+/**
+ * vga_mapping_ok - Probe the direct-mapped text buffer
+ *
+ * Writes a marker into the last text cell, reads it back and restores
+ * the original contents. Returns false if the mapping is not writable.
+ */
+bool vga_mapping_ok(void);
 
 #endif

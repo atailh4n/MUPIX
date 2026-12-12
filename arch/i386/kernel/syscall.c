@@ -494,6 +494,14 @@ static void sys_meminfo(struct regs *r)
     meminfo_put_dec((uint32_t)((stats.free_frames * PMM_FRAME_SIZE) / 1024));
     console_puts(" KiB)\n");
 
+    /* Only mention the unmanaged tail when there actually is one. */
+    if (stats.unmanaged_bytes > 0)
+    {
+        console_puts("Above 1 GiB:  ");
+        meminfo_put_dec((uint32_t)(stats.unmanaged_bytes / 1024));
+        console_puts(" KiB (not managed)\n");
+    }
+
     r->eax = 0;
 }
 

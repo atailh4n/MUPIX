@@ -1,5 +1,6 @@
 #include <arch/multiboot.h>
 #include <kernel/types.h>
+#include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <kernel/pmm.h>
 #include <kernel/console.h>
@@ -16,6 +17,10 @@
  * Besides the usable/non-usable regions, this also reports the ranges
  * the bootloader owns (MBI, command lines, mmap array, modules) so the
  * PMM can reserve them before it hands out any frame.
+ *
+ * The Multiboot structure holds physical addresses.  Everything that is
+ * dereferenced goes through phys_to_virt(); everything that is handed to
+ * the PMM stays physical.
  */
 
 static bool reserve_push(pmm_reserved_region_t *reserved, size_t capacity,
@@ -70,8 +75,8 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
     if (!(mbi->flags & (1 << 6)) || mbi->mmap_length == 0 || mbi->mmap_addr == 0)
         return false;
 
-    mmap_entry_t *entry = (mmap_entry_t *)(uintptr_t)mbi->mmap_addr;
-    const uintptr_t end_addr = (uintptr_t)mbi->mmap_addr + mbi->mmap_length;
+    mmap_entry_t *entry = (mmap_entry_t *)phys_to_virt(mbi->mmap_addr);
+    const uintptr_t end_addr = (uintptr_t)entry + mbi->mmap_length;
 
     size_t count = 0;
 
@@ -87,12 +92,27 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
 
         const uint64_t region_end = entry->addr + entry->len;
 
-        regions[count].start = (phys_addr_t)entry->addr;
-        // phys_addr_t is 32-bit; clamp regions that reach past 4 GiB.
-        regions[count].end = (phys_addr_t)(region_end > 0xFFFFFFFFULL
-                                               ? 0xFFFFFFFFULL
-                                               : region_end);
-        regions[count].usable = (entry->type == MULTIBOOT_ENTRY_TYPE_MEMORY);
+        if (entry->addr > 0xFFFFFFFFULL)
+        {
+            /*
+             * phys_addr_t is 32-bit, so a region that begins above 4 GiB
+             * cannot be expressed at all. Record it as an empty
+             * non-usable region: truncating the start address instead
+             * would make it look like it covered all of low memory.
+             */
+            regions[count].start  = 0xFFFFFFFFu;
+            regions[count].end    = 0xFFFFFFFFu;
+            regions[count].usable = false;
+        }
+        else
+        {
+            regions[count].start = (phys_addr_t)entry->addr;
+            // Clamp regions that reach past 4 GiB.
+            regions[count].end = (phys_addr_t)(region_end > 0xFFFFFFFFULL
+                                                   ? 0xFFFFFFFFULL
+                                                   : region_end);
+            regions[count].usable = (entry->type == MULTIBOOT_ENTRY_TYPE_MEMORY);
+        }
 
         count++;
 
@@ -105,8 +125,9 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
     size_t reserved_count = 0;
 
     // The Multiboot info structure itself
+    const uintptr_t mbi_phys = virt_to_phys(mbi);
     if (!reserve_push(reserved, reserved_capacity, &reserved_count,
-                      (uintptr_t)mbi, (uintptr_t)mbi + sizeof(multiboot_info_t)))
+                      mbi_phys, mbi_phys + sizeof(multiboot_info_t)))
         return false;
 
     // Kernel command line
@@ -114,7 +135,7 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
     {
         const uintptr_t cmd = (uintptr_t)mbi->cmdline;
         if (!reserve_push(reserved, reserved_capacity, &reserved_count,
-                          cmd, cmd + strlen((const char *)cmd) + 1))
+                          cmd, cmd + strlen((const char *)phys_to_virt(cmd)) + 1))
             return false;
     }
 
@@ -129,7 +150,7 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
     {
         const uintptr_t name = (uintptr_t)mbi->boot_loader_name;
         if (!reserve_push(reserved, reserved_capacity, &reserved_count,
-                          name, name + strlen((const char *)name) + 1))
+                          name, name + strlen((const char *)phys_to_virt(name)) + 1))
             return false;
     }
 
@@ -167,7 +188,7 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
     if ((mbi->flags & (1 << 3)) && mbi->mods_count && mbi->mods_addr)
     {
         const multiboot_module_t *mods =
-            (const multiboot_module_t *)(uintptr_t)mbi->mods_addr;
+            (const multiboot_module_t *)phys_to_virt(mbi->mods_addr);
 
         // The module descriptor array itself
         if (!reserve_push_u64(reserved, reserved_capacity, &reserved_count,
@@ -186,7 +207,7 @@ bool multiboot_build_memmap(const multiboot_info_t *mbi,
             {
                 const uintptr_t mcmd = (uintptr_t)mods[i].cmdline;
                 if (!reserve_push(reserved, reserved_capacity, &reserved_count,
-                                  mcmd, mcmd + strlen((const char *)mcmd) + 1))
+                                  mcmd, mcmd + strlen((const char *)phys_to_virt(mcmd)) + 1))
                     return false;
             }
         }

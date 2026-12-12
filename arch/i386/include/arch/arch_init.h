@@ -2,6 +2,7 @@
 #define __ARCH_I386_ARCH_INIT_H
 
 #include <arch/multiboot.h>
+#include <stdint.h>
 
 extern void mupixfs_init(void *mmap_addr);
 
@@ -14,9 +15,10 @@ extern void mupixfs_init(void *mmap_addr);
  * the environment for the high-level kernel execution.
  * 
  * @param magic The magic number provided by the bootloader for validation.
- * @param mb_info Pointer to the Multiboot information structure.
+ * @param mb_info_phys Physical address of the Multiboot information
+ *        structure, as handed over by the bootloader.
  */
-void arch_init(unsigned int magic, multiboot_info_t *mb_info);
+void arch_init(unsigned int magic, uint32_t mb_info_phys);
 
 /**
  * @brief Debug utility to print Multiboot information to the TTY.
