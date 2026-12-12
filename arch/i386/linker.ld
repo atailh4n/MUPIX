@@ -10,15 +10,17 @@ OUTPUT_FORMAT(elf32-i386)
  * base, so the ELF program headers carry p_paddr = 0x100000.. while the
  * kernel executes at 0xC0100000...
  *
- * The Multiboot entry point is `start`, an absolute symbol equal to the
- * physical address of `_start`: the bootloader jumps to it with paging
- * off, and the bootstrap code in boot.asm switches to the higher half.
+ * The ELF entry point is the virtual address of `_start`, as the ELF
+ * specification requires.  Multiboot loaders translate it to the
+ * physical address through the program headers (GRUB: entry - p_vaddr
+ * + p_paddr; QEMU: the same when p_vaddr != p_paddr), so they jump to
+ * the bootstrap code in boot.asm with paging off.
  */
 
 KERNEL_VIRT_BASE = 0xC0000000;
 KERNEL_PHYS_BASE = 0x100000;
 
-ENTRY(start)
+ENTRY(_start)
 
 SECTIONS
 {
@@ -53,7 +55,4 @@ SECTIONS
 
     __kernel_end      = .;
     __kernel_phys_end = . - KERNEL_VIRT_BASE;
-
-    /* Physical entry point handed to the bootloader via e_entry. */
-    start = _start - KERNEL_VIRT_BASE;
 }
