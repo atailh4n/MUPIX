@@ -8,6 +8,15 @@
 /* Unified task type: the scheduler's descriptor is the only one. */
 typedef sched_task_t task_t;
 
+struct object_handle_table;
+
+/*
+ * task_handle_table - Get the current task's handle table, creating it
+ * if the task has none yet.  NULL for the boot task or on OOM.  An
+ * existing table is never replaced (exec keeps its descriptors).
+ */
+struct object_handle_table *task_handle_table(void);
+
 void task_init(void);
 void task_bootstrap(void);
 void task_create(void (*entry)(void));

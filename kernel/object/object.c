@@ -392,6 +392,56 @@ int object_close(object_handle_table_t *table, handle_t handle)
     return OBJ_OK;
 }
 
+int object_handle_duplicate(object_handle_table_t *src_table,
+                            handle_t src_handle,
+                            object_handle_table_t *dst_table,
+                            handle_t *dst_handle)
+{
+    object_handle_slot_t *src = handle_resolve(src_table, src_handle);
+
+    if (!src)
+        return OBJ_ERR_HANDLE;
+    if (!dst_table || !dst_handle)
+        return OBJ_ERR_INVALID;
+
+    /*
+     * Insert takes ownership of one reference on success.  On failure it
+     * leaves the object untouched, so drop the reference we just added:
+     * the source table and the refcount end up exactly as they were.
+     */
+    object_header_t *object = src->object;
+    object_reference(object);
+
+    int status = object_handle_table_insert(dst_table, object,
+                                            src->granted_access, dst_handle);
+    if (status != OBJ_OK)
+        object_dereference(object);
+
+    return status;
+}
+
+int object_handle_table_duplicate(object_handle_table_t *src,
+                                  object_handle_table_t *dst)
+{
+    if (!src || !dst)
+        return OBJ_ERR_INVALID;
+
+    for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
+        object_handle_slot_t *slot = &src->slots[i];
+        if (!slot->object)
+            continue;
+
+        handle_t dst_handle;
+        int status = object_handle_duplicate(src,
+                                             handle_encode(i, slot->generation),
+                                             dst, &dst_handle);
+        if (status != OBJ_OK)
+            return status;
+    }
+
+    return OBJ_OK;
+}
+
 void object_handle_table_destroy(object_handle_table_t *table)
 {
     if (!table)
@@ -449,6 +499,28 @@ static uint32_t object_granted_access(const object_header_t *object,
     return object->security.mode;
 }
 
+int object_insert_handle(object_header_t *object, uint32_t access,
+                         uint32_t requester_id, object_handle_table_t *table,
+                         handle_t *out_handle, uint32_t *out_granted)
+{
+    if (!object || !table || !out_handle)
+        return OBJ_ERR_INVALID;
+
+    const uint32_t granted = object_granted_access(object, requester_id);
+    if ((access & ~granted) != 0)
+        return OBJ_ERR_ACCESS;
+
+    handle_t handle;
+    int status = object_handle_table_insert(table, object, granted, &handle);
+    if (status != OBJ_OK)
+        return status;
+
+    *out_handle = handle;
+    if (out_granted)
+        *out_granted = granted;
+    return OBJ_OK;
+}
+
 int object_open(object_header_t *root, const char *path, uint32_t access,
                 uint32_t requester_id, object_handle_table_t *table,
                 handle_t *out_handle, uint32_t *out_granted)
@@ -463,23 +535,14 @@ int object_open(object_header_t *root, const char *path, uint32_t access,
     if (status != OBJ_OK)
         return status;
 
-    const uint32_t granted = object_granted_access(object, requester_id);
-    if ((access & ~granted) != 0) {
-        object_dereference(object);
-        return OBJ_ERR_ACCESS;
-    }
-
-    handle_t handle;
-    status = object_handle_table_insert(table, object, granted, &handle);
+    status = object_insert_handle(object, access, requester_id, table,
+                                  out_handle, out_granted);
     if (status != OBJ_OK) {
         /* The table is unchanged; give back the lookup reference. */
         object_dereference(object);
         return status;
     }
 
-    *out_handle = handle;
-    if (out_granted)
-        *out_granted = granted;
     return OBJ_OK;
 }
 

@@ -19,6 +19,10 @@ typedef enum
     TASK_ZOMBIE
 } task_state_t;
 
+/* Per-process handle table lives in object.h; the scheduler only owns the
+ * pointer so it does not depend on the object manager's layout. */
+struct object_handle_table;
+
 /**
  * sched_task_t - Task Descriptor for the scheduler
  *
@@ -44,6 +48,13 @@ typedef struct sched_task
      * directory whose kernel half is shared.
      */
     phys_addr_t page_dir;
+
+    /*
+     * Per-process object handle table (file descriptors).  NULL for
+     * kernel-only tasks and the boot task; one table per user task,
+     * duplicated on fork, kept across exec and destroyed at reap.
+     */
+    struct object_handle_table *objects;
 
     uint32_t parent_pid;
     int      exit_status;

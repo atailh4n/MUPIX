@@ -6,6 +6,7 @@
 #include <string.h>
 #include <arch/idt.h>
 #include <kernel/fs.h>
+#include <kernel/object.h>
 #include <kernel/elf.h>
 #include <arch/vga.h>
 #include <stdlib.h>
@@ -43,6 +44,31 @@ void task_init()
 task_t *task_get_current()
 {
     return (task_t *)sched_get_current();
+}
+
+/**
+ * task_handle_table - Current task's object handle table, created on demand
+ *
+ * A user task gets exactly one table for its lifetime.  exec keeps it;
+ * only reap destroys it.  Kernel-only tasks (and the boot task) never
+ * call this, so their objects pointer stays NULL.
+ */
+struct object_handle_table *task_handle_table(void)
+{
+    sched_task_t *current = sched_get_current();
+    if (!current)
+        return NULL;
+
+    if (!current->objects)
+    {
+        object_handle_table_t *table = kmalloc(sizeof(*table));
+        if (!table)
+            return NULL;
+        object_handle_table_init(table);
+        current->objects = table;
+    }
+
+    return current->objects;
 }
 
 /**
@@ -169,6 +195,12 @@ void task_exit(int status)
  */
 void enter_user_mode(void (*entry_point)(void))
 {
+    /*
+     * The first user process gets its handle table here; exec calls this
+     * again but task_handle_table() never replaces an existing table.
+     */
+    task_handle_table();
+
     void *ks = kmalloc(4096);
     const uint32_t kernel_stack_top = (uint32_t)ks + 4096;
 
@@ -185,6 +217,8 @@ void enter_user_mode(void (*entry_point)(void))
     // Map user stack: 4 pages = 16KB at 0xBFFFC000–0xBFFFFFFF
     for (int i = 0; i < 4; i++) {
         const uint32_t phys = pmm_alloc();
+        if (!phys)
+            panic("enter_user_mode: no memory for user stack");
         map_page(0xBFFFC000 + i * 4096, phys,
                  PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER);
     }
@@ -268,6 +302,40 @@ int task_fork(struct regs *parent_regs)
     child_regs->eax = 0; // Child returns 0 from fork
 
     child->user_regs = child_regs;
+
+    /*
+     * POSIX descriptor inheritance: the child gets a private table whose
+     * handles reference the same objects (same file offsets) as the
+     * parent's, each with its own slot.  Closing one side never closes
+     * the other.  A parent without a table (kernel task) passes none on.
+     */
+    if (parent->objects)
+    {
+        object_handle_table_t *child_table = kmalloc(sizeof(*child_table));
+        if (!child_table)
+        {
+            kfree(child_regs);
+            kfree(stack_mem);
+            paging_destroy_dir(child->page_dir);
+            kfree(child);
+            return -1;
+        }
+        object_handle_table_init(child_table);
+
+        if (object_handle_table_duplicate(parent->objects, child_table) != OBJ_OK)
+        {
+            /* Drops every handle copied so far. */
+            object_handle_table_destroy(child_table);
+            kfree(child_table);
+            kfree(child_regs);
+            kfree(stack_mem);
+            paging_destroy_dir(child->page_dir);
+            kfree(child);
+            return -1;
+        }
+
+        child->objects = child_table;
+    }
 
     // Build a switch_to_task-compatible frame so the child starts at task_bootstrap
     uint32_t *stk = (uint32_t *)(stack_mem + 4096);

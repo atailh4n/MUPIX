@@ -216,6 +216,28 @@ int object_open(object_header_t *root, const char *path, uint32_t access,
                 handle_t *out_handle, uint32_t *out_granted);
 
 /**
+ * object_insert_handle - Install an already-resolved object into a table
+ * @object:        object to install (must be referenced by the caller)
+ * @access:        access mask requested by the opener
+ * @requester_id:  opener identity, used to compute the granted access
+ * @table:         destination handle table
+ * @out_handle:    receives the new handle on success
+ * @out_granted:   optional, receives the granted access mask
+ *
+ * Like the second half of object_open(), but for an object that was not
+ * reached through the namespace (e.g. a file object created by a
+ * filesystem).  Access is computed once from @requester_id: owners get
+ * OBJECT_ACCESS_ALL, others get security.mode.
+ *
+ * On success the table takes ownership of ONE reference on @object.  On
+ * failure nothing is inserted and the caller still owns its reference
+ * (returns OBJ_ERR_INVALID, OBJ_ERR_ACCESS or OBJ_ERR_NO_MEMORY).
+ */
+int object_insert_handle(object_header_t *object, uint32_t access,
+                         uint32_t requester_id, object_handle_table_t *table,
+                         handle_t *out_handle, uint32_t *out_granted);
+
+/**
  * object_from_handle - Resolve a handle to a borrowed object
  * @access: requested mask; must be a subset of the mask stored at open
  *
@@ -232,6 +254,40 @@ object_header_t *object_from_handle(object_handle_table_t *table,
  * Returns OBJ_OK or OBJ_ERR_HANDLE.
  */
 int object_close(object_handle_table_t *table, handle_t handle);
+
+/**
+ * object_handle_duplicate - Copy a handle into another table
+ * @src_table:  table holding @src_handle
+ * @src_handle: handle to copy
+ * @dst_table:  destination table
+ * @dst_handle: receives the new handle on success
+ *
+ * Resolves @src_handle, adds one reference to its object and installs it
+ * in @dst_table with the same granted access (fork inherits descriptors
+ * this way).  The two handles are independent slots sharing one object.
+ *
+ * Returns OBJ_OK, OBJ_ERR_HANDLE (invalid/stale source) or
+ * OBJ_ERR_NO_MEMORY (destination full).  On failure the source table and
+ * the object's reference count are unchanged.
+ */
+int object_handle_duplicate(object_handle_table_t *src_table,
+                            handle_t src_handle,
+                            object_handle_table_t *dst_table,
+                            handle_t *dst_handle);
+
+/**
+ * object_handle_table_duplicate - Duplicate every handle from src into dst
+ * @src: initialized source table
+ * @dst: initialized, empty destination table
+ *
+ * Used by fork: every descriptor is copied with a new reference.  On
+ * failure the destination may hold some copied handles; the caller must
+ * destroy it (object_handle_table_destroy drops them all).
+ *
+ * Returns OBJ_OK or a negative status.
+ */
+int object_handle_table_duplicate(object_handle_table_t *src,
+                                  object_handle_table_t *dst);
 
 /** object_handle_table_init - Zero a table and set generations to 1. */
 void object_handle_table_init(object_handle_table_t *table);

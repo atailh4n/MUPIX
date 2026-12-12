@@ -1,5 +1,6 @@
 #include "kernel/sched.h"
 #include <kernel/kmalloc.h>
+#include <kernel/object.h>
 #include <kernel/panic.h>
 #include <arch/vga.h>
 #include <arch/paging.h>
@@ -190,6 +191,18 @@ int sched_wait_child(int *status)
             paging_destroy_dir(node->page_dir);
             kfree((void *)(uintptr_t)node->stack_base);
             kfree(node->user_regs);
+
+            /*
+             * The zombie kept its handle table alive until now: close
+             * every handle (dropping the objects' references) and free
+             * the table itself.
+             */
+            if (node->objects)
+            {
+                object_handle_table_destroy(node->objects);
+                kfree(node->objects);
+            }
+
             kfree(node);
 
             return pid;

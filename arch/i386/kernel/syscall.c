@@ -11,6 +11,7 @@
 #include <arch/keyboard.h>
 #include <arch/idt.h>
 #include <kernel/fs.h>
+#include <kernel/object.h>
 #include <kernel/elf.h>
 #include <kernel/panic.h>
 #include <arch/io.h>
@@ -379,21 +380,18 @@ static void sys_read(struct regs *r)
     r->eax = 1;
 }
 
-/**
- * Lightweight POSIX-style file descriptors backed by MUPIXFS
+/*
+ * File descriptors are object handles in the current process's handle
+ * table.  A handle value is (generation << 16) | slot, so descriptors are
+ * NOT sequential and are only meaningful to the process that owns them:
+ * userspace must test fd < 0 and pass the value back unchanged.  After
+ * 32767 reuses of one slot the int cast turns negative; widening the
+ * encoding is a later extension.
  */
-#define MAX_FDS 16
-typedef struct { int used; const unsigned char *data; size_t size; size_t pos; } mupix_fd_t;
-static mupix_fd_t fd_table[MAX_FDS];
-
-static int fd_alloc(void)
+static object_handle_table_t *current_handle_table(void)
 {
-    for (int i = 3; i < MAX_FDS; i++)
-    {
-        if (!fd_table[i].used)
-            return i;
-    }
-    return -1;
+    task_t *current = task_get_current();
+    return current ? current->objects : NULL;
 }
 
 static void sys_open(struct regs *r)
@@ -405,26 +403,41 @@ static void sys_open(struct regs *r)
         return;
     }
 
-    size_t size = 0;
-    const void *data = mupixfs_load_file(path, &size);
-    if (!data)
+    object_header_t *file = mupixfs_open_file(path);
+    if (!file)
     {
         r->eax = -1;
         return;
     }
 
-    const int fd = fd_alloc();
-    if (fd < 0)
+    /* Create the table on first open, exactly like enter_user_mode(). */
+    object_handle_table_t *table = task_handle_table();
+    if (!table)
     {
+        object_dereference(file);
         r->eax = -1;
         return;
     }
 
-    fd_table[fd].used = 1;
-    fd_table[fd].data = (const unsigned char *)data;
-    fd_table[fd].size = size;
-    fd_table[fd].pos = 0;
-    r->eax = fd;
+    /*
+     * requester_id is the pid for now: there is no uid yet.  File objects
+     * use the default owner 0 / mode ALL, so this only exercises the
+     * plumbing; real credentials come later.
+     */
+    const task_t *current = task_get_current();
+    const uint32_t requester_id = current ? current->pid : 0;
+
+    handle_t handle;
+    if (object_insert_handle(file, OBJECT_ACCESS_READ, requester_id,
+                             table, &handle, NULL) != OBJ_OK)
+    {
+        object_dereference(file);
+        r->eax = -1;
+        return;
+    }
+
+    /* The table now owns the object reference. */
+    r->eax = (int)handle;
 }
 
 static void sys_readfd(struct regs *r)
@@ -432,14 +445,23 @@ static void sys_readfd(struct regs *r)
     const int fd = r->ebx;
     char *buf = (char *)r->ecx;
     const int len = r->edx;
+    object_handle_table_t *table = current_handle_table();
 
-    if (fd < 0 || fd >= MAX_FDS || !fd_table[fd].used || !buf || len <= 0)
+    if (fd <= 0 || !table || !buf || len <= 0)
     {
         r->eax = -1;
         return;
     }
 
-    mupix_fd_t *f = &fd_table[fd];
+    object_header_t *object = object_from_handle(table, (handle_t)fd,
+                                                 OBJECT_ACCESS_READ);
+    if (!object || object->type != mupixfs_file_type())
+    {
+        r->eax = -1;
+        return;
+    }
+
+    mupixfs_file_t *f = object_body(object);
     size_t remaining = (f->pos < f->size) ? (f->size - f->pos) : 0;
     size_t to_copy = (size_t)len;
     if (to_copy > remaining)
@@ -508,22 +530,37 @@ static void sys_writefd(struct regs *r)
         return;
     }
 
+    /*
+     * Any other descriptor must resolve a WRITE handle.  No writable
+     * object type exists yet, so a resolvable handle still cannot be
+     * written; the lookup is here so the plumbing is exercised.
+     */
+    object_handle_table_t *table = current_handle_table();
+    object_header_t *object = (fd > 0 && table)
+        ? object_from_handle(table, (handle_t)fd, OBJECT_ACCESS_WRITE)
+        : NULL;
+    if (object && object->type == mupixfs_file_type())
+    {
+        /* A file handle resolved for write, but MUPIXFS files are
+         * read-only: no writable object type exists yet. */
+        r->eax = -1;
+        return;
+    }
     r->eax = -1;
 }
 
 static void sys_closefd(struct regs *r)
 {
     const int fd = r->ebx;
-    if (fd < 3 || fd >= MAX_FDS || !fd_table[fd].used)
+    object_handle_table_t *table = current_handle_table();
+
+    if (fd <= 0 || !table)
     {
         r->eax = -1;
         return;
     }
-    fd_table[fd].used = 0;
-    fd_table[fd].data = NULL;
-    fd_table[fd].size = 0;
-    fd_table[fd].pos = 0;
-    r->eax = 0;
+
+    r->eax = (object_close(table, (handle_t)fd) == OBJ_OK) ? 0 : -1;
 }
 
 

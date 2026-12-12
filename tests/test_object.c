@@ -511,6 +511,98 @@ static void test_paths(void)
     object_handle_table_destroy(&table);
 }
 
+/* 10. Duplicate: two independent slots share one object. */
+static void test_duplicate(void)
+{
+    object_handle_table_t src;
+    object_handle_table_t dst;
+    object_header_t *object;
+    handle_t h1 = OBJECT_HANDLE_INVALID;
+    handle_t h2 = OBJECT_HANDLE_INVALID;
+    handle_t bad = OBJECT_HANDLE_INVALID;
+
+    printf("\n=== Test: handle duplicate ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&src);
+    object_handle_table_init(&dst);
+
+    object = make_named("dup_handle", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "object created");
+    TEST_ASSERT_EQ(object_open(object_root(), "dup_handle", OBJECT_ACCESS_READ, 1,
+                               &src, &h1, NULL), OBJ_OK, "open source handle");
+    object_dereference(object); /* only the handles keep it alive */
+
+    TEST_ASSERT_EQ(object_handle_duplicate(&src, h1, &dst, &h2), OBJ_OK,
+                   "duplicate into second table");
+    TEST_ASSERT_EQ(dst.count, 1, "duplicate occupies a destination slot");
+    TEST_ASSERT_EQ(object->ref_count, 2, "duplicate added one reference");
+    TEST_ASSERT(object_from_handle(&dst, h2, OBJECT_ACCESS_READ) == object,
+                "duplicate resolves in the destination");
+
+    TEST_ASSERT_EQ(object_close(&src, h1), OBJ_OK, "close source handle");
+    TEST_ASSERT_EQ(destroy_count, 0, "object alive through the duplicate");
+    TEST_ASSERT(object_from_handle(&dst, h2, OBJECT_ACCESS_READ) == object,
+                "duplicate still valid after source close");
+
+    TEST_ASSERT_EQ(object_handle_duplicate(&src, h1, &dst, &bad),
+                   OBJ_ERR_HANDLE, "duplicate of a stale handle fails");
+    TEST_ASSERT_EQ(object_handle_duplicate(&src, OBJECT_HANDLE_INVALID, &dst, &bad),
+                   OBJ_ERR_HANDLE, "duplicate of the invalid handle fails");
+
+    TEST_ASSERT_EQ(object_close(&dst, h2), OBJ_OK, "close duplicate");
+    TEST_ASSERT_EQ(destroy_count, 1, "destroyed after the last close");
+
+    object_handle_table_destroy(&src);
+    object_handle_table_destroy(&dst);
+}
+
+/* 11. Duplicating into a full table fails and leaves the source untouched. */
+static void test_duplicate_full(void)
+{
+    object_handle_table_t src;
+    object_handle_table_t full;
+    object_header_t *object;
+    handle_t h = OBJECT_HANDLE_INVALID;
+    handle_t out = OBJECT_HANDLE_INVALID;
+    uint32_t refs;
+    int filled = 1;
+
+    printf("\n=== Test: duplicate into a full table ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&src);
+    object_handle_table_init(&full);
+
+    object = make_named("dup_full", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "object created");
+    TEST_ASSERT_EQ(object_open(object_root(), "dup_full", OBJECT_ACCESS_READ, 1,
+                               &src, &h, NULL), OBJ_OK, "open source handle");
+
+    for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
+        handle_t tmp;
+        if (object_handle_duplicate(&src, h, &full, &tmp) != OBJ_OK) {
+            filled = 0;
+            break;
+        }
+    }
+    TEST_ASSERT(filled, "destination filled to capacity");
+    TEST_ASSERT_EQ(full.count, OBJECT_HANDLE_TABLE_CAPACITY - 1,
+                   "destination is full");
+
+    refs = object->ref_count;
+    TEST_ASSERT_EQ(object_handle_duplicate(&src, h, &full, &out),
+                   OBJ_ERR_NO_MEMORY, "duplicate into a full table fails");
+    TEST_ASSERT_EQ(object->ref_count, refs,
+                   "failed duplicate left the refcount unchanged");
+    TEST_ASSERT(object_from_handle(&src, h, OBJECT_ACCESS_READ) == object,
+                "source handle still valid after the failure");
+    TEST_ASSERT_EQ(full.count, OBJECT_HANDLE_TABLE_CAPACITY - 1,
+                   "destination unchanged by the failure");
+
+    object_handle_table_destroy(&full);
+    object_dereference(object);
+    object_handle_table_destroy(&src);
+}
+
 /* ------------------------------------------------------------------ */
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
@@ -535,6 +627,8 @@ int main(void)
     test_two_handles();
     test_table_destroy();
     test_paths();
+    test_duplicate();
+    test_duplicate_full();
 
     /*
      * 10. Directory destroy frees its name entries: leave one named object
