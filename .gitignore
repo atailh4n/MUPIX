@@ -36,10 +36,16 @@
 *.x86_64
 *.hex
 # MUPIX specific
+build/
 mupixfs.img
 tools/mkmupixfs
 kernel.bin
 *.iso
+qemu.log
+qemu_final.log
+
+# Editor / IDE
+.idea/
 
 # Debug files
 *.dSYM/
