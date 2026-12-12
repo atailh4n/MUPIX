@@ -309,7 +309,7 @@ static void sys_read(struct regs *r)
     char c = 0;
     while (c == 0)
     {
-        c = kbd_getchar();
+        c = console_getc();
         if (c == 0)
         {
             task_yield();
