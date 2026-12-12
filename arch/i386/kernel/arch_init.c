@@ -35,8 +35,10 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     bool memmap_built = false;
     boot_memmap_t memmap;
     boot_mem_region_t regions[PMM_MAX_REGIONS];
+    pmm_reserved_region_t reserved[PMM_MAX_RESERVED];
 
-    memmap_built = multiboot_build_memmap(mb_info, regions, PMM_MAX_REGIONS, &memmap);
+    memmap_built = multiboot_build_memmap(mb_info, regions, PMM_MAX_REGIONS,
+                                          reserved, PMM_MAX_RESERVED, &memmap);
 
     if (!memmap_built)
         panic("arch_init: Failed to build memory map");
@@ -56,7 +58,6 @@ void arch_init(unsigned int magic, multiboot_info_t *mb_info)
     {
         multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
 
-        uint32_t *raw_addr = (uint32_t *)mb_info->mods_addr;
         mupixfs_init((void *)mod->mod_start);
     }
 

@@ -7,13 +7,23 @@
 /**
  * PMM Implementation - Physical Memory Manager
  *
- * The PMM manages physical memory frames (4KB). It uses a simple bump
- * allocator backed by regions discovered via Multiboot MMAP.
+ * The PMM manages physical memory frames (4KB) with a bitmap. Bits are
+ * 1 for "used/reserved" and 0 for "free/allocatable".
  *
  * Bootstrap: a small static bitmap (bootstrap_bitmap) is used until
  * pmm_bitmap_move() is called. That call allocates a proper bitmap,
  * copies everything over, and then frees the static buffer.
+ *
+ * Accounting is honest: total_pages is derived from the highest usable
+ * frame and free_frames is counted from the live bitmap, so reserved
+ * frames (kernel, Multiboot data, modules, holes) are never reported as
+ * available.
  */
+
+/* Optional boot-time consistency check (off by default). */
+#ifndef PMM_SELF_CHECK
+#define PMM_SELF_CHECK 0
+#endif
 
 // Kernel boundaries from the linker
 extern uint8_t __kernel_start;
@@ -41,37 +51,185 @@ static size_t total_pages;         // total frames managed
 static phys_addr_t min_phys_addr;
 static phys_addr_t max_phys_addr;
 
+/* Where the bootstrap bitmap was placed (exposed for later relocation). */
+static phys_addr_t bitmap_phys_start = 0;
+static size_t bitmap_phys_size = 0;
+
+/*
+ * Reservation log. Every range that is marked used during init is kept
+ * here so the optional self-check can rebuild a reference bitmap. The
+ * capacity covers the Multiboot reservations plus the mmap regions,
+ * the kernel, the low 1 MiB and the bitmap itself.
+ */
+#define PMM_RESERVED_CAPACITY (PMM_MAX_RESERVED + PMM_MAX_REGIONS + 4)
+static pmm_reserved_region_t reserved_list[PMM_RESERVED_CAPACITY];
+static size_t reserved_list_count = 0;
+
+/**
+ * bitmap_mark_range - Mark every frame touched by [addr, addr+len)
+ *
+ * @bm must be a bitmap with the same layout as the live one. The range
+ * is clamped to the managed physical range and the loop stops before
+ * writing past bitmap_length, so an entry above max_phys_addr (e.g. the
+ * reserved region ending at 4 GiB) is harmless.
+ */
+static void bitmap_mark_range(uint8_t *bm, const phys_addr_t addr, const size_t len)
+{
+    if (len == 0)
+        return;
+
+    const uint64_t start = (uint64_t)addr;
+    uint64_t end = (uint64_t)addr + (uint64_t)len;   // exclusive
+    const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
+
+    if (start >= managed_end)
+        return;
+    if (end > managed_end)
+        end = managed_end;
+
+    const size_t start_page = (size_t)(start / PMM_FRAME_SIZE);
+    size_t end_page = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+    if (end_page > total_pages)
+        end_page = total_pages;
+
+    for (size_t page = start_page; page < end_page; page++)
+    {
+        const size_t byte_index = page / 8;
+        if (byte_index >= bitmap_length)
+            break;
+        bm[byte_index] |= (uint8_t)(1u << (page % 8));
+    }
+}
+
 /**
  * pmm_mark_used - Mark physical memory as allocated
  */
 void pmm_mark_used(const phys_addr_t addr, const size_t len)
 {
-    const size_t start_page = addr / PMM_FRAME_SIZE;
-    const size_t num_pages = (len + 0xFFF) / PMM_FRAME_SIZE;
-
-    for (size_t i = 0; i < num_pages; i++) {
-        const size_t page = start_page + i;
-        const size_t byte_index = page / 8;
-        const size_t bit_index  = page % 8;
-
-        bitmap[byte_index] |= (1 << bit_index);
-    }
+    bitmap_mark_range(bitmap, addr, len);
 }
+
+/**
+ * reserve_range - Record and reserve [start, end)
+ *
+ * All init-time reservations go through here so the self-check sees
+ * exactly the same list that was applied to the live bitmap.
+ */
+static void reserve_range(const phys_addr_t start, const phys_addr_t end)
+{
+    if (end <= start)
+        return;
+
+    if (reserved_list_count >= PMM_RESERVED_CAPACITY)
+        panic("PMM: reservation list overflow");
+
+    reserved_list[reserved_list_count].start = start;
+    reserved_list[reserved_list_count].end   = end;
+    reserved_list_count++;
+
+    pmm_mark_used(start, end - start);
+}
+
+/**
+ * range_is_free - True if every frame in [start, start+len) is free
+ */
+static bool range_is_free(const phys_addr_t start, const size_t len)
+{
+    if (len == 0)
+        return false;
+
+    const uint64_t end = (uint64_t)start + (uint64_t)len;
+    const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
+    if (start >= managed_end || end > managed_end)
+        return false;
+
+    const size_t first_page = start / PMM_FRAME_SIZE;
+    const size_t last_page  = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+
+    for (size_t page = first_page; page < last_page; page++)
+    {
+        if (bitmap[page / 8] & (uint8_t)(1u << (page % 8)))
+            return false;
+    }
+    return true;
+}
+
+#if PMM_SELF_CHECK
+/**
+ * pmm_self_check - Rebuild a reference bitmap from the reservation log
+ * and compare it with the live one. Also verifies that no reserved
+ * frame is allocatable. Debug-only; not part of the normal boot.
+ */
+static void pmm_self_check(void)
+{
+    static uint8_t reference[PMM_BOOTSTRAP_SIZE];
+
+    memset(reference, 0, bitmap_length);
+    for (size_t i = 0; i < reserved_list_count; i++)
+    {
+        bitmap_mark_range(reference, reserved_list[i].start,
+                          reserved_list[i].end - reserved_list[i].start);
+    }
+
+    size_t mismatches = 0;
+    for (size_t i = 0; i < bitmap_length; i++)
+    {
+        uint8_t mask = 0xFF;
+        if ((i + 1) * 8 > total_pages)
+        {
+            const size_t valid = total_pages - i * 8;
+            mask = (uint8_t)((1u << valid) - 1);
+        }
+        if ((bitmap[i] ^ reference[i]) & mask)
+            mismatches++;
+    }
+
+    if (mismatches)
+    {
+        console_puts("PMM: self-check bitmap mismatches: ");
+        console_put_hex((uint32_t)mismatches);
+        console_putc('\n');
+        panic("PMM: boot-time self-check failed");
+    }
+
+    for (size_t i = 0; i < reserved_list_count; i++)
+    {
+        const phys_addr_t rstart = reserved_list[i].start;
+        uint64_t rend = reserved_list[i].end;
+        const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
+
+        if (rstart >= managed_end)
+            continue;
+        if (rend > managed_end)
+            rend = managed_end;
+
+        const size_t first_page = rstart / PMM_FRAME_SIZE;
+        const size_t last_page  = (size_t)((rend + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+        for (size_t page = first_page; page < last_page && page < total_pages; page++)
+        {
+            if (!(bitmap[page / 8] & (uint8_t)(1u << (page % 8))))
+                panic("PMM: reserved frame is allocatable");
+        }
+    }
+
+    console_puts("[OK] PMM self-check\n");
+}
+#endif
 
 /**
  * bitmap_alloc_frame - Allocate a single frame from the current bitmap
  */
 static phys_addr_t bitmap_alloc_frame(void)
 {
-    for (size_t i = 0; i < bitmap_length; i++) {
-        if (bitmap[i] != 0xFF) {
-            uint8_t byte = bitmap[i];
-            for (int bit = 0; bit < 8; bit++) {
-                if ((byte & (1 << bit)) == 0) {
-                    bitmap[i] |= (1 << bit);
-                    return (i * 8 + bit) * PMM_FRAME_SIZE;
-                }
-            }
+    for (size_t page = 0; page < total_pages; page++)
+    {
+        const size_t byte_index = page / 8;
+        const size_t bit_index  = page % 8;
+
+        if ((bitmap[byte_index] & (uint8_t)(1u << bit_index)) == 0)
+        {
+            bitmap[byte_index] |= (uint8_t)(1u << bit_index);
+            return page * PMM_FRAME_SIZE;
         }
     }
     panic("PMM: out of memory");
@@ -102,37 +260,67 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     if (bitmap_length > PMM_BOOTSTRAP_SIZE)
         panic("PMM: bootstrap bitmap too small for physical memory");
 
-    // Find a region in memory where the bitmap itself can reside.
-    // (The bootstrap array is already in use; we will later relocate to
-    //  a dynamically allocated area via pmm_bitmap_move().)
-    bool bitmap_found = false;
+    /*
+     * 1. Reserve everything that must never be handed out, BEFORE the
+     * bitmap is placed or the frame pool is carved.
+     */
+
+    // Kernel image
+    reserve_range(k_start, k_start + kernel_size);
+
+    /*
+     * Low 1 MiB. The QEMU/GRUB e820 map covers 0x0-0x9FC00 (usable),
+     * 0x9FC00-0xA0000 and 0xF0000-0x100000 (reserved), but leaves
+     * 0xA0000-0xF0000 (VGA/ROM) with no entry at all. Without this
+     * blanket that 320 KiB hole would stay allocatable, so it is kept.
+     */
+    reserve_range(0x0, 0x100000);
+
+    // Every non-usable mmap entry (may lie above max_phys_addr; harmless)
     for (size_t i = 0; i < pmm_mmap->region_count; i++) {
         const boot_mem_region_t *mr = &pmm_mmap->regions[i];
+        if (!mr->usable)
+            reserve_range(mr->start, mr->end);
+    }
+
+    // Bootloader-owned ranges from Multiboot (MBI, cmdline, mmap, modules)
+    for (size_t i = 0; i < pmm_mmap->reserved_count; i++) {
+        reserve_range(pmm_mmap->reserved[i].start, pmm_mmap->reserved[i].end);
+    }
+
+    /*
+     * 2. Place the bitmap inside a usable region, entirely above the
+     * reservations already applied. Testing the live bitmap guarantees
+     * we never collide with the kernel, modules, Multiboot data or a
+     * non-usable entry.
+     */
+    bool bitmap_found = false;
+    for (size_t i = 0; i < pmm_mmap->region_count && !bitmap_found; i++) {
+        const boot_mem_region_t *mr = &pmm_mmap->regions[i];
+        if (!mr->usable)
+            continue;
 
         phys_addr_t region_start = mr->start;
         if (region_start < min_phys_addr)
             region_start = min_phys_addr;   // clamp, don't skip
-
         if (region_start >= mr->end)
             continue;   // nothing left after clamping
 
-        const size_t length = mr->end - region_start;
+        // Page-align the candidate start upwards.
+        region_start = (region_start + PMM_FRAME_SIZE - 1) & ~(phys_addr_t)(PMM_FRAME_SIZE - 1);
 
-        if (mr->usable && length >= bitmap_length) {
-            phys_addr_t bitmap_end = region_start + bitmap_length;
-
-            // Must not overlap with the kernel
-            if (region_start < k_end && bitmap_end > k_start)
+        // First-fit scan inside the region: the first frame after the
+        // kernel may be taken by a module, so try every page-aligned
+        // candidate until one has bitmap_length free bytes.
+        for (phys_addr_t cand = region_start;
+             cand < mr->end && (mr->end - cand) >= bitmap_length;
+             cand += PMM_FRAME_SIZE) {
+            if (!range_is_free(cand, bitmap_length))
                 continue;
 
-            // Here we only mark this region as used (reserved for the future
-            // bitmap). The current bitmap is still bootstrap_bitmap.
-            pmm_mark_used(region_start, bitmap_length);
-
-            // Mark the kernel and the first 1 MiB as used
-            pmm_mark_used(k_start, kernel_size);
-            pmm_mark_used(0x0, 0x100000);
-
+            bitmap_phys_start = cand;
+            bitmap_phys_size  = bitmap_length;
+            reserve_range(cand, cand + bitmap_length);
             bitmap_found = true;
             break;
         }
@@ -140,13 +328,6 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
 
     if (!bitmap_found)
         panic("PMM: no suitable place for PMM allocator");
-
-    // Mark all unusable regions as occupied
-    for (size_t i = 0; i < pmm_mmap->region_count; i++) {
-        const boot_mem_region_t *mr = &pmm_mmap->regions[i];
-        if (!mr->usable)
-            pmm_mark_used(mr->start, mr->end - mr->start);
-    }
 
     // Build the list of usable regions for future queries
     for (size_t i = 0; i < pmm_mmap->region_count; i++) {
@@ -157,6 +338,10 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
             usable_region_count++;
         }
     }
+
+#if PMM_SELF_CHECK
+    pmm_self_check();
+#endif
 
     // Pre-allocate a small pool of frames for early page table allocations
     for (int i = 0; i < PMM_POOL_SIZE; i++)
@@ -245,6 +430,9 @@ void pmm_bitmap_move(void)
 void pmm_free(phys_addr_t frame)
 {
     size_t page = frame / PMM_FRAME_SIZE;
+    if (page >= total_pages)
+        return;
+
     size_t byte_index = page / 8;
     size_t bit_index  = page % 8;
 
@@ -260,4 +448,41 @@ void pmm_free(phys_addr_t frame)
 phys_addr_t pmm_max_phys(void)
 {
     return max_phys_addr;
+}
+
+size_t pmm_total_frames(void)
+{
+    return total_pages;
+}
+
+size_t pmm_free_frames(void)
+{
+    size_t free_frames = 0;
+
+    for (size_t page = 0; page < total_pages; page++)
+    {
+        if (!(bitmap[page / 8] & (uint8_t)(1u << (page % 8))))
+            free_frames++;
+    }
+    return free_frames;
+}
+
+pmm_stats_t pmm_get_stats(void)
+{
+    pmm_stats_t stats;
+
+    stats.total_frames = total_pages;
+    stats.free_frames  = pmm_free_frames();
+    stats.used_frames  = stats.total_frames - stats.free_frames;
+    return stats;
+}
+
+phys_addr_t pmm_bitmap_phys(void)
+{
+    return bitmap_phys_start;
+}
+
+size_t pmm_bitmap_size(void)
+{
+    return bitmap_phys_size;
 }

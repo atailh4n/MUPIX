@@ -52,15 +52,40 @@ static void pmm_init_test(pmm_state_t *pmm, uint32_t total_mem_mb) {
     pmm->max_phys_addr = total_mem_mb * 1024 * 1024;
 }
 
+// Mirrors the kernel's bitmap_mark_range/pmm_mark_used: page-align both
+// ends, clamp to the managed range, never write past bitmap_length.
 static void pmm_mark_used(pmm_state_t *pmm, uint32_t addr, size_t len) {
-    size_t start_page = addr / PMM_FRAME_SIZE;
-    size_t num_pages = (len + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    for (size_t i = 0; i < num_pages; i++) {
-        size_t page = start_page + i;
-        if (page < pmm->total_pages) {
-            pmm->bitmap[page / 8] |= (1 << (page % 8));
-        }
+    if (len == 0) return;
+
+    uint64_t start = addr;
+    uint64_t end = (uint64_t)addr + (uint64_t)len;
+    uint64_t managed_end = (uint64_t)pmm->total_pages * PMM_FRAME_SIZE;
+
+    if (start >= managed_end) return;
+    if (end > managed_end) end = managed_end;
+
+    size_t start_page = (size_t)(start / PMM_FRAME_SIZE);
+    size_t end_page = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+    if (end_page > pmm->total_pages) end_page = pmm->total_pages;
+
+    for (size_t page = start_page; page < end_page; page++) {
+        size_t byte_index = page / 8;
+        if (byte_index >= pmm->bitmap_length) break;
+        pmm->bitmap[byte_index] |= (1 << (page % 8));
     }
+}
+
+static size_t pmm_free_frames(const pmm_state_t *pmm) {
+    size_t free_frames = 0;
+    for (size_t page = 0; page < pmm->total_pages; page++) {
+        if (!(pmm->bitmap[page / 8] & (1 << (page % 8))))
+            free_frames++;
+    }
+    return free_frames;
+}
+
+static int pmm_is_used(const pmm_state_t *pmm, size_t page) {
+    return (pmm->bitmap[page / 8] >> (page % 8)) & 1;
 }
 
 static uint32_t pmm_alloc_frame(pmm_state_t *pmm) {
@@ -338,6 +363,97 @@ static void test_alignment() {
     pmm_cleanup(&pmm);
 }
 
+// Unaligned reservation must cover every touched page, including the
+// final partial page (regression: addr=0x1F00 len=0x200 ends at 0x2100).
+static void test_mark_used_unaligned() {
+    printf("\n=== Test: Unaligned Reservation ===\n");
+
+    pmm_state_t pmm;
+    pmm_init_test(&pmm, 16);
+
+    pmm_mark_used(&pmm, 0x1F00, 0x200);
+
+    TEST_ASSERT(!pmm_is_used(&pmm, 0), "Page before range untouched");
+    TEST_ASSERT(pmm_is_used(&pmm, 1), "First touched page reserved");
+    TEST_ASSERT(pmm_is_used(&pmm, 2), "Final partial page reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, 3), "Page after range untouched");
+
+    pmm_cleanup(&pmm);
+}
+
+// Reservations are clamped to the managed range and never corrupt memory
+// beyond the bitmap (the 4 GiB reserved entry in QEMU's map).
+static void test_mark_used_clamped() {
+    printf("\n=== Test: Clamped Reservation ===\n");
+
+    pmm_state_t pmm;
+    pmm_init_test(&pmm, 8);  // 8MB
+
+    uint8_t *before = malloc(pmm.bitmap_length);
+    memcpy(before, pmm.bitmap, pmm.bitmap_length);
+
+    // Entirely above managed memory: must be a no-op.
+    pmm_mark_used(&pmm, 0xFFFC0000u, 0x40000u);
+    TEST_ASSERT(memcmp(before, pmm.bitmap, pmm.bitmap_length) == 0,
+                "Entry above max_phys corrupts nothing");
+
+    // Straddling the top: only the final managed page is reserved.
+    pmm_mark_used(&pmm, (8 * 1024 * 1024) - PMM_FRAME_SIZE, 3 * PMM_FRAME_SIZE);
+    TEST_ASSERT(pmm_is_used(&pmm, pmm.total_pages - 1),
+                "Last managed page reserved");
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), pmm.total_pages - 1,
+                   "Only one frame consumed by clamped range");
+
+    free(before);
+    pmm_cleanup(&pmm);
+}
+
+// Reserved frames must never be handed out by the allocator.
+static void test_reserved_not_allocatable() {
+    printf("\n=== Test: Reserved Frames Not Allocatable ===\n");
+
+    pmm_state_t pmm;
+    pmm_init_test(&pmm, 16);
+    pmm_mark_used(&pmm, 0, 1024 * 1024);
+    pmm_mark_used(&pmm, 2 * 1024 * 1024, 512 * 1024);
+
+    int in_reserved = 0;
+    uint32_t f;
+    while ((f = pmm_alloc_frame(&pmm)) != 0) {
+        if (f < 1024 * 1024 ||
+            (f >= 2 * 1024 * 1024 && f < (2 * 1024 * 1024 + 512 * 1024)))
+            in_reserved = 1;
+    }
+    TEST_ASSERT(!in_reserved, "Allocator never returned a reserved frame");
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), 0, "All free frames exhausted");
+
+    pmm_cleanup(&pmm);
+}
+
+// Free-count arithmetic against a known reservation set.
+static void test_free_count() {
+    printf("\n=== Test: Free Frame Accounting ===\n");
+
+    // 128 MiB map: total 32768 frames, 1 MiB reserved = 256 frames.
+    pmm_state_t pmm128;
+    pmm_init_test(&pmm128, 128);
+    TEST_ASSERT_EQ(pmm128.total_pages, 32768, "128 MiB = 32768 frames");
+    pmm_mark_used(&pmm128, 0, 1024 * 1024);
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm128), 32768 - 256,
+                   "128 MiB free count after 1 MiB reservation");
+    pmm_cleanup(&pmm128);
+
+    // 1 GiB map: total 262144 frames, 1 MiB low + 16 MiB high reserved.
+    pmm_state_t pmm1g;
+    pmm_init_test(&pmm1g, 1024);
+    TEST_ASSERT_EQ(pmm1g.total_pages, 262144, "1 GiB = 262144 frames");
+    pmm_mark_used(&pmm1g, 0, 1024 * 1024);
+    pmm_mark_used(&pmm1g, 0x3F000000u, 16 * 1024 * 1024);
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm1g), 262144 - 256 - 4096,
+                   "1 GiB free count after low and high reservations");
+    pmm_cleanup(&pmm1g);
+}
+
 int main() {
     printf("PMM Allocator Tests\n");
     printf("===================\n");
@@ -350,6 +466,10 @@ int main() {
     test_fragmentation();
     test_bitmap_calculation();
     test_alignment();
+    test_mark_used_unaligned();
+    test_mark_used_clamped();
+    test_reserved_not_allocatable();
+    test_free_count();
     
     printf("\n===================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

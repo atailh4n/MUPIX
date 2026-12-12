@@ -62,6 +62,9 @@ typedef struct
     uint32_t type;
 } __attribute__((packed)) mmap_entry_t;
 
-bool multiboot_build_memmap(const multiboot_info_t *mbi, boot_mem_region_t *regions, size_t capacity, boot_memmap_t *out_map);
+bool multiboot_build_memmap(const multiboot_info_t *mbi,
+                            boot_mem_region_t *regions, size_t capacity,
+                            pmm_reserved_region_t *reserved, size_t reserved_capacity,
+                            boot_memmap_t *out_map);
 
 #endif

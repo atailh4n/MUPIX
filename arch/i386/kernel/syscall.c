@@ -449,12 +449,51 @@ static void sys_ps(struct regs *r)
     r->eax = 0;
 }
 
+static void meminfo_put_dec(uint32_t value)
+{
+    char buf[10];
+    int i = 0;
+
+    if (value == 0)
+    {
+        console_putc('0');
+        return;
+    }
+
+    while (value > 0 && i < (int)sizeof(buf))
+    {
+        buf[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0)
+        console_putc(buf[--i]);
+}
+
 static void sys_meminfo(struct regs *r)
 {
     (void)r;
+
+    const pmm_stats_t stats = pmm_get_stats();
+
     console_puts("Physical memory limit: ");
     console_put_hex((uint32_t)pmm_max_phys());
     console_puts("\n");
+
+    console_puts("Total frames: ");
+    meminfo_put_dec((uint32_t)stats.total_frames);
+    console_puts("\n");
+
+    console_puts("Used frames:  ");
+    meminfo_put_dec((uint32_t)stats.used_frames);
+    console_puts("\n");
+
+    console_puts("Free frames:  ");
+    meminfo_put_dec((uint32_t)stats.free_frames);
+    console_puts(" (");
+    meminfo_put_dec((uint32_t)((stats.free_frames * PMM_FRAME_SIZE) / 1024));
+    console_puts(" KiB)\n");
+
     r->eax = 0;
 }
 
