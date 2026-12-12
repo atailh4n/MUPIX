@@ -1,6 +1,8 @@
 #ifndef ARCH_PAGING_H
 #define ARCH_PAGING_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <kernel/pmm.h>
 
@@ -41,6 +43,27 @@ void paging_init(const boot_memmap_t *memmap);
  * (PAGING_PAGE_USER) must stay below KERNEL_VIRT_BASE.
  */
 void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
+
+/**
+ * paging_user_range_ok - Validate a user-supplied buffer
+ * @addr: user virtual address
+ * @len: number of bytes
+ * @write: require write access (copy_to_user), else read access
+ *
+ * The single authoritative check for pointers that come from ring 3.
+ * It walks the directory currently loaded in CR3 (kernel_page_dir):
+ *
+ *  - the whole range must stay below KERNEL_VIRT_BASE; the end is checked
+ *    with the subtraction form, so a wrapped addr + len can never pass,
+ *  - every page the range touches must be present, user-accessible
+ *    (PDE and PTE) and, for a write, writable (PDE and PTE),
+ *  - len == 0 is trivially OK: nothing is accessed, so there is nothing
+ *    to validate (callers may still reject a NULL base themselves).
+ *
+ * No allocation, no side effects, safe to call from a syscall or a fault
+ * handler.  Returns true when the whole range is usable.
+ */
+bool paging_user_range_ok(uint32_t addr, size_t len, bool write);
 
 /**
  * paging_kernel_dir_phys - Physical address of the kernel page directory

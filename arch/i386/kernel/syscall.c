@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <arch/vga.h>
+#include <arch/paging.h>
 #include <kernel/task.h>
 #include <kernel/sched.h>
 #include <kernel/console.h>
@@ -18,50 +19,53 @@
 
 // Maximum string length to copy from userspace
 #define MAX_USER_STRING 1024
-#define USER_SPACE_LIMIT 0xC0000000 // 3GB mark - typical user/kernel split
+
+/*
+ * Every user pointer is validated through paging_user_range_ok(), the
+ * single authoritative check (arch/i386/kernel/paging.c).  It walks the
+ * page directory currently in CR3 and requires present + user pages for
+ * the whole range, writable ones for copy_to_user().
+ *
+ * An empty range (n == 0) is trivially valid: nothing is accessed.
+ */
 
 /**
  * copy_from_user - Copy data from userspace to kernel space
  * @dest: Kernel destination address
- * @src: Usersource source address
+ * @src: User source address
  * @n: Number of bytes to copy
  *
- * Returns: 0 on success, -1 on failure (invalid user address)
+ * Returns: 0 on success, -1 on failure (invalid user address).  Nothing
+ * is copied when the range is rejected.
  */
 int copy_from_user(void *dest, const void *src, size_t n)
 {
-    const uint32_t user_addr = (uint32_t)src;
-    //fuckass kernel
-    uint32_t kernel_addr = (uint32_t)dest;
+    if (n == 0)
+        return 0;
 
-    // Check if the entire user range is valid (below user space limit)
-    if (user_addr + n > USER_SPACE_LIMIT || user_addr + n < user_addr)
-    {
-        return -1; // Invalid user address or overflow
-    }
+    if (!paging_user_range_ok((uint32_t)(uintptr_t)src, n, false))
+        return -1;
 
-    // For identity mapping, just copy
-    // this would need to check page permissions and handle page faults
     memcpy(dest, src, n);
     return 0;
 }
 
 /**
  * copy_to_user - Copy data from kernel space to userspace
- * @dest: Userspace destination address
+ * @dest: User destination address
  * @src: Kernel source address
  * @n: Number of bytes to copy
  *
- * Returns: 0 on success, -1 on failure
+ * Returns: 0 on success, -1 on failure.  Nothing is copied when the
+ * range is rejected.
  */
 int copy_to_user(void *dest, const void *src, size_t n)
 {
-    const uint32_t user_addr = (uint32_t)dest;
+    if (n == 0)
+        return 0;
 
-    if (user_addr + n > USER_SPACE_LIMIT || user_addr + n < user_addr)
-    {
+    if (!paging_user_range_ok((uint32_t)(uintptr_t)dest, n, true))
         return -1;
-    }
 
     memcpy(dest, src, n);
     return 0;
@@ -73,6 +77,10 @@ int copy_to_user(void *dest, const void *src, size_t n)
  * @src: Userspace source string
  * @n: Maximum bytes to copy (including null terminator)
  *
+ * Validates page by page while walking: a string may end before n, so
+ * checking the whole n range up front would reject valid strings that
+ * end at the edge of a mapping.  Always null-terminates on truncation.
+ *
  * Returns: Number of bytes copied (including null) on success, -1 on failure
  */
 int strncpy_from_user(char *dest, const char *src, size_t n)
@@ -80,29 +88,34 @@ int strncpy_from_user(char *dest, const char *src, size_t n)
     if (n == 0)
         return -1;
 
-    const uint32_t user_addr = (uint32_t)src;
+    const uint32_t base = (uint32_t)(uintptr_t)src;
+    uint32_t checked_page = 0xFFFFFFFFu;
 
     for (size_t i = 0; i < n; i++)
     {
-        // Check bounds before each character
-        if (user_addr + i >= USER_SPACE_LIMIT)
+        /*
+         * Cannot wrap: the first byte at or above KERNEL_VIRT_BASE is
+         * rejected, so base + i is checked before it could overflow.
+         */
+        const uint32_t addr = base + (uint32_t)i;
+        const uint32_t page = addr & ~0xFFFu;
+
+        if (page != checked_page)
         {
-            return -1;
+            if (!paging_user_range_ok(addr, 1, false))
+                return -1;
+            checked_page = page;
         }
 
-        // Copy one byte
         dest[i] = src[i];
 
-        // Stop at null terminator
         if (dest[i] == '\0')
-        {
-            return i + 1;
-        }
+            return (int)(i + 1);
     }
 
     // Buffer full without finding null terminator
     dest[n - 1] = '\0';
-    return n;
+    return (int)n;
 }
 
 // Syscall function type
@@ -176,6 +189,11 @@ static void sys_execve(struct regs *r)
         return;
     }
 
+    /*
+     * argv/envp are passed through unvalidated on purpose: task_execve()
+     * does not dereference them today (see the documentation there).
+     * Whoever starts consuming them must validate them first.
+     */
     const int ret = task_execve(path_buf, (char *const *)r->ecx, (char *const *)r->edx);
     r->eax = ret;
 }
@@ -242,6 +260,17 @@ static void sys_wait(struct regs *r)
 {
     int kstatus = 0;
     int pid;
+
+    /*
+     * Validate the status pointer BEFORE reaping: a bad pointer must not
+     * lose the child's exit status (or the child itself).
+     */
+    if (r->ebx != 0 && !paging_user_range_ok(r->ebx, sizeof(int), true))
+    {
+        r->eax = -1;
+        return;
+    }
+
     do
     {
         pid = sched_wait_child(&kstatus);
@@ -250,7 +279,11 @@ static void sys_wait(struct regs *r)
     if (pid >= 0 && r->ebx != 0)
     {
         int *ustatus = (int *)r->ebx;
-        copy_to_user(ustatus, &kstatus, sizeof(int));
+        if (copy_to_user(ustatus, &kstatus, sizeof(int)) < 0)
+        {
+            r->eax = -1;
+            return;
+        }
     }
 
     r->eax = pid;
@@ -270,8 +303,7 @@ static void sys_dmesg(struct regs *r)
     (void)ubuf; (void)cap;
     r->eax = -1;
     return;
-#endif
-
+#else
     if (!ubuf || cap <= 1)
     {
         r->eax = -1;
@@ -279,7 +311,21 @@ static void sys_dmesg(struct regs *r)
     }
 
     static char kbuf[KMSG_CAPACITY + 1];
-    const size_t n = kmsg_read(kbuf, (size_t)cap, NULL);
+
+    /* Never hand kmsg_read() more than kbuf can hold. */
+    size_t want = (size_t)cap;
+    if (want > KMSG_CAPACITY)
+        want = KMSG_CAPACITY;
+
+    const size_t n = kmsg_read(kbuf, want, NULL);
+    kbuf[n] = '\0'; // kmsg_read() skips this when n == cap
+
+    /* Validate the range actually delivered, not the huge requested cap. */
+    if (!paging_user_range_ok(r->ebx, n + 1, true))
+    {
+        r->eax = -1;
+        return;
+    }
 
     if (copy_to_user(ubuf, kbuf, n + 1) < 0)
     {
@@ -288,12 +334,13 @@ static void sys_dmesg(struct regs *r)
     }
 
     r->eax = (int)n;
+#endif
 }
 
 /**
- * sys_read - Read keys
- * Args: ebx = pointer to status (or NULL)
- * Returns: PID of exited child, or -1 if no child
+ * sys_read - Read one key
+ * Args: ebx = destination buffer, ecx = size (must be >= 1)
+ * Returns: 1 on success, -1 on error
  */
 static void sys_read(struct regs *r)
 {
@@ -301,6 +348,13 @@ static void sys_read(struct regs *r)
     const int max = r->ecx;
 
     if (!buf || max <= 0)
+    {
+        r->eax = -1;
+        return;
+    }
+
+    /* Reject a bad destination before consuming a key. */
+    if (!paging_user_range_ok(r->ebx, 1, true))
     {
         r->eax = -1;
         return;
@@ -316,7 +370,12 @@ static void sys_read(struct regs *r)
         }
     }
 
-    buf[0] = c;
+    /* No raw dereference: the range is validated again at store time. */
+    if (copy_to_user(buf, &c, 1) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
     r->eax = 1;
 }
 
@@ -388,7 +447,22 @@ static void sys_readfd(struct regs *r)
 
     if (to_copy > 0)
     {
-        copy_to_user(buf, f->data + f->pos, to_copy);
+        /* Validate what will actually be delivered (0 bytes = EOF is fine). */
+        if (!paging_user_range_ok((uint32_t)(uintptr_t)buf, to_copy, true))
+        {
+            r->eax = -1;
+            return;
+        }
+
+        /*
+         * Do not advance the file position unless the bytes really
+         * reached userspace.
+         */
+        if (copy_to_user(buf, f->data + f->pos, to_copy) < 0)
+        {
+            r->eax = -1;
+            return;
+        }
         f->pos += to_copy;
     }
     r->eax = (int)to_copy;
@@ -401,13 +475,25 @@ static void sys_writefd(struct regs *r)
     int len = r->edx;
     char tmp[256];
 
-    if (len <= 0)
+    if (!buf || len <= 0)
     {
-        r->eax = 0;
+        r->eax = -1;
         return;
     }
     if (len > 255)
         len = 255;
+
+    /*
+     * The base pointer must be readable now; the rest of the read-side
+     * range is validated page by page inside strncpy_from_user(), since
+     * the string may legitimately end before len bytes.
+     */
+    if (!paging_user_range_ok(r->ecx, 1, false))
+    {
+        r->eax = -1;
+        return;
+    }
+
     if (strncpy_from_user(tmp, buf, (size_t)len + 1) < 0)
     {
         r->eax = -1;

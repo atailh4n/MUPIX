@@ -75,6 +75,49 @@ static bool is_mapped(const uint32_t *dir, uint32_t vaddr)
     return (pt[(vaddr >> 12) & 0x3FF] & PAGING_PAGE_PRESENT) != 0;
 }
 
+/**
+ * paging_user_range_ok - Single authoritative user-pointer check
+ *
+ * Walks the active directory page by page.  The end of the range is
+ * validated with the subtraction form (len > KERNEL_VIRT_BASE - addr)
+ * so it can neither overflow nor reach into the kernel half.
+ */
+bool paging_user_range_ok(uint32_t addr, size_t len, bool write)
+{
+    if (len == 0)
+        return true;
+
+    if (addr >= KERNEL_VIRT_BASE || len > (size_t)(KERNEL_VIRT_BASE - addr))
+        return false;
+
+    if (kernel_page_dir == NULL)
+        return false;
+
+    /* Last byte of the range; the range stays below KERNEL_VIRT_BASE. */
+    const uint32_t last = addr + (uint32_t)len - 1;
+
+    for (uint32_t page = addr & ~0xFFFu;; page += 0x1000)
+    {
+        const uint32_t pde = kernel_page_dir[page >> 22];
+        if (!(pde & PAGING_PAGE_PRESENT) || !(pde & PAGING_PAGE_USER))
+            return false;
+        if (write && !(pde & PAGING_PAGE_RW))
+            return false;
+
+        const uint32_t *pt = (const uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        const uint32_t pte = pt[(page >> 12) & 0x3FF];
+        if (!(pte & PAGING_PAGE_PRESENT) || !(pte & PAGING_PAGE_USER))
+            return false;
+        if (write && !(pte & PAGING_PAGE_RW))
+            return false;
+
+        if (page >= (last & ~0xFFFu))
+            break;
+    }
+
+    return true;
+}
+
 void paging_init(const boot_memmap_t *memmap)
 {
     const phys_addr_t dir_phys = pmm_alloc();

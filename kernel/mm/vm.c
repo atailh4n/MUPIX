@@ -3,6 +3,7 @@
 #include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <kernel/panic.h>
+#include <kernel/sched.h>
 #include <arch/vga.h>
 #include <string.h>
 
@@ -118,6 +119,26 @@ void vm_handle_fault(struct regs *r)
         console_putc(hex[(r->err_code >> i) & 0xF]);
     console_puts("\n");
 
-    // For now, any page fault is considered fatal
+    /*
+     * r->cs is authoritative for "came from user mode".  The error
+     * code's user bit is also set when ring 0 touches a user page; that
+     * is a kernel bug (an unchecked user pointer) and must still panic.
+     */
+    if ((r->cs & 3) == 3)
+    {
+        const sched_task_t *task = sched_get_current();
+        console_puts("User fault - terminating PID 0x");
+        console_put_hex(task ? task->pid : 0);
+        console_puts("\n");
+
+        /*
+         * Kill only the faulting task: mark it ZOMBIE and switch away.
+         * Its parent reaps it (and frees its address space) later.
+         * No demand paging, no COW, no signals.
+         */
+        sched_exit(-1);
+    }
+
+    // A fault from ring 0 is a kernel bug: fatal.
     panic("PAGE FAULT NOT IMPLEMENTED");
 }
