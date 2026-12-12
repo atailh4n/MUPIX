@@ -31,6 +31,10 @@ clang -O2 -Wall -Wextra -std=c11 -I. tests/test_pmm.c -o "$BUILD_DIR/test_pmm"
 echo "  Building test_object..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_object.c kernel/object/object.c -o "$BUILD_DIR/test_object"
 
+# Test 6: block layer (compiles the real kernel/block/block.c)
+echo "  Building test_block..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_block.c kernel/block/block.c -o "$BUILD_DIR/test_block"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -55,6 +59,7 @@ run_test "ELF32" "$BUILD_DIR/test_elf"
 run_test "libc string" "$BUILD_DIR/test_libc_string"
 run_test "PMM allocator" "$BUILD_DIR/test_pmm"
 run_test "Object manager" "$BUILD_DIR/test_object"
+run_test "Block layer" "$BUILD_DIR/test_block"
 
 echo ""
 echo "================"

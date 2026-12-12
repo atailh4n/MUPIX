@@ -46,6 +46,7 @@ ARCH_OBJS = \
 	arch/i386/kernel/task.o \
 	arch/i386/drivers/vga.o \
 	arch/i386/drivers/keyboard.o \
+	arch/i386/drivers/ata.o \
 	arch/i386/multiboot/multiboot.o
 
 # Generic kernel objects (source-relative)
@@ -57,6 +58,7 @@ KERNEL_OBJS = \
 	kernel/mm/vm.o \
 	kernel/mm/sched.o \
 	kernel/object/object.o \
+	kernel/block/block.o \
 	kernel/console/console.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/fs/mupixfs.o \

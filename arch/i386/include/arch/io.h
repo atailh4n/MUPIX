@@ -14,4 +14,33 @@ static inline uint8_t inb(uint16_t port) {
     return ret;
 }
 
+static inline void outw(uint16_t port, uint16_t val) {
+    __asm__ volatile ("outw %0, %1" : : "a"(val), "Nd"(port));
+}
+
+static inline uint16_t inw(uint16_t port) {
+    uint16_t ret;
+    __asm__ volatile ("inw %1, %0" : "=a"(ret) : "Nd"(port));
+    return ret;
+}
+
+/*
+ * Block transfers through the 16-bit data port.  The buffer is a kernel
+ * (direct-mapped) address, so rep insw/outsw can write to it directly.
+ * count is the number of 16-bit words, not bytes.
+ */
+static inline void insw(uint16_t port, void *buf, uint32_t count) {
+    __asm__ volatile ("cld; rep insw"
+                      : "+D"(buf), "+c"(count)
+                      : "d"(port)
+                      : "memory");
+}
+
+static inline void outsw(uint16_t port, const void *buf, uint32_t count) {
+    __asm__ volatile ("cld; rep outsw"
+                      : "+S"(buf), "+c"(count)
+                      : "d"(port)
+                      : "memory");
+}
+
 #endif // IO_H
