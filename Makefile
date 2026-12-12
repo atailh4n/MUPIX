@@ -95,7 +95,7 @@ all: $(KERNEL_BIN) $(INITRD)
 	@ln -sf $(INITRD) mupixfs.img
 
 # Kernel binary
-$(KERNEL_BIN): $(BUILD_OBJS)
+$(KERNEL_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD_OBJS)
 
@@ -110,23 +110,23 @@ $(BUILD_MK): tools/mkmupixfs.c
 	$(HOSTCC) $(HOST_CFLAGS) $< -o $@
 
 # Userspace program linking
-$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC)
+$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC)
+$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC)
+$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC)
+$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC)
+$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
@@ -186,18 +186,26 @@ run: all
 run-headless: all
 	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none -no-reboot
 
-# Build bootable ISO (requires grub-mkrescue or xorriso)
+# Build bootable ISO. The image tree is staged under build/ so the source
+# tree stays clean; iso/boot/grub/grub.cfg is the tracked template.
+# grub-mkrescue is required: xorriso alone cannot produce an El Torito
+# image without GRUB's boot image.
+ISO_DIR = $(BUILD_DIR)/iso
+
 iso: $(KERNEL_BIN) $(INITRD)
-	@mkdir -p iso/boot/grub
-	@cp $(KERNEL_BIN) iso/boot/kernel.bin
-	@cp $(INITRD) iso/boot/mupixfs.img
-	@printf 'set timeout=0\nset default=0\nmenuentry "MUPIX" {\n    multiboot /boot/kernel.bin\n    module /boot/mupixfs.img\n    boot\n}\n' > iso/boot/grub/grub.cfg
+	@rm -rf $(ISO_DIR)
+	@mkdir -p $(ISO_DIR)/boot/grub
+	@cp $(KERNEL_BIN) $(ISO_DIR)/boot/kernel.bin
+	@cp $(INITRD) $(ISO_DIR)/boot/mupixfs.img
+	@cp iso/boot/grub/grub.cfg $(ISO_DIR)/boot/grub/grub.cfg
 	@if command -v grub-mkrescue >/dev/null 2>&1; then \
-		grub-mkrescue -o mupix.iso iso 2>/dev/null; \
-	elif command -v xorriso >/dev/null 2>&1; then \
-		xorriso -as mkisofs -o mupix.iso -b boot/grub/grub.cfg iso; \
+		grub-mkrescue -o mupix.iso $(ISO_DIR); \
+	elif command -v grub2-mkrescue >/dev/null 2>&1; then \
+		grub2-mkrescue -o mupix.iso $(ISO_DIR); \
 	else \
-		echo "Error: grub-mkrescue or xorriso required to build ISO"; \
+		echo "Error: grub-mkrescue (or grub2-mkrescue) is required to build the ISO"; \
+		echo "  Debian/Ubuntu: apt install grub-pc-bin xorriso"; \
+		echo "  Fedora: dnf install grub2-tools-extra xorriso"; \
 		exit 1; \
 	fi
 
