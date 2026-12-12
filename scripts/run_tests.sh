@@ -24,6 +24,13 @@ clang -O2 -Wall -Wextra -std=c11 -I. tests/test_libc_string.c -o "$BUILD_DIR/tes
 echo "  Building test_pmm..."
 clang -O2 -Wall -Wextra -std=c11 -I. tests/test_pmm.c -o "$BUILD_DIR/test_pmm"
 
+# Test 5: object manager (compiles the real kernel/object/object.c)
+# Host-side test: uses the host libc headers, so libc/include is not on the
+# include path (it would shadow the host's stdio.h/stdlib.h). The kernel
+# build still compiles object.c against libc/include.
+echo "  Building test_object..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_object.c kernel/object/object.c -o "$BUILD_DIR/test_object"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -47,6 +54,7 @@ run_test "MUPIXFS" "$BUILD_DIR/test_mupixfs"
 run_test "ELF32" "$BUILD_DIR/test_elf"
 run_test "libc string" "$BUILD_DIR/test_libc_string"
 run_test "PMM allocator" "$BUILD_DIR/test_pmm"
+run_test "Object manager" "$BUILD_DIR/test_object"
 
 echo ""
 echo "================"

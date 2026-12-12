@@ -1,0 +1,250 @@
+#ifndef KERNEL_OBJECT_H
+#define KERNEL_OBJECT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * NT-style object manager (core).
+ *
+ * An object is a header followed by a type-specific body in one kmalloc
+ * block.  The header carries the type, reference/handle accounting, an
+ * optional weak name entry and a minimal security descriptor.  The body is
+ * reached through object_body().
+ *
+ * Objects are kept alive by references only.  A name in a directory is a
+ * WEAK reference: naming an object does not raise its ref_count, and
+ * destroying an object unlinks its name.  Every handle owns exactly one
+ * reference.  In 2.1 an object has at most one name; multiple hard links are
+ * a later extension (the header has a single name_entry pointer).
+ *
+ * Paths are '/'-separated and relative to the root passed to object_open();
+ * a leading '/' is skipped.  Component comparison is byte-exact
+ * (case-sensitive).  "" or "/" opens the root itself.
+ */
+
+/* Status codes (all errors are negative). */
+#define OBJ_OK              0   /* success */
+#define OBJ_ERR_INVALID   (-1)   /* bad argument / wrong object type */
+#define OBJ_ERR_NOT_FOUND (-2)   /* no such name, or lookup cannot continue */
+#define OBJ_ERR_ACCESS    (-3)   /* requested access not granted */
+#define OBJ_ERR_EXISTS    (-4)   /* object already named, or name in use */
+#define OBJ_ERR_NO_MEMORY (-5)   /* allocation failed / handle table full */
+#define OBJ_ERR_HANDLE    (-6)   /* invalid, stale or closed handle */
+#define OBJ_ERR_TOO_DEEP  (-7)   /* path exceeds OBJECT_MAX_PATH_DEPTH */
+
+/* Maximum number of path components accepted by object_open(). */
+#define OBJECT_MAX_PATH_DEPTH 32
+
+/* Access bits.  OBJECT_ACCESS_ALL is the owner's implicit access. */
+#define OBJECT_ACCESS_READ    (1u << 0)
+#define OBJECT_ACCESS_WRITE   (1u << 1)
+#define OBJECT_ACCESS_EXECUTE (1u << 2)
+#define OBJECT_ACCESS_DELETE  (1u << 3)
+#define OBJECT_ACCESS_ALL     (OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE | \
+                               OBJECT_ACCESS_EXECUTE | OBJECT_ACCESS_DELETE)
+
+/* Fixed handle table capacity; slot 0 is never allocated. */
+#define OBJECT_HANDLE_TABLE_CAPACITY 64
+
+/* The invalid handle. */
+#define OBJECT_HANDLE_INVALID 0u
+
+/*
+ * Handle encoding: low 16 bits are the slot index, high 16 bits are the
+ * slot generation.  A handle resolves only while both match the slot, so a
+ * stale handle never reaches a reused slot (until the 16-bit generation
+ * wraps after 65535 reuses; widening handles is a later extension).
+ */
+typedef uint32_t handle_t;
+
+#define OBJECT_HANDLE_INDEX(h)      ((uint32_t)(h) & 0xFFFFu)
+#define OBJECT_HANDLE_GENERATION(h) ((uint32_t)(h) >> 16)
+
+typedef struct object_type object_type_t;
+typedef struct object_header object_header_t;
+typedef struct object_name_entry object_name_entry_t;
+
+/**
+ * object_parse_fn - Continue a lookup below this object
+ * @object:        the object that was just resolved
+ * @remaining_path: path text after the resolved component and one '/'
+ * @access:        access mask requested by the opener
+ * @requester_id:  identity of the opener
+ * @out_object:    receives a REFERENCED object on success
+ *
+ * Returns OBJ_OK (with *out_object referenced) or a negative status.
+ */
+typedef int (*object_parse_fn)(object_header_t *object,
+                               const char *remaining_path,
+                               uint32_t access,
+                               uint32_t requester_id,
+                               object_header_t **out_object);
+
+/**
+ * object_destroy_fn - Type-specific cleanup, called at ref_count == 0
+ * @object: object whose body should be released
+ *
+ * The object manager unlinks the name and frees the header/body block
+ * afterwards; this callback only cleans the body's own resources.
+ */
+typedef void (*object_destroy_fn)(object_header_t *object);
+
+/** A static type descriptor, registered once. */
+struct object_type {
+    const char *name;
+    object_parse_fn parse;     /* NULL if the type cannot contain a path */
+    object_destroy_fn destroy; /* NULL if there is nothing to clean */
+};
+
+/** Minimal security descriptor. */
+typedef struct object_security {
+    uint32_t owner_id;
+    uint32_t mode;     /* access mask granted to non-owners */
+} object_security_t;
+
+/**
+ * Object header.  The type-specific body follows in the same allocation;
+ * use object_body() rather than pointer arithmetic.
+ */
+struct object_header {
+    object_type_t *type;
+    uint32_t ref_count;
+    uint32_t handle_count;             /* informational */
+    object_name_entry_t *name_entry;   /* NULL if unnamed */
+    object_security_t security;
+};
+
+/**
+ * Directory entry binding a name to an object.  The directory owns the
+ * entry; the entry does NOT reference the object.  prev_link points at the
+ * pointer that refers to this entry (&dir->entries or &sibling->next), so
+ * unlinking is O(1).
+ */
+struct object_name_entry {
+    char *name;
+    object_header_t *object;
+    object_name_entry_t *next;
+    object_name_entry_t **prev_link;
+    object_header_t *parent_dir;
+};
+
+/** One handle table slot. */
+typedef struct object_handle_slot {
+    object_header_t *object;   /* NULL when the slot is free */
+    uint32_t granted_access;   /* access computed once at open */
+    uint32_t generation;       /* 1-based; bumped on every close */
+} object_handle_slot_t;
+
+/** Standalone fixed-capacity handle table (not wired into tasks in 2.1). */
+typedef struct object_handle_table {
+    object_handle_slot_t slots[OBJECT_HANDLE_TABLE_CAPACITY];
+    uint32_t count;
+} object_handle_table_t;
+
+/**
+ * object_init - Register built-in types and create the root directory
+ *
+ * Creates the unnamed root object, kept alive by one global reference.
+ * Returns OBJ_OK or OBJ_ERR_NO_MEMORY.
+ */
+int object_init(void);
+
+/** object_root - Return the global root object (borrowed). */
+object_header_t *object_root(void);
+
+/**
+ * object_create - Allocate an object with a zeroed body
+ * @type:      static type descriptor
+ * @body_size: bytes for the type-specific body
+ * @security:  copied; NULL means owner 0 with OBJECT_ACCESS_ALL
+ *
+ * Returns with ref_count == 1, handle_count == 0, unnamed.  NULL on OOM.
+ */
+object_header_t *object_create(object_type_t *type, size_t body_size,
+                               const object_security_t *security);
+
+/** object_body - Pointer to the type-specific body (NULL for NULL). */
+void *object_body(object_header_t *object);
+
+/** object_reference - Add one reference. */
+void object_reference(object_header_t *object);
+
+/**
+ * object_dereference - Drop one reference
+ *
+ * At zero: unlink the name entry, call type->destroy(), then free the
+ * object block.
+ */
+void object_dereference(object_header_t *object);
+
+/**
+ * object_insert - Name an object inside a directory (weak reference)
+ * @object: object to name
+ * @dir:    directory object
+ * @name:   non-empty, byte-exact name
+ *
+ * Returns OBJ_OK, OBJ_ERR_INVALID, OBJ_ERR_EXISTS or OBJ_ERR_NO_MEMORY.
+ */
+int object_insert(object_header_t *object, object_header_t *dir,
+                  const char *name);
+
+/**
+ * object_remove - Make an object temporary by unlinking its name
+ *
+ * Returns OBJ_OK, OBJ_ERR_INVALID or OBJ_ERR_NOT_FOUND (already unnamed).
+ */
+int object_remove(object_header_t *object);
+
+/**
+ * object_open - Resolve @path and install a handle
+ * @root:         directory to resolve against
+ * @path:         '/' separated, leading '/' skipped, "" == root
+ * @access:       requested access mask
+ * @requester_id: opener identity
+ * @table:        handle table
+ * @out_handle:   receives the new handle on success
+ * @out_granted:  optional, receives the granted access mask
+ *
+ * Access is computed once here: owners get OBJECT_ACCESS_ALL, others get
+ * security.mode.  On failure the table and all refcounts are unchanged
+ * (returns OBJ_ERR_INVALID, OBJ_ERR_TOO_DEEP, OBJ_ERR_NOT_FOUND,
+ * OBJ_ERR_ACCESS or OBJ_ERR_NO_MEMORY).
+ */
+int object_open(object_header_t *root, const char *path, uint32_t access,
+                uint32_t requester_id, object_handle_table_t *table,
+                handle_t *out_handle, uint32_t *out_granted);
+
+/**
+ * object_from_handle - Resolve a handle to a borrowed object
+ * @access: requested mask; must be a subset of the mask stored at open
+ *
+ * Returns NULL for an invalid/stale handle or insufficient access.  No
+ * reference is added.
+ */
+object_header_t *object_from_handle(object_handle_table_t *table,
+                                    handle_t handle, uint32_t access);
+
+/**
+ * object_close - Close a handle
+ *
+ * Clears the slot, bumps its generation and drops the handle's reference.
+ * Returns OBJ_OK or OBJ_ERR_HANDLE.
+ */
+int object_close(object_handle_table_t *table, handle_t handle);
+
+/** object_handle_table_init - Zero a table and set generations to 1. */
+void object_handle_table_init(object_handle_table_t *table);
+
+/**
+ * object_handle_table_destroy - Close every handle, then zero the table
+ *
+ * Each object held by the table is released exactly once.  The table must
+ * be initialized before reuse.
+ */
+void object_handle_table_destroy(object_handle_table_t *table);
+
+/** object_directory_type - The built-in directory type descriptor. */
+object_type_t *object_directory_type(void);
+
+#endif /* KERNEL_OBJECT_H */

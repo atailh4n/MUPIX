@@ -56,6 +56,7 @@ KERNEL_OBJS = \
 	kernel/mm/kmalloc.o \
 	kernel/mm/vm.o \
 	kernel/mm/sched.o \
+	kernel/object/object.o \
 	kernel/console/console.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/fs/mupixfs.o \

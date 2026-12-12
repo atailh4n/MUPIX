@@ -1,0 +1,566 @@
+/**
+ * Host-side tests for the object manager core.
+ *
+ * These tests compile the REAL kernel/object/object.c (see
+ * scripts/run_tests.sh) and provide the few kernel symbols it needs:
+ * counting kmalloc/kfree wrappers and a panic stub.  At the end the
+ * allocator counters must balance: no leaked blocks or bytes.
+ */
+
+#include <kernel/object.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------ */
+/* Test harness                                                        */
+/* ------------------------------------------------------------------ */
+
+static int tests_passed = 0;
+static int tests_failed = 0;
+
+#define TEST_ASSERT(cond, msg) \
+    do { \
+        if (cond) { \
+            printf("  PASS: %s\n", msg); \
+            tests_passed++; \
+        } else { \
+            printf("  FAIL: %s\n", msg); \
+            tests_failed++; \
+        } \
+    } while (0)
+
+#define TEST_ASSERT_EQ(a, b, msg) \
+    TEST_ASSERT((a) == (b), msg " (expected " #a " == " #b ")")
+
+/* ------------------------------------------------------------------ */
+/* Kernel symbols required by object.c                                 */
+/* ------------------------------------------------------------------ */
+
+static size_t alloc_blocks = 0;
+static size_t free_blocks = 0;
+static size_t alloc_bytes = 0;
+static size_t free_bytes = 0;
+
+void *kmalloc(size_t size)
+{
+    size_t *block = malloc(sizeof(size_t) + size);
+
+    if (!block)
+        return NULL;
+
+    *block = size;
+    alloc_blocks++;
+    alloc_bytes += size;
+    return block + 1;
+}
+
+void kfree(void *ptr)
+{
+    size_t *block;
+
+    if (!ptr)
+        return;
+
+    block = (size_t *)ptr - 1;
+    free_blocks++;
+    free_bytes += *block;
+    free(block);
+}
+
+void panic(const char *msg)
+{
+    fprintf(stderr, "PANIC: %s\n", msg);
+    abort();
+}
+
+/* ------------------------------------------------------------------ */
+/* Test types                                                          */
+/* ------------------------------------------------------------------ */
+
+static int destroy_count = 0;
+
+static void counting_destroy(object_header_t *object)
+{
+    (void)object;
+    destroy_count++;
+}
+
+static object_type_t counting_type = {
+    .name = "counting",
+    .parse = NULL,
+    .destroy = counting_destroy,
+};
+
+static int parse_calls = 0;
+static char parse_seen[128];
+static object_header_t *parse_target = NULL;
+
+static int mock_parse(object_header_t *object, const char *remaining_path,
+                      uint32_t access, uint32_t requester_id,
+                      object_header_t **out_object)
+{
+    (void)object;
+    (void)access;
+    (void)requester_id;
+
+    parse_calls++;
+    snprintf(parse_seen, sizeof(parse_seen), "%s", remaining_path);
+
+    if (strcmp(remaining_path, "fail") == 0)
+        return OBJ_ERR_NOT_FOUND;
+
+    object_reference(parse_target);
+    *out_object = parse_target;
+    return OBJ_OK;
+}
+
+static object_type_t mock_type = {
+    .name = "mock",
+    .parse = mock_parse,
+    .destroy = NULL,
+};
+
+/* ------------------------------------------------------------------ */
+/* Helpers                                                             */
+/* ------------------------------------------------------------------ */
+
+static object_header_t *make_named(const char *name, object_type_t *type,
+                                   size_t body_size,
+                                   const object_security_t *security)
+{
+    object_header_t *object = object_create(type, body_size, security);
+
+    if (!object)
+        return NULL;
+
+    if (object_insert(object, object_root(), name) != OBJ_OK) {
+        object_dereference(object);
+        return NULL;
+    }
+
+    return object;
+}
+
+static void cleanup_named(object_header_t *object)
+{
+    if (!object)
+        return;
+    object_remove(object);
+    object_dereference(object);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tests                                                               */
+/* ------------------------------------------------------------------ */
+
+/* 1. create/insert/open/close: the name is visible, the handle resolves,
+ *    and the last close destroys the object and unlinks its name. */
+static void test_open_close(void)
+{
+    object_handle_table_t table;
+    object_header_t *object;
+    handle_t handle = OBJECT_HANDLE_INVALID;
+    uint32_t granted = 0;
+
+    printf("\n=== Test: create/insert/open/close ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&table);
+
+    object = make_named("t1", &counting_type, 16, NULL);
+    TEST_ASSERT(object != NULL, "object created and named");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "/t1", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, &granted),
+                   OBJ_OK, "open by name");
+    TEST_ASSERT(handle != OBJECT_HANDLE_INVALID, "handle is valid");
+    TEST_ASSERT(granted == OBJECT_ACCESS_ALL, "default security grants all");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_READ) == object,
+                "handle resolves to the object");
+
+    /* The handle now owns the only reference. */
+    object_dereference(object);
+    TEST_ASSERT_EQ(destroy_count, 0, "object alive through the handle");
+
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close");
+    TEST_ASSERT_EQ(destroy_count, 1, "destroyed on last close");
+
+    handle = OBJECT_HANDLE_INVALID;
+    TEST_ASSERT_EQ(object_open(object_root(), "/t1", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_ERR_NOT_FOUND, "name entry gone after destroy");
+    TEST_ASSERT_EQ(table.count, 0, "table empty");
+
+    object_handle_table_destroy(&table);
+}
+
+/* 2. A name is weak: it does not keep the object alive, a handle does. */
+static void test_weak_name(void)
+{
+    object_handle_table_t table;
+    object_header_t *object;
+    handle_t handle;
+
+    printf("\n=== Test: weak names ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&table);
+
+    object = make_named("weak", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "named object created");
+    TEST_ASSERT_EQ(object->ref_count, 1, "name adds no reference");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "weak", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_OK, "open");
+    TEST_ASSERT_EQ(object->ref_count, 2, "handle added one reference");
+
+    object_dereference(object);  /* drop the creator's reference */
+    TEST_ASSERT_EQ(object->ref_count, 1, "handle keeps it alive");
+    TEST_ASSERT_EQ(destroy_count, 0, "not destroyed while handle is open");
+
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close");
+    TEST_ASSERT_EQ(destroy_count, 1, "destroyed exactly once");
+
+    object_handle_table_destroy(&table);
+}
+
+/* 3. Generations: a stale handle never resolves to a reused slot. */
+static void test_generation(void)
+{
+    object_handle_table_t table;
+    object_header_t *a;
+    object_header_t *b;
+    handle_t old_handle;
+    handle_t new_handle;
+
+    printf("\n=== Test: handle generations ===\n");
+    object_handle_table_init(&table);
+
+    a = make_named("gen_a", &counting_type, 0, NULL);
+    b = make_named("gen_b", &counting_type, 0, NULL);
+    TEST_ASSERT(a != NULL && b != NULL, "two named objects");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "gen_a", OBJECT_ACCESS_READ, 1,
+                               &table, &old_handle, NULL),
+                   OBJ_OK, "open first object");
+    TEST_ASSERT_EQ(object_close(&table, old_handle), OBJ_OK, "close first");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "gen_b", OBJECT_ACCESS_READ, 1,
+                               &table, &new_handle, NULL),
+                   OBJ_OK, "open second object (reuses the slot)");
+
+    TEST_ASSERT_EQ(OBJECT_HANDLE_INDEX(old_handle),
+                   OBJECT_HANDLE_INDEX(new_handle),
+                   "same slot index");
+    TEST_ASSERT(OBJECT_HANDLE_GENERATION(old_handle) !=
+                OBJECT_HANDLE_GENERATION(new_handle),
+                "generation changed");
+    TEST_ASSERT(object_from_handle(&table, old_handle, 0) == NULL,
+                "stale handle fails");
+    TEST_ASSERT(object_from_handle(&table, new_handle, 0) == b,
+                "new handle works");
+
+    TEST_ASSERT_EQ(object_close(&table, new_handle), OBJ_OK, "close second");
+    cleanup_named(a);
+    cleanup_named(b);
+    object_handle_table_destroy(&table);
+}
+
+/* 4. Access is decided once at open; from_handle only checks the mask. */
+static void test_access(void)
+{
+    object_security_t security = { .owner_id = 7, .mode = OBJECT_ACCESS_READ };
+    object_handle_table_t table;
+    object_header_t *object;
+    handle_t handle;
+    uint32_t granted = 0;
+
+    printf("\n=== Test: access check ===\n");
+    object_handle_table_init(&table);
+
+    object = make_named("acc", &counting_type, 0, &security);
+    TEST_ASSERT(object != NULL, "restricted object created");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "acc", OBJECT_ACCESS_ALL, 7,
+                               &table, &handle, &granted),
+                   OBJ_OK, "owner opens with all access");
+    TEST_ASSERT_EQ(granted, OBJECT_ACCESS_ALL, "owner granted ALL");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_WRITE) == object,
+                "owner handle allows write");
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close owner handle");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "acc", OBJECT_ACCESS_READ, 8,
+                               &table, &handle, &granted),
+                   OBJ_OK, "non-owner opens with mode access");
+    TEST_ASSERT_EQ(granted, OBJECT_ACCESS_READ, "non-owner granted mode only");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_READ) == object,
+                "inside granted mask succeeds");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_WRITE) == NULL,
+                "outside granted mask fails");
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close non-owner handle");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "acc", OBJECT_ACCESS_WRITE, 8,
+                               &table, &handle, NULL),
+                   OBJ_ERR_ACCESS, "open with un-granted bit fails");
+
+    cleanup_named(object);
+    object_handle_table_destroy(&table);
+}
+
+/* 5. Parse: called with the exact remaining path; result is referenced;
+ *    a failing parse propagates. */
+static void test_parse(void)
+{
+    object_handle_table_t table;
+    object_header_t *mock;
+    handle_t handle;
+
+    printf("\n=== Test: parse method ===\n");
+    object_handle_table_init(&table);
+
+    parse_calls = 0;
+    parse_seen[0] = '\0';
+    parse_target = object_create(&counting_type, 0, NULL);
+    mock = make_named("mock", &mock_type, 0, NULL);
+    TEST_ASSERT(parse_target != NULL && mock != NULL, "mock namespace created");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "/mock/foo/bar",
+                               OBJECT_ACCESS_READ, 1, &table, &handle, NULL),
+                   OBJ_OK, "open through parse");
+    TEST_ASSERT_EQ(parse_calls, 1, "parse called once");
+    TEST_ASSERT(strcmp(parse_seen, "foo/bar") == 0,
+                "parse received the exact remaining path");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == parse_target,
+                "handle is the parsed object");
+    TEST_ASSERT_EQ(parse_target->ref_count, 2,
+                   "parse result was referenced (creator + handle)");
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close parsed handle");
+
+    parse_calls = 0;
+    TEST_ASSERT_EQ(object_open(object_root(), "/mock/fail", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_ERR_NOT_FOUND, "failing parse propagates");
+    TEST_ASSERT_EQ(parse_calls, 1, "failing parse was called");
+    TEST_ASSERT(strcmp(parse_seen, "fail") == 0, "failing remaining path exact");
+
+    cleanup_named(mock);
+    object_dereference(parse_target);
+    parse_target = NULL;
+    object_handle_table_destroy(&table);
+}
+
+/* 6. Duplicate names are rejected; remove makes the object temporary. */
+static void test_duplicate_and_remove(void)
+{
+    object_handle_table_t table;
+    object_header_t *a;
+    object_header_t *b;
+    handle_t handle;
+
+    printf("\n=== Test: duplicate insert / remove ===\n");
+    object_handle_table_init(&table);
+
+    a = make_named("dup", &counting_type, 0, NULL);
+    b = object_create(&counting_type, 0, NULL);
+    TEST_ASSERT(a != NULL && b != NULL, "objects created");
+
+    TEST_ASSERT_EQ(object_insert(b, object_root(), "dup"), OBJ_ERR_EXISTS,
+                   "duplicate name rejected");
+    TEST_ASSERT_EQ(object_insert(a, object_root(), "dup2"), OBJ_ERR_EXISTS,
+                   "one name per object in 2.1");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "dup", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_OK, "open before remove");
+    TEST_ASSERT_EQ(object_remove(a), OBJ_OK, "remove name");
+    TEST_ASSERT_EQ(object_open(object_root(), "dup", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_ERR_NOT_FOUND, "open by name fails after remove");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == a,
+                "existing handle still works");
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK, "close");
+
+    object_dereference(a);
+    object_dereference(b);
+    object_handle_table_destroy(&table);
+}
+
+/* 7. Two handles to one object: destroyed only after the second close. */
+static void test_two_handles(void)
+{
+    object_handle_table_t table;
+    object_header_t *object;
+    handle_t h1;
+    handle_t h2;
+
+    printf("\n=== Test: two handles, one object ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&table);
+
+    object = make_named("two", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "object created");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "two", OBJECT_ACCESS_READ, 1,
+                               &table, &h1, NULL), OBJ_OK, "first open");
+    TEST_ASSERT_EQ(object_open(object_root(), "two", OBJECT_ACCESS_READ, 1,
+                               &table, &h2, NULL), OBJ_OK, "second open");
+    object_dereference(object);  /* only the handles keep it alive */
+
+    TEST_ASSERT_EQ(object_close(&table, h1), OBJ_OK, "close first handle");
+    TEST_ASSERT_EQ(destroy_count, 0, "still alive with one handle");
+    TEST_ASSERT_EQ(object_close(&table, h2), OBJ_OK, "close second handle");
+    TEST_ASSERT_EQ(destroy_count, 1, "destroyed once after the last close");
+
+    object_handle_table_destroy(&table);
+}
+
+/* 8. Table destroy releases every handle and every object exactly once. */
+static void test_table_destroy(void)
+{
+    object_handle_table_t table;
+    object_header_t *a;
+    object_header_t *b;
+    handle_t handle;
+
+    printf("\n=== Test: handle table destroy ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&table);
+
+    a = make_named("td_a", &counting_type, 0, NULL);
+    b = make_named("td_b", &counting_type, 0, NULL);
+    TEST_ASSERT(a != NULL && b != NULL, "two objects created");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "td_a", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL), OBJ_OK, "open a");
+    TEST_ASSERT_EQ(object_open(object_root(), "td_b", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL), OBJ_OK, "open b");
+    TEST_ASSERT_EQ(table.count, 2, "two handles installed");
+
+    object_dereference(a);
+    object_dereference(b);
+
+    object_handle_table_destroy(&table);
+    TEST_ASSERT_EQ(destroy_count, 2, "both objects destroyed exactly once");
+    TEST_ASSERT_EQ(table.count, 0, "table count zeroed");
+    TEST_ASSERT(table.slots[0].object == NULL && table.slots[1].object == NULL,
+                "slots zeroed");
+}
+
+/* 9. Path edge cases and the depth limit. */
+static void test_paths(void)
+{
+    object_handle_table_t table;
+    object_header_t *object;
+    handle_t handle;
+    char deep[256];
+    size_t pos = 0;
+
+    printf("\n=== Test: path edge cases ===\n");
+    object_handle_table_init(&table);
+
+    object = make_named("edge", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "object created");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL), OBJ_OK, "open \"\"");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == object_root(),
+                "\"\" opens the root");
+    object_close(&table, handle);
+
+    TEST_ASSERT_EQ(object_open(object_root(), "/", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL), OBJ_OK, "open \"/\"");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == object_root(),
+                "\"/\" opens the root");
+    object_close(&table, handle);
+
+    TEST_ASSERT_EQ(object_open(object_root(), "//edge", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_OK, "open \"//edge\"");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == object,
+                "\"//edge\" resolves the object");
+    object_close(&table, handle);
+
+    TEST_ASSERT_EQ(object_open(object_root(), "edge/", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_OK, "open \"edge/\"");
+    TEST_ASSERT(object_from_handle(&table, handle, 0) == object,
+                "\"edge/\" resolves the object");
+    object_close(&table, handle);
+
+    TEST_ASSERT_EQ(object_open(object_root(), "/edge", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_OK, "open \"/edge\" (leading slash skipped)");
+    object_close(&table, handle);
+
+    TEST_ASSERT_EQ(object_open(object_root(), "edge/extra", OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_ERR_NOT_FOUND, "non-directory cannot continue a path");
+
+    for (int i = 0; i < 33; i++) {
+        memcpy(deep + pos, "a/", 2);
+        pos += 2;
+    }
+    deep[pos] = '\0';
+    TEST_ASSERT_EQ(object_open(object_root(), deep, OBJECT_ACCESS_READ, 1,
+                               &table, &handle, NULL),
+                   OBJ_ERR_TOO_DEEP, "33 components exceed the depth limit");
+
+    cleanup_named(object);
+    object_handle_table_destroy(&table);
+}
+
+/* ------------------------------------------------------------------ */
+/* Main                                                                */
+/* ------------------------------------------------------------------ */
+
+int main(void)
+{
+    object_header_t *leftover;
+
+    printf("Object Manager Tests\n");
+    printf("====================\n");
+
+    TEST_ASSERT_EQ(object_init(), OBJ_OK, "object_init");
+    TEST_ASSERT(object_root() != NULL, "root object exists");
+    TEST_ASSERT_EQ(object_root()->ref_count, 1, "root has one global reference");
+
+    test_open_close();
+    test_weak_name();
+    test_generation();
+    test_access();
+    test_parse();
+    test_duplicate_and_remove();
+    test_two_handles();
+    test_table_destroy();
+    test_paths();
+
+    /*
+     * 10. Directory destroy frees its name entries: leave one named object
+     * in the root, destroy the root, and confirm the entry was detached.
+     * The leak counters below prove the entries were actually freed.
+     */
+    printf("\n=== Test: directory destroy ===\n");
+    leftover = object_create(&counting_type, 0, NULL);
+    TEST_ASSERT(leftover != NULL, "leftover object created");
+    TEST_ASSERT_EQ(object_insert(leftover, object_root(), "leftover"), OBJ_OK,
+                   "leftover named in root");
+    TEST_ASSERT(leftover->name_entry != NULL, "name entry linked");
+
+    object_dereference(object_root());  /* destroys root and its entries */
+    TEST_ASSERT(leftover->name_entry == NULL,
+                "root destroy detached the name entry");
+    object_dereference(leftover);
+
+    printf("\n=== Allocator accounting ===\n");
+    printf("  blocks: %zu allocated, %zu freed\n", alloc_blocks, free_blocks);
+    printf("  bytes:  %zu allocated, %zu freed\n", alloc_bytes, free_bytes);
+    TEST_ASSERT_EQ(alloc_blocks, free_blocks, "no leaked blocks");
+    TEST_ASSERT_EQ(alloc_bytes, free_bytes, "no leaked bytes");
+
+    printf("\n====================\n");
+    printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);
+
+    return tests_failed > 0 ? 1 : 0;
+}

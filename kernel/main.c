@@ -8,6 +8,7 @@
 #include <arch/arch_init.h>
 #include <kernel/fs.h>
 #include <kernel/elf.h>
+#include <kernel/object.h>
 
 void init_wrapper()
 {
@@ -50,6 +51,16 @@ void init_wrapper()
 void kmain(void)
 {
     console_init();
+
+    if (object_init() != OBJ_OK)
+    {
+        console_puts("[ERR]: object manager init failed"); console_putc('\n');
+    }
+    else
+    {
+        console_puts("[OK] object manager init"); console_putc('\n');
+    }
+
     console_puts("Kernel loaded.\n");
     console_puts("[MUPIX - Microkernel, Unified, POSIX]\n");
 

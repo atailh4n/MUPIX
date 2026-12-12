@@ -1,0 +1,520 @@
+#include <kernel/object.h>
+#include <kernel/kmalloc.h>
+#include <kernel/panic.h>
+#include <string.h>
+
+/**
+ * Object manager core.
+ *
+ * Generic kernel code: no architecture headers, no console output, and no
+ * allocation other than kmalloc/kfree.
+ */
+
+/** Body of a directory object: head of its name-entry list. */
+typedef struct object_directory {
+    object_name_entry_t *entries;
+} object_directory_t;
+
+static int directory_parse(object_header_t *object, const char *remaining_path,
+                           uint32_t access, uint32_t requester_id,
+                           object_header_t **out_object);
+static void directory_destroy(object_header_t *object);
+
+static object_type_t directory_object_type = {
+    .name = "directory",
+    .parse = directory_parse,
+    .destroy = directory_destroy,
+};
+
+static object_header_t *root_object = NULL;
+static int object_manager_initialized = 0;
+
+/* ------------------------------------------------------------------ */
+/* Header/body layout                                                  */
+/* ------------------------------------------------------------------ */
+
+/* Keep the body aligned for any type, on i386 and on the host. */
+static size_t object_header_block_size(void)
+{
+    const size_t align = sizeof(void *);
+    return (sizeof(object_header_t) + align - 1) & ~(align - 1);
+}
+
+void *object_body(object_header_t *object)
+{
+    if (!object)
+        return NULL;
+    return (void *)((uint8_t *)object + object_header_block_size());
+}
+
+/* ------------------------------------------------------------------ */
+/* References                                                          */
+/* ------------------------------------------------------------------ */
+
+/* O(1) unlink of an object's name entry, then free it. */
+static void object_unlink_name(object_header_t *object)
+{
+    object_name_entry_t *entry = object->name_entry;
+
+    if (!entry)
+        return;
+
+    *entry->prev_link = entry->next;
+    if (entry->next)
+        entry->next->prev_link = entry->prev_link;
+
+    object->name_entry = NULL;
+    entry->object = NULL;
+    entry->parent_dir = NULL;
+    kfree(entry->name);
+    kfree(entry);
+}
+
+void object_reference(object_header_t *object)
+{
+    if (!object)
+        return;
+    if (object->ref_count == (uint32_t)-1)
+        panic("object: ref_count overflow");
+    object->ref_count++;
+}
+
+void object_dereference(object_header_t *object)
+{
+    if (!object)
+        return;
+    if (object->ref_count == 0)
+        panic("object: ref_count underflow");
+
+    object->ref_count--;
+    if (object->ref_count != 0)
+        return;
+
+    /* A name never keeps an object alive; drop it before destroying. */
+    if (object->name_entry)
+        object_unlink_name(object);
+
+    if (object->type && object->type->destroy)
+        object->type->destroy(object);
+
+    kfree(object);
+}
+
+/* ------------------------------------------------------------------ */
+/* Creation and naming                                                 */
+/* ------------------------------------------------------------------ */
+
+object_header_t *object_create(object_type_t *type, size_t body_size,
+                               const object_security_t *security)
+{
+    const size_t header_size = object_header_block_size();
+
+    if (!type)
+        return NULL;
+    if (body_size > (size_t)-1 - header_size)
+        return NULL;
+
+    object_header_t *object = kmalloc(header_size + body_size);
+    if (!object)
+        return NULL;
+
+    memset(object, 0, header_size + body_size);
+    object->type = type;
+    object->ref_count = 1;
+    object->handle_count = 0;
+    object->name_entry = NULL;
+    if (security) {
+        object->security = *security;
+    } else {
+        object->security.owner_id = 0;
+        object->security.mode = OBJECT_ACCESS_ALL;
+    }
+
+    return object;
+}
+
+static object_name_entry_t *directory_find_entry(object_header_t *dir,
+                                                 const char *name, size_t len)
+{
+    object_directory_t *directory = object_body(dir);
+
+    for (object_name_entry_t *entry = directory->entries; entry;
+         entry = entry->next) {
+        if (strlen(entry->name) == len && memcmp(entry->name, name, len) == 0)
+            return entry;
+    }
+
+    return NULL;
+}
+
+int object_insert(object_header_t *object, object_header_t *dir,
+                  const char *name)
+{
+    if (!object || !dir || !name || name[0] == '\0')
+        return OBJ_ERR_INVALID;
+    if (dir->type != &directory_object_type)
+        return OBJ_ERR_INVALID;
+    /* One name per object in 2.1; hard links are a later extension. */
+    if (object->name_entry)
+        return OBJ_ERR_EXISTS;
+
+    const size_t len = strlen(name);
+    if (directory_find_entry(dir, name, len))
+        return OBJ_ERR_EXISTS;
+
+    object_name_entry_t *entry = kmalloc(sizeof(*entry));
+    if (!entry)
+        return OBJ_ERR_NO_MEMORY;
+
+    char *copy = kmalloc(len + 1);
+    if (!copy) {
+        kfree(entry);
+        return OBJ_ERR_NO_MEMORY;
+    }
+    memcpy(copy, name, len + 1);
+
+    object_directory_t *directory = object_body(dir);
+    entry->name = copy;
+    entry->object = object;
+    entry->parent_dir = dir;
+    entry->prev_link = &directory->entries;
+    entry->next = directory->entries;
+    if (directory->entries)
+        directory->entries->prev_link = &entry->next;
+    directory->entries = entry;
+
+    /* Weak name: no object_reference() here, by design. */
+    object->name_entry = entry;
+    return OBJ_OK;
+}
+
+int object_remove(object_header_t *object)
+{
+    if (!object)
+        return OBJ_ERR_INVALID;
+    if (!object->name_entry)
+        return OBJ_ERR_NOT_FOUND;
+    object_unlink_name(object);
+    return OBJ_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Directory type                                                      */
+/* ------------------------------------------------------------------ */
+
+/* Resolve a relative path below @dir; the result is referenced. */
+static int object_lookup(object_header_t *dir, const char *path,
+                         uint32_t access, uint32_t requester_id,
+                         object_header_t **out_object)
+{
+    if (!dir || !path || !out_object)
+        return OBJ_ERR_INVALID;
+    if (dir->type != &directory_object_type)
+        return OBJ_ERR_INVALID;
+
+    while (*path == '/')
+        path++;
+
+    if (*path == '\0') {
+        object_reference(dir);
+        *out_object = dir;
+        return OBJ_OK;
+    }
+
+    const char *component = path;
+    size_t len = 0;
+    while (component[len] != '\0' && component[len] != '/')
+        len++;
+
+    object_name_entry_t *entry = directory_find_entry(dir, component, len);
+    if (!entry)
+        return OBJ_ERR_NOT_FOUND;
+
+    object_header_t *found = entry->object;
+    const char *remaining = component + len;
+    if (*remaining == '/')
+        remaining++;
+
+    /* Trailing slash (or nothing left): the component itself is the target. */
+    if (*remaining == '\0') {
+        object_reference(found);
+        *out_object = found;
+        return OBJ_OK;
+    }
+
+    /* Let the resolved object's type consume the rest of the path. */
+    if (!found->type->parse)
+        return OBJ_ERR_NOT_FOUND;
+
+    return found->type->parse(found, remaining, access, requester_id,
+                              out_object);
+}
+
+static int directory_parse(object_header_t *object, const char *remaining_path,
+                           uint32_t access, uint32_t requester_id,
+                           object_header_t **out_object)
+{
+    return object_lookup(object, remaining_path, access, requester_id,
+                         out_object);
+}
+
+static void directory_destroy(object_header_t *object)
+{
+    object_directory_t *directory = object_body(object);
+    object_name_entry_t *entry = directory->entries;
+
+    while (entry) {
+        object_name_entry_t *next = entry->next;
+
+        /* Keep the object's back pointer consistent with the unlink. */
+        if (entry->object && entry->object->name_entry == entry)
+            entry->object->name_entry = NULL;
+
+        kfree(entry->name);
+        kfree(entry);
+        entry = next;
+    }
+
+    directory->entries = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Handle table                                                        */
+/* ------------------------------------------------------------------ */
+
+static handle_t handle_encode(uint32_t index, uint32_t generation)
+{
+    return (handle_t)(((generation & 0xFFFFu) << 16) | (index & 0xFFFFu));
+}
+
+static object_handle_slot_t *handle_resolve(object_handle_table_t *table,
+                                            handle_t handle)
+{
+    if (!table || handle == OBJECT_HANDLE_INVALID)
+        return NULL;
+
+    const uint32_t index = OBJECT_HANDLE_INDEX(handle);
+    const uint32_t generation = OBJECT_HANDLE_GENERATION(handle);
+
+    /* Index 0 is never allocated; reject out-of-range indices. */
+    if (index == 0 || index >= OBJECT_HANDLE_TABLE_CAPACITY)
+        return NULL;
+
+    object_handle_slot_t *slot = &table->slots[index];
+    if (!slot->object || slot->generation != generation)
+        return NULL;
+
+    return slot;
+}
+
+void object_handle_table_init(object_handle_table_t *table)
+{
+    if (!table)
+        return;
+
+    memset(table, 0, sizeof(*table));
+    for (uint32_t i = 0; i < OBJECT_HANDLE_TABLE_CAPACITY; i++)
+        table->slots[i].generation = 1;
+}
+
+/*
+ * Insert a handle, taking ownership of ONE reference on success.  On
+ * failure the caller still owns its reference.  Static: object_open is the
+ * only user, and it transfers the reference it got from the lookup.
+ */
+static int object_handle_table_insert(object_handle_table_t *table,
+                                      object_header_t *object,
+                                      uint32_t granted_access,
+                                      handle_t *out_handle)
+{
+    if (!table || !object || !out_handle)
+        return OBJ_ERR_INVALID;
+
+    for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
+        object_handle_slot_t *slot = &table->slots[i];
+
+        if (slot->object)
+            continue;
+
+        slot->object = object;
+        slot->granted_access = granted_access;
+        object->handle_count++;
+        table->count++;
+        *out_handle = handle_encode(i, slot->generation);
+        return OBJ_OK;
+    }
+
+    return OBJ_ERR_NO_MEMORY;
+}
+
+/* Bump a generation, skipping 0 (0 would collide with the invalid handle). */
+static void handle_generation_bump(object_handle_slot_t *slot)
+{
+    slot->generation = (slot->generation + 1) & 0xFFFFu;
+    if (slot->generation == 0)
+        slot->generation = 1;
+}
+
+object_header_t *object_from_handle(object_handle_table_t *table,
+                                    handle_t handle, uint32_t access)
+{
+    object_handle_slot_t *slot = handle_resolve(table, handle);
+
+    if (!slot)
+        return NULL;
+    if ((access & ~slot->granted_access) != 0)
+        return NULL;
+
+    return slot->object;
+}
+
+int object_close(object_handle_table_t *table, handle_t handle)
+{
+    object_handle_slot_t *slot = handle_resolve(table, handle);
+
+    if (!slot)
+        return OBJ_ERR_HANDLE;
+
+    object_header_t *object = slot->object;
+
+    /* Clear the slot BEFORE dropping the reference: a double close can
+     * never dereference the same handle-held reference twice. */
+    slot->object = NULL;
+    slot->granted_access = 0;
+    handle_generation_bump(slot);
+    table->count--;
+
+    if (object->handle_count == 0)
+        panic("object: handle_count underflow");
+    object->handle_count--;
+
+    object_dereference(object);
+    return OBJ_OK;
+}
+
+void object_handle_table_destroy(object_handle_table_t *table)
+{
+    if (!table)
+        return;
+
+    for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
+        object_handle_slot_t *slot = &table->slots[i];
+
+        if (!slot->object)
+            continue;
+
+        object_header_t *object = slot->object;
+        slot->object = NULL;
+        slot->granted_access = 0;
+        handle_generation_bump(slot);
+
+        if (object->handle_count == 0)
+            panic("object: handle_count underflow");
+        object->handle_count--;
+
+        object_dereference(object);
+    }
+
+    memset(table, 0, sizeof(*table));
+}
+
+/* ------------------------------------------------------------------ */
+/* Open                                                                */
+/* ------------------------------------------------------------------ */
+
+/* Number of non-empty components; bounds parse recursion up front. */
+static int object_path_depth(const char *path)
+{
+    int depth = 0;
+
+    while (*path) {
+        while (*path == '/')
+            path++;
+        if (!*path)
+            break;
+        depth++;
+        while (*path && *path != '/')
+            path++;
+    }
+
+    return depth;
+}
+
+/* Access is decided here, once; later checks only compare masks. */
+static uint32_t object_granted_access(const object_header_t *object,
+                                      uint32_t requester_id)
+{
+    if (requester_id == object->security.owner_id)
+        return OBJECT_ACCESS_ALL;
+    return object->security.mode;
+}
+
+int object_open(object_header_t *root, const char *path, uint32_t access,
+                uint32_t requester_id, object_handle_table_t *table,
+                handle_t *out_handle, uint32_t *out_granted)
+{
+    if (!root || !path || !table || !out_handle)
+        return OBJ_ERR_INVALID;
+    if (object_path_depth(path) > OBJECT_MAX_PATH_DEPTH)
+        return OBJ_ERR_TOO_DEEP;
+
+    object_header_t *object = NULL;
+    int status = object_lookup(root, path, access, requester_id, &object);
+    if (status != OBJ_OK)
+        return status;
+
+    const uint32_t granted = object_granted_access(object, requester_id);
+    if ((access & ~granted) != 0) {
+        object_dereference(object);
+        return OBJ_ERR_ACCESS;
+    }
+
+    handle_t handle;
+    status = object_handle_table_insert(table, object, granted, &handle);
+    if (status != OBJ_OK) {
+        /* The table is unchanged; give back the lookup reference. */
+        object_dereference(object);
+        return status;
+    }
+
+    *out_handle = handle;
+    if (out_granted)
+        *out_granted = granted;
+    return OBJ_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Init                                                                */
+/* ------------------------------------------------------------------ */
+
+int object_init(void)
+{
+    if (object_manager_initialized)
+        return OBJ_OK;
+
+    object_security_t security = {
+        .owner_id = 0,
+        .mode = OBJECT_ACCESS_ALL,
+    };
+
+    object_header_t *root = object_create(&directory_object_type,
+                                          sizeof(object_directory_t),
+                                          &security);
+    if (!root)
+        return OBJ_ERR_NO_MEMORY;
+
+    /* Kept alive forever by this global reference. */
+    root_object = root;
+    object_manager_initialized = 1;
+    return OBJ_OK;
+}
+
+object_header_t *object_root(void)
+{
+    return root_object;
+}
+
+object_type_t *object_directory_type(void)
+{
+    return &directory_object_type;
+}
