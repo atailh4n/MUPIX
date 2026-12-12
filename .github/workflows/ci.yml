@@ -32,7 +32,7 @@ jobs:
       - name: Verify toolchain versions
         run: |
           clang --version
-          lld --version
+          ld.lld --version
           nasm --version
           qemu-system-i386 --version
 
