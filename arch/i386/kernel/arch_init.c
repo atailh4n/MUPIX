@@ -12,6 +12,8 @@
 #include <kernel/vm.h>
 #include <kernel/sched.h>
 #include <kernel/console.h>
+#include <kernel/block.h>
+#include <kernel/fat32.h>
 #include <string.h>
 
 /**
@@ -24,6 +26,59 @@
  * The kernel runs in the higher half; the Multiboot pointer the
  * bootloader hands over is physical and is translated once, here.
  */
+
+static void put_u32(uint32_t value)
+{
+    char buf[10];
+    int i = 0;
+
+    if (value == 0)
+    {
+        console_putc('0');
+        return;
+    }
+    while (value && i < (int)sizeof(buf))
+    {
+        buf[i++] = (char)('0' + value % 10);
+        value /= 10;
+    }
+    while (i > 0)
+        console_putc(buf[--i]);
+}
+
+/* Mount the first block device read-only and report a one-line summary. */
+static void fat32_boot_probe(void)
+{
+    block_device_t *disk = block_first();
+    fat32_volume_t *volume;
+    int rc;
+
+    if (!disk)
+    {
+        console_puts("[--] fat32: no block device\n");
+        return;
+    }
+
+    rc = fat32_mount_boot(disk);
+    if (rc != FAT32_OK)
+    {
+        console_puts("[--] fat32: ");
+        console_puts(disk->name);
+        console_puts(": not FAT32\n");
+        return;
+    }
+
+    volume = fat32_boot_volume();
+    console_puts("[OK] fat32: ");
+    console_puts(disk->name);
+    console_putc(' ');
+    put_u32(volume->cluster_count);
+    console_puts(" clusters, ");
+    put_u32(volume->cluster_bytes);
+    console_puts(" B/cluster, dirty=");
+    console_putc(volume->dirty ? '1' : '0');
+    console_putc('\n');
+}
 
 void arch_init(unsigned int magic, uint32_t mb_info_phys)
 {
@@ -59,6 +114,8 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     kmalloc_init(KMALLOC_DEFAULT_SIZE);
 
     ata_init();
+
+    fat32_boot_probe();
 
     sched_init();
 

@@ -35,6 +35,10 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_object.c kernel
 echo "  Building test_block..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_block.c kernel/block/block.c -o "$BUILD_DIR/test_block"
 
+# Test 7: FAT32 core (compiles the real kernel/fs/fat32.c and the block layer)
+echo "  Building test_fat32..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -60,6 +64,7 @@ run_test "libc string" "$BUILD_DIR/test_libc_string"
 run_test "PMM allocator" "$BUILD_DIR/test_pmm"
 run_test "Object manager" "$BUILD_DIR/test_object"
 run_test "Block layer" "$BUILD_DIR/test_block"
+run_test "FAT32" "$BUILD_DIR/test_fat32"
 
 echo ""
 echo "================"
