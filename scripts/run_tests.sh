@@ -82,6 +82,11 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_vma.c kernel/mm
 echo "  Building test_pipe..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_pipe.c -o "$BUILD_DIR/test_pipe"
 
+# Test 16: shell parser (compiles the real user/shell/parse.c).
+# The parser is pure: expansion is driven by stub callbacks.
+echo "  Building test_shell_parse..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/shell tests/test_shell_parse.c user/shell/parse.c -o "$BUILD_DIR/test_shell_parse"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -116,6 +121,7 @@ run_test "CSPRNG" "$BUILD_DIR/test_random"
 run_test "errno mappings" "$BUILD_DIR/test_errno"
 run_test "VMA" "$BUILD_DIR/test_vma"
 run_test "pipe ring" "$BUILD_DIR/test_pipe"
+run_test "shell parser" "$BUILD_DIR/test_shell_parse"
 
 echo ""
 echo "================"

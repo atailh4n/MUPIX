@@ -219,7 +219,8 @@ LIBC_USER_OBJS = \
 	libc/src/mman.o
 
 # Userspace programs (source-relative)
-USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem
+USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
+	user/ls/ls user/cat/cat
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -259,7 +260,8 @@ ifeq ($(ARCH),riscv64)
 BUILD_OBJS += $(R64_INITRD_OBJ)
 endif
 
-DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
+DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
+	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d
 
 # Default target
 ifeq ($(ARCH),riscv64)
@@ -334,9 +336,12 @@ $(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) $(USER_LDSCRIPT
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+SHELL_OBJS = $(BARCH)/user/shell/shell.o $(BARCH)/user/shell/line.o \
+	$(BARCH)/user/shell/parse.o $(BARCH)/user/shell/exec.o
+
+$(BARCH)/user/shell/shell: $(SHELL_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(SHELL_OBJS)
 
 $(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
@@ -347,6 +352,14 @@ $(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
 $(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/ls/ls: $(BARCH)/user/ls/ls.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/cat/cat: $(BARCH)/user/cat/cat.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
@@ -375,6 +388,18 @@ $(BARCH)/user/shell/shell.o: user/shell/shell.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
+$(BARCH)/user/shell/line.o: user/shell/line.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/shell/parse.o: user/shell/parse.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/shell/exec.o: user/shell/exec.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
 $(BARCH)/user/dmesg/dmesg.o: user/dmesg/dmesg.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
@@ -384,6 +409,14 @@ $(BARCH)/user/ps/ps.o: user/ps/ps.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/mem/mem.o: user/mem/mem.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/ls/ls.o: user/ls/ls.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/cat/cat.o: user/cat/cat.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
