@@ -9,7 +9,7 @@
 #include <kernel/vfs.h>
 
 /**
- * Read-only FAT32 driver core.
+ * FAT32 driver core (read and write).
  *
  * The driver speaks to a generic block_device_t and parses everything from
  * bytes: no packed on-disk struct is ever cast.  The block device's sector
@@ -18,7 +18,7 @@
  * byte-addressed helper.
  *
  * The volume is statically sized: mount() fills caller-owned storage and
- * the read paths use stack sector buffers.  Nothing here allocates.
+ * the read/write paths use stack sector buffers.  Nothing here allocates.
  */
 
 /* Longest single name (long name or 8.3) accepted, in bytes. */
@@ -31,7 +31,7 @@
 #define FAT32_OK              0   /* success */
 #define FAT32_ERR_INVALID   (-1)  /* bad argument / unusable device */
 #define FAT32_ERR_NOT_FAT32 (-2)  /* BPB does not describe a FAT32 volume */
-#define FAT32_ERR_IO        (-3)  /* block device read failed */
+#define FAT32_ERR_IO        (-3)  /* block device read or write failed */
 #define FAT32_ERR_NOT_FOUND (-4)  /* path component does not exist */
 #define FAT32_ERR_NOT_DIR   (-5)  /* a non-directory was used as a directory */
 #define FAT32_ERR_IS_DIR    (-6)  /* tried to open a directory as a file */
@@ -40,6 +40,8 @@
 #define FAT32_ERR_TOO_DEEP  (-9)  /* more than FAT32_MAX_COMPONENTS */
 #define FAT32_ERR_NAME     (-10)  /* path component longer than 255 */
 #define FAT32_ERR_NO_MEMORY (-11) /* reserved; the core does not allocate */
+#define FAT32_ERR_NO_SPACE (-12)  /* the volume has no free cluster left */
+#define FAT32_ERR_EXISTS   (-13)  /* create: the name already exists */
 
 /** Parsed geometry and state of one mounted FAT32 volume. */
 typedef struct fat32_volume {
@@ -60,6 +62,10 @@ typedef struct fat32_volume {
     bool dirty;                  /* FAT[1] ClnShut bit clear */
     bool hard_error;             /* FAT[1] HrdErr bit set */
     bool media_mismatch;         /* FAT[0] media != BPB media (warning) */
+    bool fat_mirroring;          /* every FAT copy is kept in sync */
+    bool fsinfo_present;         /* FSInfo sector has a valid signature */
+
+    uint32_t fsinfo_sector;      /* BPB FSInfo sector number (if present) */
 
     uint64_t fat_byte_offset;    /* byte offset of the active FAT */
     uint64_t data_byte_offset;   /* byte offset of cluster 2 */
@@ -75,7 +81,9 @@ typedef struct fat32_volume {
  * One directory entry.  @name is the long name when a valid LFN sequence
  * precedes the short entry, otherwise the 8.3 name.  @short_name always
  * holds the 8.3 name (NUL terminated) so lookups can match either form, as
- * FAT semantics require.
+ * FAT semantics require.  @dir_cluster and @entry_offset locate the 32-byte
+ * short entry on disk (byte offset within the directory's cluster chain),
+ * so a writable file can update its own entry.
  */
 typedef struct fat32_dir_entry {
     char name[FAT32_MAX_NAME + 1];
@@ -83,9 +91,15 @@ typedef struct fat32_dir_entry {
     uint8_t attributes;
     uint32_t first_cluster;
     uint32_t size;
+    uint32_t dir_cluster;   /* first cluster of the containing directory */
+    uint32_t entry_offset;  /* byte offset of the short entry in its chain */
 } fat32_dir_entry_t;
 
-/** Open file cursor.  Tracks the current cluster so reads never re-walk. */
+/**
+ * Open file cursor.  Tracks the current cluster so reads never re-walk.
+ * @dir_cluster/@entry_offset locate the on-disk short entry; @entry_dirty
+ * records that the entry still needs to be written back.
+ */
 typedef struct fat32_file {
     fat32_volume_t *volume;
     uint32_t first_cluster;
@@ -93,6 +107,9 @@ typedef struct fat32_file {
     uint32_t pos;
     uint32_t cluster;        /* cluster containing pos */
     uint32_t cluster_index;  /* 0-based index of cluster in the chain */
+    uint32_t dir_cluster;    /* directory holding the short entry */
+    uint32_t entry_offset;   /* byte offset of the short entry in its chain */
+    bool entry_dirty;        /* the short entry differs from the disk */
 } fat32_file_t;
 
 /**
@@ -162,6 +179,73 @@ int fat32_readdir_in(fat32_volume_t *vol, uint32_t dir_cluster,
  */
 int fat32_open_at(fat32_volume_t *vol, uint32_t first_cluster, uint32_t size,
                   uint32_t pos, fat32_file_t *file);
+
+/*
+ * Writable core.  All mutation goes through the byte-addressed write
+ * helper and follows a write-through policy: the FAT[1] clean-shutdown bit
+ * is cleared before the first metadata/data write of an operation and set
+ * again only when the operation succeeds (the hard-error bit is preserved).
+ * There is no unmount or shutdown path yet, so a failed operation leaves
+ * the volume marked dirty.
+ */
+
+/**
+ * fat32_open_entry - Open an existing directory entry for reading/writing
+ *
+ * Copies the entry's location into the cursor so fat32_write() can update
+ * the short entry.  Directories are rejected with FAT32_ERR_IS_DIR.
+ */
+int fat32_open_entry(fat32_volume_t *vol, const fat32_dir_entry_t *entry,
+                     fat32_file_t *file);
+
+/**
+ * fat32_create - Create a file or directory in @dir_cluster
+ * @attributes: regular file (0x20), directory (0x10), or a combination
+ *              without the LFN (0x0F) or volume-label (0x08) bits
+ * @out: receives the created entry including its on-disk location
+ *
+ * Long names get LFN entries plus a generated "NAME~N.EXT" short name;
+ * plain upper-case 8.3 names are stored directly.  Returns
+ * FAT32_ERR_EXISTS for a duplicate name and FAT32_ERR_NO_SPACE when the
+ * volume or directory cannot grow.
+ */
+int fat32_create(fat32_volume_t *vol, uint32_t dir_cluster, const char *name,
+                 uint8_t attributes, fat32_dir_entry_t *out);
+
+/** fat32_mkdir - fat32_create() with the directory attribute. */
+int fat32_mkdir(fat32_volume_t *vol, uint32_t dir_cluster, const char *name,
+                fat32_dir_entry_t *out);
+
+/**
+ * fat32_write - Write at the cursor position
+ *
+ * May append (pos == size) or overwrite (pos < size); pos > size is
+ * FAT32_ERR_INVALID (no sparse files).  The chain is extended before any
+ * byte is written; if that allocation fails the new clusters are released
+ * and the file is unchanged (FAT32_ERR_NO_SPACE).  On success the short
+ * entry is flushed with the new size and first cluster.
+ */
+int fat32_write(fat32_file_t *file, const void *buf, size_t len,
+                size_t *done);
+
+/** fat32_flush_entry - Write the cursor's size/first cluster back to disk. */
+int fat32_flush_entry(fat32_file_t *file);
+
+/**
+ * fat32_truncate - Free the entry's chain and zero its size/first cluster
+ *
+ * The on-disk short entry is updated too; @entry is updated in place.
+ */
+int fat32_truncate(fat32_volume_t *vol, fat32_dir_entry_t *entry);
+
+/**
+ * fat32_unlink - Remove @name from @dir_cluster
+ *
+ * Frees the file's chain and marks the short entry and its contiguous LFN
+ * entries deleted (0xE5).  Directories are rejected with FAT32_ERR_IS_DIR;
+ * there is no recursive delete in this task.
+ */
+int fat32_unlink(fat32_volume_t *vol, uint32_t dir_cluster, const char *name);
 
 /*
  * VFS adapter for FAT32.  It lives in kernel/fs/fat32_vfs.c, a companion

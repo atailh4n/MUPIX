@@ -449,7 +449,12 @@ static uint32_t image_add_dir(fat_image_t *img, uint32_t parent,
 
 typedef struct fake_dev {
     block_device_t block;
-    const fat_image_t *image;
+    fat_image_t *image;
+    int writes;
+    /* FAT[1] snapshots taken while the driver writes, for the dirty test. */
+    uint32_t fat1_seen[64];
+    int fat1_count;
+    bool saw_dirty;
 } fake_dev_t;
 
 static int fake_read(block_device_t *dev, uint64_t lba, uint32_t count,
@@ -474,7 +479,40 @@ static int fake_read(block_device_t *dev, uint64_t lba, uint32_t count,
     return 0;
 }
 
-static void fake_init(fake_dev_t *fake, const fat_image_t *img,
+static int fake_write(block_device_t *dev, uint64_t lba, uint32_t count,
+                      const void *buf)
+{
+    fake_dev_t *fake = dev->driver_data;
+    fat_image_t *img = fake->image;
+    const uint64_t off = lba * dev->sector_size;
+    const size_t want = (size_t)count * dev->sector_size;
+    const uint64_t fat1_off = (uint64_t)img->reserved * img->bps + 4;
+    const uint8_t *src = buf;
+
+    if (off > img->bytes || want > img->bytes - off)
+        return -1;
+
+    /* Snapshot FAT[1] whenever a write covers it (whole device sector). */
+    if (off <= fat1_off && off + want >= fat1_off + 4) {
+        const size_t at = (size_t)(fat1_off - off);
+        const uint32_t value = (uint32_t)src[at] |
+                               ((uint32_t)src[at + 1] << 8) |
+                               ((uint32_t)src[at + 2] << 16) |
+                               ((uint32_t)src[at + 3] << 24);
+
+        if (fake->fat1_count < (int)(sizeof(fake->fat1_seen) /
+                                    sizeof(fake->fat1_seen[0])))
+            fake->fat1_seen[fake->fat1_count++] = value;
+        if ((value & 0x08000000u) == 0)
+            fake->saw_dirty = true;
+    }
+
+    memcpy(img->data + off, buf, want);
+    fake->writes++;
+    return 0;
+}
+
+static void fake_init(fake_dev_t *fake, fat_image_t *img,
                       uint32_t sector_size)
 {
     memset(fake, 0, sizeof(*fake));
@@ -482,6 +520,7 @@ static void fake_init(fake_dev_t *fake, const fat_image_t *img,
     fake->block.sector_size = sector_size;
     fake->block.sector_count = (img->bytes + sector_size - 1) / sector_size;
     fake->block.read = fake_read;
+    fake->block.write = fake_write;
     fake->block.driver_data = fake;
     fake->image = img;
 }
@@ -1103,6 +1142,692 @@ static void test_active_fat(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Write-path helpers and tests                                        */
+/* ------------------------------------------------------------------ */
+
+static int read_whole(fat32_volume_t *vol, const char *path, uint8_t *buf,
+                      size_t cap, size_t *out_len)
+{
+    fat32_file_t file;
+    size_t total = 0;
+    int rc = fat32_open(vol, path, &file);
+
+    if (rc != FAT32_OK)
+        return rc;
+
+    while (total < cap) {
+        size_t got = 0;
+
+        rc = fat32_read(&file, buf + total, cap - total, &got);
+        if (rc != FAT32_OK)
+            return rc;
+        total += got;
+        if (got == 0)
+            break;
+    }
+    *out_len = total;
+    return FAT32_OK;
+}
+
+static uint32_t image_free_clusters(const fat_image_t *img)
+{
+    uint32_t free_count = 0;
+
+    for (uint32_t c = 2; c < img->cluster_count + 2; c++)
+        if (image_fat_get(img, 0, c) == 0)
+            free_count++;
+    return free_count;
+}
+
+/* Pointer to a linear 32-byte slot in a directory chain (flat image). */
+static uint8_t *image_slot_at(fat_image_t *img, uint32_t dir,
+                             uint32_t linear)
+{
+    uint32_t cluster = dir;
+    uint32_t index = linear / img->cluster_bytes;
+
+    for (uint32_t i = 0; i < index; i++) {
+        cluster = image_fat_get(img, 0, cluster);
+        if (cluster >= 0x0FFFFFF8)
+            return NULL;
+    }
+    return image_cluster_ptr(img, cluster) + (linear % img->cluster_bytes);
+}
+
+/* Verify the LFN slots preceding a created short entry. */
+static bool lfn_chain_ok(fat_image_t *img, const fat32_dir_entry_t *entry,
+                         const char *name)
+{
+    const size_t len = strlen(name);
+    const uint32_t count = (uint32_t)((len + 12) / 13);
+    uint8_t *short_slot =
+        image_slot_at(img, entry->dir_cluster, entry->entry_offset);
+    uint8_t checksum;
+
+    if (!short_slot || count == 0)
+        return false;
+
+    checksum = image_checksum(short_slot);
+    for (uint32_t i = 1; i <= count; i++) {
+        uint8_t *slot = image_slot_at(img, entry->dir_cluster,
+                                     entry->entry_offset - i * 32);
+        const uint8_t ord = (uint8_t)i;
+
+        if (!slot)
+            return false;
+        if (slot[11] != 0x0F)
+            return false;
+        if ((slot[0] & 0x3F) != ord)
+            return false;
+        if (((slot[0] & 0x40) != 0) != (i == count))
+            return false;
+        if (slot[13] != checksum)
+            return false;
+    }
+    return true;
+}
+
+/* 11. Write/read back 1, 511, 512, 513 and 10 clusters. */
+static void test_write_readback(void)
+{
+    static const size_t sizes[] = { 1, 511, 512, 513, 5120 };
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint8_t expected[8192];
+    uint8_t out[8192];
+    size_t expected_len = 0;
+    uint32_t seed = 1;
+
+    printf("\n=== Test: write and read back ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount write image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "GROW.BIN", 0x20,
+                                &entry), FAT32_OK, "create GROW.BIN");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open created entry");
+
+    for (size_t s = 0; s < sizeof(sizes) / sizeof(sizes[0]); s++) {
+        const size_t old_len = expected_len;
+        size_t done = 0;
+
+        for (size_t i = 0; i < sizes[s]; i++) {
+            expected[expected_len++] = (uint8_t)(seed * 37 + 11);
+            seed++;
+        }
+
+        TEST_ASSERT_EQ(fat32_write(&file, expected + old_len, sizes[s],
+                                   &done), FAT32_OK, "write chunk");
+        TEST_ASSERT_EQ(done, sizes[s], "write chunk length");
+
+        {
+            size_t got = 0;
+
+            memset(out, 0, sizeof(out));
+            TEST_ASSERT_EQ(read_whole(&vol, "/GROW.BIN", out, sizeof(out),
+                                      &got), FAT32_OK, "read whole file");
+            TEST_ASSERT_EQ(got, expected_len, "read length matches");
+            TEST_ASSERT(memcmp(out, expected, expected_len) == 0,
+                        "read content matches every byte");
+        }
+    }
+
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/GROW.BIN", &entry), FAT32_OK,
+                   "lookup grown file");
+    TEST_ASSERT_EQ(entry.size, expected_len, "on-disk size updated");
+    image_destroy(&img);
+}
+
+/* 12. Overwrite inside a file, append at EOF, reject pos > size. */
+static void test_write_overwrite_append(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint8_t out[64];
+    size_t got = 0;
+    size_t done = 0;
+
+    printf("\n=== Test: overwrite, append, pos > size ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount edit image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "EDIT.TXT", 0x20,
+                                &entry), FAT32_OK, "create EDIT.TXT");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open EDIT.TXT");
+    TEST_ASSERT_EQ(fat32_write(&file, "hello world", 11, &done), FAT32_OK,
+                   "write initial content");
+    TEST_ASSERT_EQ(done, 11, "initial length");
+
+    file.pos = 6;
+    TEST_ASSERT_EQ(fat32_write(&file, "WORLD", 5, &done), FAT32_OK,
+                   "overwrite inside the file");
+    TEST_ASSERT_EQ(read_whole(&vol, "/EDIT.TXT", out, sizeof(out), &got),
+                   FAT32_OK, "read after overwrite");
+    TEST_ASSERT_EQ(got, 11, "overwrite kept the size");
+    TEST_ASSERT(memcmp(out, "hello WORLD", 11) == 0, "overwrite content");
+
+    file.pos = file.size;
+    TEST_ASSERT_EQ(fat32_write(&file, "!!", 2, &done), FAT32_OK,
+                   "append at EOF");
+    TEST_ASSERT_EQ(read_whole(&vol, "/EDIT.TXT", out, sizeof(out), &got),
+                   FAT32_OK, "read after append");
+    TEST_ASSERT_EQ(got, 13, "append grew the size");
+    TEST_ASSERT(memcmp(out, "hello WORLD!!", 13) == 0, "append content");
+
+    file.pos = file.size + 10;
+    TEST_ASSERT_EQ(fat32_write(&file, "x", 1, &done), FAT32_ERR_INVALID,
+                   "pos > size is rejected");
+    TEST_ASSERT_EQ(done, 0, "rejected write did nothing");
+
+    image_destroy(&img);
+}
+
+/* 13. mkdir, nested create, "." and ".." contents, readdir. */
+static void test_mkdir_nested(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t sub;
+    fat32_dir_entry_t deep;
+    fat32_dir_entry_t entry;
+    fat32_dir_entry_t list[8];
+    uint8_t *cluster;
+    size_t count = 0;
+
+    printf("\n=== Test: mkdir and nested paths ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount mkdir image");
+
+    TEST_ASSERT_EQ(fat32_mkdir(&vol, vol.root_cluster, "SUB", &sub), FAT32_OK,
+                   "mkdir SUB");
+    TEST_ASSERT(sub.attributes & 0x10, "SUB is a directory");
+    TEST_ASSERT_EQ(fat32_create(&vol, sub.first_cluster, "INNER.TXT", 0x20,
+                                &entry), FAT32_OK, "create file inside SUB");
+    TEST_ASSERT_EQ(fat32_mkdir(&vol, sub.first_cluster, "DEEP", &deep),
+                   FAT32_OK, "mkdir DEEP inside SUB");
+    TEST_ASSERT_EQ(fat32_create(&vol, deep.first_cluster, "X.TXT", 0x20,
+                                &entry), FAT32_OK, "create file inside DEEP");
+
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/SUB/INNER.TXT", &entry), FAT32_OK,
+                   "nested lookup");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/SUB/DEEP/X.TXT", &entry), FAT32_OK,
+                   "deep nested lookup");
+
+    cluster = image_cluster_ptr(&img, sub.first_cluster);
+    TEST_ASSERT(cluster[0] == '.' && cluster[11] == 0x10,
+                "SUB has a '.' directory entry");
+    TEST_ASSERT_EQ(get32(cluster + 26), sub.first_cluster,
+                   "'.' points at SUB");
+    TEST_ASSERT(cluster[32] == '.' && cluster[33] == '.' &&
+                cluster[32 + 11] == 0x10, "SUB has a '..' entry");
+    TEST_ASSERT_EQ(get32(cluster + 32 + 26), 0,
+                   "'..' of a root child is 0");
+
+    cluster = image_cluster_ptr(&img, deep.first_cluster);
+    TEST_ASSERT_EQ(get32(cluster + 32 + 26), sub.first_cluster,
+                   "'..' points at the parent");
+
+    TEST_ASSERT_EQ(fat32_readdir(&vol, "/SUB", list, 8, &count), FAT32_OK,
+                   "readdir SUB");
+    TEST_ASSERT_EQ(count, 2, "readdir SUB count (no dot entries)");
+    TEST_ASSERT(has_name(list, count, "INNER.TXT"), "readdir sees INNER.TXT");
+    TEST_ASSERT(has_name(list, count, "DEEP"), "readdir sees DEEP");
+
+    image_destroy(&img);
+}
+
+/* 14. Unlink removes the short and LFN entries and frees the chain. */
+static void test_unlink(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_dir_entry_t dir;
+    fat32_file_t file;
+    const char *name = "A long unlink name.dat";
+    uint8_t payload[1200];
+    size_t done = 0;
+    uint32_t first;
+    uint32_t clusters = 0;
+
+    printf("\n=== Test: unlink ===\n");
+
+    for (size_t i = 0; i < sizeof(payload); i++)
+        payload[i] = (uint8_t)(i * 3 + 1);
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount unlink image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, name, 0x20, &entry),
+                   FAT32_OK, "create long-named file");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open for writing");
+    TEST_ASSERT_EQ(fat32_write(&file, payload, sizeof(payload), &done),
+                   FAT32_OK, "write multi-cluster file");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, name, &entry), FAT32_OK,
+                   "lookup the written file");
+    first = entry.first_cluster;
+    TEST_ASSERT(first >= 2, "written file has a first cluster");
+    for (uint32_t c = first; c != 0 && c < 0x0FFFFFF8;) {
+        uint32_t next = image_fat_get(&img, 0, c);
+
+        clusters++;
+        c = next >= 0x0FFFFFF8 ? 0 : next;
+    }
+    TEST_ASSERT(clusters >= 2, "file has several clusters");
+
+    TEST_ASSERT_EQ(fat32_mkdir(&vol, vol.root_cluster, "DIR", &dir), FAT32_OK,
+                   "create a directory to unlink");
+    TEST_ASSERT_EQ(fat32_unlink(&vol, vol.root_cluster, "DIR"),
+                   FAT32_ERR_IS_DIR, "unlink of a directory is rejected");
+    TEST_ASSERT_EQ(fat32_unlink(&vol, vol.root_cluster, "NOPE"),
+                   FAT32_ERR_NOT_FOUND, "unlink of a missing name");
+
+    TEST_ASSERT_EQ(fat32_unlink(&vol, vol.root_cluster, name), FAT32_OK,
+                   "unlink the long-named file");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, name, &entry), FAT32_ERR_NOT_FOUND,
+                   "name is gone after unlink");
+    TEST_ASSERT_EQ(image_fat_get(&img, 0, first), 0, "chain is freed");
+
+    {
+        const uint32_t lfn_count = (uint32_t)((strlen(name) + 12) / 13);
+        bool all_deleted = true;
+
+        for (uint32_t i = 0; i <= lfn_count; i++) {
+            uint8_t *slot = image_slot_at(&img, entry.dir_cluster,
+                                          entry.entry_offset - i * 32);
+
+            if (!slot || slot[0] != 0xE5)
+                all_deleted = false;
+        }
+        TEST_ASSERT(all_deleted, "short and LFN entries are marked 0xE5");
+    }
+
+    image_destroy(&img);
+}
+
+/* 15. Truncate frees the chain and empties the file. */
+static void test_truncate(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint32_t chain[8];
+    uint32_t count = 0;
+    uint8_t payload[1500];
+    uint8_t out[16];
+    size_t done = 0;
+    size_t got = 0;
+
+    printf("\n=== Test: truncate ===\n");
+
+    memset(payload, 0x5A, sizeof(payload));
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount trunc image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "TRUNC.BIN", 0x20,
+                                &entry), FAT32_OK, "create TRUNC.BIN");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open TRUNC.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, payload, sizeof(payload), &done),
+                   FAT32_OK, "write 1500 bytes");
+
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/TRUNC.BIN", &entry), FAT32_OK,
+                   "lookup before truncate");
+    for (uint32_t c = entry.first_cluster;
+         c != 0 && c < 0x0FFFFFF8 && count < 8;) {
+        uint32_t next = image_fat_get(&img, 0, c);
+
+        chain[count++] = c;
+        c = next >= 0x0FFFFFF8 ? 0 : next;
+    }
+    TEST_ASSERT_EQ(count, 3, "three clusters before truncate");
+
+    TEST_ASSERT_EQ(fat32_truncate(&vol, &entry), FAT32_OK, "truncate");
+    TEST_ASSERT_EQ(entry.size, 0, "entry size zeroed");
+    TEST_ASSERT_EQ(entry.first_cluster, 0, "entry cluster zeroed");
+    for (uint32_t i = 0; i < count; i++)
+        TEST_ASSERT_EQ(image_fat_get(&img, 0, chain[i]), 0,
+                       "truncated cluster freed");
+
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/TRUNC.BIN", &entry), FAT32_OK,
+                   "lookup after truncate");
+    TEST_ASSERT_EQ(entry.size, 0, "on-disk size is zero");
+    TEST_ASSERT_EQ(entry.first_cluster, 0, "on-disk cluster is zero");
+    TEST_ASSERT_EQ(fat32_open(&vol, "/TRUNC.BIN", &file), FAT32_OK,
+                   "open truncated file");
+    TEST_ASSERT_EQ(fat32_read(&file, out, sizeof(out), &got), FAT32_OK,
+                   "read truncated file");
+    TEST_ASSERT_EQ(got, 0, "truncated file is empty");
+
+    image_destroy(&img);
+}
+
+/* 16. Disk full: allocation failure leaves the file consistent. */
+static void test_disk_full(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint8_t payload[1024];
+    uint8_t out[64];
+    size_t got = 0;
+    size_t done = 0;
+
+    printf("\n=== Test: disk full ===\n");
+
+    memset(payload, 0x33, sizeof(payload));
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    /* Leave exactly two data clusters free (3 and 4). */
+    for (uint32_t c = 5; c < img.cluster_count + 2; c++)
+        image_fat_set_all(&img, c, FAT_EOC);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount full image");
+
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "FILL.BIN", 0x20,
+                                &entry), FAT32_OK, "create FILL.BIN");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open FILL.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "A", 1, &done), FAT32_OK,
+                   "write one byte");
+    TEST_ASSERT_EQ(done, 1, "one byte written");
+
+    TEST_ASSERT_EQ(fat32_write(&file, payload, sizeof(payload), &done),
+                   FAT32_ERR_NO_SPACE, "large write fails with NO_SPACE");
+    TEST_ASSERT_EQ(done, 0, "failed write wrote nothing");
+
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/FILL.BIN", &entry), FAT32_OK,
+                   "file still exists");
+    TEST_ASSERT_EQ(entry.size, 1, "size unchanged after failure");
+    TEST_ASSERT_EQ(read_whole(&vol, "/FILL.BIN", out, sizeof(out), &got),
+                   FAT32_OK, "file still readable");
+    TEST_ASSERT_EQ(got, 1, "one byte still readable");
+    TEST_ASSERT(out[0] == 'A', "content preserved");
+    TEST_ASSERT_EQ(image_free_clusters(&img), 1,
+                   "the failed extension released its cluster");
+
+    TEST_ASSERT_EQ(fat32_write(&file, "B", 1, &done), FAT32_OK,
+                   "use the last free cluster");
+    TEST_ASSERT_EQ(fat32_write(&file, payload, sizeof(payload), &done),
+                   FAT32_ERR_NO_SPACE, "write fails when nothing is free");
+    TEST_ASSERT_EQ(read_whole(&vol, "/FILL.BIN", out, sizeof(out), &got),
+                   FAT32_OK, "file readable after the second failure");
+    TEST_ASSERT_EQ(got, 2, "two bytes survive");
+
+    image_destroy(&img);
+}
+
+/* 17. Freed clusters are reused; broken FSInfo never blocks allocation. */
+static void test_alloc_reuse_and_fsinfo(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint8_t *fs;
+    uint32_t first;
+    size_t done = 0;
+
+    printf("\n=== Test: allocation reuse and FSInfo ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount reuse image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "ONE.BIN", 0x20,
+                                &entry), FAT32_OK, "create ONE.BIN");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open ONE.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "x", 1, &done), FAT32_OK,
+                   "allocate a cluster");
+    first = file.first_cluster;
+    TEST_ASSERT(first >= 2, "ONE.BIN got a cluster");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/ONE.BIN", &entry), FAT32_OK,
+                   "lookup ONE.BIN");
+    TEST_ASSERT_EQ(fat32_truncate(&vol, &entry), FAT32_OK, "truncate ONE.BIN");
+    TEST_ASSERT_EQ(image_fat_get(&img, 0, first), 0, "cluster freed");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "TWO.BIN", 0x20,
+                                &entry), FAT32_OK, "create TWO.BIN");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open TWO.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "y", 1, &done), FAT32_OK,
+                   "allocate for TWO.BIN");
+    TEST_ASSERT_EQ(file.first_cluster, first,
+                   "the freed cluster is reused");
+    image_destroy(&img);
+
+    /* FSInfo fully invalidated. */
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fs = img.data + img.bps;
+    put32(fs + 488, 0xFFFFFFFF);
+    put32(fs + 492, 0xFFFFFFFF);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK,
+                   "mount with unknown FSInfo");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "A.BIN", 0x20,
+                                &entry), FAT32_OK, "create with unknown hints");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open A.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "a", 1, &done), FAT32_OK,
+                   "allocate with unknown hints");
+    TEST_ASSERT(file.first_cluster >= 2, "allocation still works");
+    image_destroy(&img);
+
+    /* Garbage FSInfo: zero free count, bogus next-free. */
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fs = img.data + img.bps;
+    put32(fs + 488, 0);
+    put32(fs + 492, 1); /* out of range: ignored by mount */
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK,
+                   "mount with garbage FSInfo");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "B.BIN", 0x20,
+                                &entry), FAT32_OK, "create despite zero count");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open B.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "b", 1, &done), FAT32_OK,
+                   "allocate despite zero count");
+    TEST_ASSERT(file.first_cluster >= 2, "garbage hint did not break alloc");
+    image_destroy(&img);
+}
+
+/* 18. FAT mirroring on and off. */
+static void test_fat_mirroring_writes(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_file_t file;
+    uint32_t cluster;
+    size_t done = 0;
+
+    printf("\n=== Test: FAT mirroring on write ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount mirrored");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "MIR.BIN", 0x20,
+                                &entry), FAT32_OK, "create on mirrored image");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open MIR.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "m", 1, &done), FAT32_OK,
+                   "allocate on mirrored image");
+    cluster = file.first_cluster;
+    TEST_ASSERT(image_fat_get(&img, 0, cluster) >= 0x0FFFFFF8,
+                "FAT 0 has the new chain entry");
+    TEST_ASSERT(image_fat_get(&img, 1, cluster) >= 0x0FFFFFF8,
+                "FAT 1 mirrors the entry");
+    image_destroy(&img);
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0x80 | 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK,
+                   "mount with mirroring disabled");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "NOMIR.BIN", 0x20,
+                                &entry), FAT32_OK, "create without mirroring");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open NOMIR.BIN");
+    TEST_ASSERT_EQ(fat32_write(&file, "n", 1, &done), FAT32_OK,
+                   "allocate without mirroring");
+    cluster = file.first_cluster;
+    TEST_ASSERT(image_fat_get(&img, 0, cluster) >= 0x0FFFFFF8,
+                "active FAT has the entry");
+    TEST_ASSERT_EQ(image_fat_get(&img, 1, cluster), 0,
+                   "inactive FAT is untouched");
+    image_destroy(&img);
+}
+
+/* 19. Dirty bit: cleared during writes, set again afterwards. */
+static void test_dirty_bit(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    uint32_t fat1;
+
+    printf("\n=== Test: dirty bit around an operation ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    /* Hard-error bit set: it must survive the dirty/clean toggling. */
+    image_fat_set_all(&img, 1, 0x0FFFFFFF | 0x04000000u);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount dirty image");
+    TEST_ASSERT(vol.hard_error, "hard-error bit seen at mount");
+
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "DIRTY.BIN", 0x20,
+                                &entry), FAT32_OK, "create DIRTY.BIN");
+    TEST_ASSERT(dev.saw_dirty,
+                "FAT[1] was observed with the clean bit cleared during writes");
+    fat1 = image_fat_get(&img, 0, 1);
+    TEST_ASSERT((fat1 & 0x08000000u) != 0, "clean bit restored afterwards");
+    TEST_ASSERT((fat1 & 0x04000000u) != 0, "hard-error bit preserved");
+    TEST_ASSERT(!vol.dirty, "volume reports clean");
+    image_destroy(&img);
+}
+
+/* 20. Short-name collisions produce unique ~N names with valid LFNs. */
+static void test_short_name_collisions(void)
+{
+    static const char *names[] = {
+        "longname.txt", "longname2.txt", "longname3.txt",
+        "a very long name with spaces.txt"
+    };
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entries[4];
+
+    printf("\n=== Test: short-name collisions and LFN checksums ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount name image");
+
+    for (size_t i = 0; i < 4; i++) {
+        TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, names[i], 0x20,
+                                    &entries[i]), FAT32_OK, "create long name");
+        TEST_ASSERT(lfn_chain_ok(&img, &entries[i], names[i]),
+                    "LFN ordinals and checksum are correct");
+        TEST_ASSERT_EQ(fat32_lookup(&vol, names[i], &entries[i]), FAT32_OK,
+                       "created long name reads back");
+        for (size_t j = 0; j < i; j++)
+            TEST_ASSERT(strcmp(entries[i].short_name,
+                               entries[j].short_name) != 0,
+                        "generated short names are unique");
+    }
+    TEST_ASSERT(strchr(entries[0].short_name, '~') != NULL,
+                "collision produced a ~N short name");
+
+    /* A plain 8.3 name is stored directly, with no LFN in front of it. */
+    {
+        fat32_dir_entry_t plain;
+        uint8_t *prev;
+
+        TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "ABC.TXT", 0x20,
+                                    &plain), FAT32_OK, "create plain 8.3 name");
+        TEST_ASSERT(strcmp(plain.short_name, "ABC.TXT") == 0,
+                    "8.3 name stored as-is");
+        prev = image_slot_at(&img, plain.dir_cluster, plain.entry_offset - 32);
+        TEST_ASSERT(prev && prev[11] != 0x0F,
+                    "no LFN entry precedes a plain 8.3 name");
+    }
+
+    image_destroy(&img);
+}
+
+/* 21. Creating many entries grows the directory chain. */
+static void test_directory_growth(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    char name[40];
+    uint32_t clusters = 1;
+    uint32_t c;
+
+    printf("\n=== Test: directory growth ===\n");
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount growth image");
+
+    for (int i = 0; i < 20; i++) {
+        snprintf(name, sizeof(name), "file number %02d.dat", i);
+        TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, name, 0x20,
+                                    &entry), FAT32_OK, "create entry");
+    }
+    for (c = vol.root_cluster; c < 0x0FFFFFF8; c = image_fat_get(&img, 0, c)) {
+        uint32_t next = image_fat_get(&img, 0, c);
+
+        if (next >= 0x0FFFFFF8 || next == 0)
+            break;
+        clusters++;
+    }
+    TEST_ASSERT(clusters > 1, "root directory gained a cluster");
+
+    for (int i = 0; i < 20; i++) {
+        snprintf(name, sizeof(name), "/file number %02d.dat", i);
+        TEST_ASSERT_EQ(fat32_lookup(&vol, name, &entry), FAT32_OK,
+                       "grown directory still finds every name");
+    }
+    image_destroy(&img);
+}
+
+/* ------------------------------------------------------------------ */
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -1121,6 +1846,17 @@ int main(void)
     test_paths();
     test_invalid_bpb();
     test_active_fat();
+    test_write_readback();
+    test_write_overwrite_append();
+    test_mkdir_nested();
+    test_unlink();
+    test_truncate();
+    test_disk_full();
+    test_alloc_reuse_and_fsinfo();
+    test_fat_mirroring_writes();
+    test_dirty_bit();
+    test_short_name_collisions();
+    test_directory_growth();
 
     printf("\n==================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

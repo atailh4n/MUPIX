@@ -5,13 +5,13 @@
 #include <string.h>
 
 /**
- * Read-only FAT32 core.
+ * FAT32 core (read and write).
  *
  * Everything on disk is read as bytes and assembled with explicit
  * little-endian helpers; no packed struct is cast.  I/O goes through
- * vol_read(), which bridges the block device's sector size and the BPB's
- * bytes-per-sector by reading whole device sectors into a stack bounce
- * buffer and copying the overlapping bytes.
+ * vol_read()/vol_write(), which bridge the block device's sector size and
+ * the BPB's bytes-per-sector by moving whole device sectors through a
+ * stack bounce buffer and copying the overlapping bytes.
  *
  * The driver never allocates: one stack bounce buffer (at most 4096 B) and
  * one directory-entry buffer per scan are all the temporary storage used.
@@ -39,6 +39,20 @@ static uint32_t le32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
 }
 
 /* ------------------------------------------------------------------ */
@@ -106,7 +120,64 @@ static int vol_read(fat32_volume_t *vol, uint64_t off, void *buf, size_t len)
     return FAT32_OK;
 }
 
-/* Byte offset of a data cluster; rejects out-of-range cluster numbers. */
+/*
+ * Write @len bytes at @off regardless of the device's sector size.  Each
+ * device sector is read-modify-written unless the request covers it
+ * completely, so partial-sector metadata writes never clobber neighbours.
+ * The same validation as vol_read() applies.
+ */
+static int vol_write(fat32_volume_t *vol, uint64_t off, const void *buf,
+                     size_t len)
+{
+    uint8_t bounce[FAT32_MAX_DEVICE_SECTOR];
+    const uint8_t *in = buf;
+    uint32_t sector_size;
+    uint32_t shift;
+
+    if (!vol || !vol->dev || !vol->dev->write || !buf)
+        return FAT32_ERR_INVALID;
+
+    sector_size = vol->dev->sector_size;
+    if (sector_size == 0 || sector_size > FAT32_MAX_DEVICE_SECTOR ||
+        (sector_size & (sector_size - 1)) != 0)
+        return FAT32_ERR_INVALID;
+
+    if (len == 0)
+        return FAT32_OK;
+
+    if (off > ~(uint64_t)0 - (uint64_t)len)
+        return FAT32_ERR_INVALID;
+
+    shift = pow2_shift(sector_size);
+
+    while (len > 0)
+    {
+        const uint64_t lba = off >> shift;
+        const uint32_t within = (uint32_t)(off & (sector_size - 1));
+        size_t chunk = (size_t)(sector_size - within);
+
+        if (chunk > len)
+            chunk = len;
+
+        /* A partial sector must keep the bytes around the request. */
+        if (within != 0 || chunk != sector_size)
+        {
+            if (block_read(vol->dev, lba, 1, bounce) < 0)
+                return FAT32_ERR_IO;
+        }
+
+        memcpy(bounce + within, in, chunk);
+
+        if (block_write(vol->dev, lba, 1, bounce) < 0)
+            return FAT32_ERR_IO;
+
+        in += chunk;
+        off += chunk;
+        len -= chunk;
+    }
+
+    return FAT32_OK;
+}
 static int cluster_offset(fat32_volume_t *vol, uint32_t cluster,
                           uint64_t *out)
 {
@@ -146,6 +217,312 @@ static int fat_entry_raw(fat32_volume_t *vol, uint32_t cluster,
         return rc;
 
     *value = le32(raw) & FAT32_CLUSTER_MASK;
+    return FAT32_OK;
+}
+
+/*
+ * Write a 32-bit FAT entry, preserving the reserved top 4 bits.  The
+ * active FAT is the source of those bits; every mirrored copy is updated
+ * unless the BPB ext_flags mirroring bit disabled mirroring.  The entry
+ * must lie inside the FAT area (checked before any I/O).
+ */
+static int fat_set_entry(fat32_volume_t *vol, uint32_t cluster,
+                         uint32_t value)
+{
+    uint32_t old;
+    uint32_t merged;
+    uint8_t raw[4];
+    uint32_t copies;
+    int rc;
+
+    if (!vol)
+        return FAT32_ERR_INVALID;
+    if (cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    if ((uint64_t)cluster * 4 + 4 >
+        (uint64_t)vol->fat_size * vol->bytes_per_sector)
+        return FAT32_ERR_CORRUPT;
+
+    rc = fat_entry_raw(vol, cluster, &old);
+    if (rc != FAT32_OK)
+        return rc;
+
+    merged = (old & ~FAT32_CLUSTER_MASK) | (value & FAT32_CLUSTER_MASK);
+    raw[0] = (uint8_t)merged;
+    raw[1] = (uint8_t)(merged >> 8);
+    raw[2] = (uint8_t)(merged >> 16);
+    raw[3] = (uint8_t)(merged >> 24);
+
+    copies = vol->fat_mirroring ? vol->num_fats : 1;
+    for (uint32_t i = 0; i < copies; i++)
+    {
+        const uint32_t fat_index = vol->fat_mirroring ? i : vol->active_fat;
+        const uint64_t off = (uint64_t)vol->reserved_sectors *
+                                 vol->bytes_per_sector +
+                             (uint64_t)fat_index * vol->fat_size *
+                                 vol->bytes_per_sector +
+                             (uint64_t)cluster * 4;
+
+        rc = vol_write(vol, off, raw, sizeof(raw));
+        if (rc != FAT32_OK)
+            return rc;
+    }
+
+    return FAT32_OK;
+}
+
+/*
+ * Dirty-bit policy: every mutating operation clears the clean-shutdown
+ * bit before its first write and restores it after the last successful
+ * write.  The hard-error bit is never touched.
+ */
+static int mark_dirty(fat32_volume_t *vol)
+{
+    uint32_t value;
+    int rc;
+
+    rc = fat_entry_raw(vol, 1, &value);
+    if (rc != FAT32_OK)
+        return rc;
+
+    if (!(value & FAT32_CLN_SHUT_BIT))
+    {
+        vol->dirty = true;
+        return FAT32_OK;
+    }
+
+    rc = fat_set_entry(vol, 1, value & ~FAT32_CLN_SHUT_BIT);
+    if (rc != FAT32_OK)
+        return rc;
+
+    vol->dirty = true;
+    return FAT32_OK;
+}
+
+static int mark_clean(fat32_volume_t *vol)
+{
+    uint32_t value;
+    int rc;
+
+    rc = fat_entry_raw(vol, 1, &value);
+    if (rc != FAT32_OK)
+        return rc;
+
+    rc = fat_set_entry(vol, 1, value | FAT32_CLN_SHUT_BIT);
+    if (rc != FAT32_OK)
+        return rc;
+
+    vol->dirty = false;
+    return FAT32_OK;
+}
+
+/* Begin/end an operation; @rc is the operation's status. */
+static int op_begin(fat32_volume_t *vol)
+{
+    return mark_dirty(vol);
+}
+
+static int op_end(fat32_volume_t *vol, int rc)
+{
+    if (rc != FAT32_OK)
+        return rc; /* leave the volume dirty: it may be inconsistent */
+
+    return mark_clean(vol);
+}
+
+/*
+ * FSInfo is a hint, never a source of truth.  Updates are best effort:
+ * a read or write failure here must not fail an allocation that already
+ * succeeded on the FAT itself.
+ */
+static void fsinfo_store(fat32_volume_t *vol, uint32_t free_count,
+                         uint32_t next_free)
+{
+    vol->fsinfo_free_valid = free_count != 0xFFFFFFFF;
+    vol->fsinfo_free = free_count;
+    vol->fsinfo_next_valid = next_free != 0xFFFFFFFF &&
+                             next_free >= 2 &&
+                             next_free < vol->cluster_count + 2;
+    vol->fsinfo_next = next_free;
+}
+
+static void fsinfo_update(fat32_volume_t *vol, int alloc_delta,
+                          uint32_t next_free)
+{
+    uint8_t sector[FAT32_MAX_DEVICE_SECTOR];
+    const uint64_t off = (uint64_t)vol->fsinfo_sector *
+                         vol->bytes_per_sector;
+    uint32_t free_count;
+    uint32_t next;
+
+    if (!vol->fsinfo_present || vol->fsinfo_sector == 0 ||
+        vol->bytes_per_sector > FAT32_MAX_DEVICE_SECTOR)
+        return;
+
+    if (vol_read(vol, off, sector, vol->bytes_per_sector) != FAT32_OK)
+        return;
+    if (le32(sector) != 0x41615252 || le32(sector + 484) != 0x61417272 ||
+        le32(sector + 508) != 0xAA550000)
+        return;
+
+    free_count = le32(sector + 488);
+    if (alloc_delta < 0)
+    {
+        if (free_count != 0xFFFFFFFF)
+            free_count = free_count > 0 ? free_count - 1 : 0xFFFFFFFF;
+    }
+    else if (alloc_delta > 0)
+    {
+        const uint32_t add = (uint32_t)alloc_delta;
+
+        if (free_count != 0xFFFFFFFF)
+        {
+            if (free_count > vol->cluster_count - add)
+                free_count = 0xFFFFFFFF; /* bogus hint: invalidate */
+            else
+                free_count += add;
+        }
+    }
+
+    next = next_free;
+    if (next < 2 || next >= vol->cluster_count + 2)
+        next = 0xFFFFFFFF;
+
+    put32(sector + 488, free_count);
+    put32(sector + 492, next);
+
+    if (vol_write(vol, off, sector, vol->bytes_per_sector) != FAT32_OK)
+        return;
+
+    fsinfo_store(vol, free_count, next);
+}
+
+/*
+ * Allocate one free cluster.  The FSInfo next-free hint is used only when
+ * it is marked valid AND the hinted entry is actually free; otherwise the
+ * scan starts at cluster 2.  A stale, full or corrupt FSInfo can therefore
+ * never break allocation -- it only loses the shortcut.
+ */
+static int fat_alloc_cluster(fat32_volume_t *vol, uint32_t *out)
+{
+    uint32_t start = 2;
+    uint32_t found = 0;
+
+    if (!vol || !out)
+        return FAT32_ERR_INVALID;
+
+    if (vol->fsinfo_next_valid && vol->fsinfo_next >= 2 &&
+        vol->fsinfo_next < vol->cluster_count + 2)
+    {
+        uint32_t value;
+
+        if (fat_entry_raw(vol, vol->fsinfo_next, &value) == FAT32_OK &&
+            value == 0)
+        {
+            start = vol->fsinfo_next;
+        }
+    }
+
+    for (uint32_t c = start; c < vol->cluster_count + 2; c++)
+    {
+        uint32_t value;
+        int rc = fat_entry_raw(vol, c, &value);
+
+        if (rc != FAT32_OK)
+            return rc;
+        if (value == 0)
+        {
+            found = c;
+            break;
+        }
+    }
+
+    /* Wrap around when the hint started past a free cluster below it. */
+    if (found == 0 && start != 2)
+    {
+        for (uint32_t c = 2; c < start; c++)
+        {
+            uint32_t value;
+            int rc = fat_entry_raw(vol, c, &value);
+
+            if (rc != FAT32_OK)
+                return rc;
+            if (value == 0)
+            {
+                found = c;
+                break;
+            }
+        }
+    }
+
+    if (found == 0)
+        return FAT32_ERR_NO_SPACE;
+
+    {
+        const uint32_t next_hint = found + 1 < vol->cluster_count + 2
+                                       ? found + 1
+                                       : 0xFFFFFFFF;
+        int rc = fat_set_entry(vol, found, FAT32_EOC);
+
+        if (rc != FAT32_OK)
+            return rc;
+        fsinfo_update(vol, -1, next_hint);
+    }
+
+    *out = found;
+    return FAT32_OK;
+}
+
+/*
+ * Free a whole chain.  The walk is bounded by the cluster count, so a
+ * looping or out-of-range link can never spin.  A corrupt link stops the
+ * walk after the clusters seen so far have been freed.
+ */
+static int fat_free_chain(fat32_volume_t *vol, uint32_t cluster)
+{
+    uint32_t current = cluster;
+    uint32_t freed = 0;
+    uint32_t steps = 0;
+
+    if (!vol)
+        return FAT32_ERR_INVALID;
+    if (cluster == 0)
+        return FAT32_OK;
+    if (cluster < 2 || cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    while (current >= 2 && current < vol->cluster_count + 2 &&
+           steps < vol->cluster_count)
+    {
+        uint32_t value;
+        int rc = fat_entry_raw(vol, current, &value);
+
+        if (rc != FAT32_OK)
+            return rc;
+
+        if (value == 0)
+            break; /* already free: a looping/corrupt chain revisited it */
+
+        rc = fat_set_entry(vol, current, 0);
+        if (rc != FAT32_OK)
+            return rc;
+
+        freed++;
+        steps++;
+
+        if (value >= FAT32_EOC)
+            break;
+        if (value == FAT32_BAD || value < 2 ||
+            value >= vol->cluster_count + 2)
+            break; /* corrupt link: stop, but the clusters seen are freed */
+
+        current = value;
+    }
+
+    if (freed > 0)
+        fsinfo_update(vol, (int)freed, cluster);
+
     return FAT32_OK;
 }
 
@@ -391,6 +768,7 @@ static int dir_scan(fat32_volume_t *vol, uint32_t start, fat32_dir_cb cb,
     lfn_state_t lfn;
     uint32_t cluster = start;
     uint32_t steps = 0;
+    uint32_t cluster_index = 0;
 
     if (start < 2 || start >= vol->cluster_count + 2)
         return FAT32_ERR_CLUSTER;
@@ -412,6 +790,7 @@ static int dir_scan(fat32_volume_t *vol, uint32_t start, fat32_dir_cb cb,
             uint8_t attr;
             bool use_lfn;
             char short_name[13];
+            uint64_t linear;
 
             rc = vol_read(vol, base + off, raw, sizeof(raw));
             if (rc != FAT32_OK)
@@ -449,6 +828,11 @@ static int dir_scan(fat32_volume_t *vol, uint32_t start, fat32_dir_cb cb,
             entry.first_cluster = ((uint32_t)le16(raw + 20) << 16) |
                                   (uint32_t)le16(raw + 26);
             entry.size = le32(raw + 28);
+            entry.dir_cluster = start;
+            linear = (uint64_t)cluster_index * vol->cluster_bytes + off;
+            if (linear > 0xFFFFFFFFu)
+                return FAT32_ERR_CORRUPT;
+            entry.entry_offset = (uint32_t)linear;
             lfn_reset(&lfn);
 
             rc = cb(ctx, &entry);
@@ -470,6 +854,7 @@ static int dir_scan(fat32_volume_t *vol, uint32_t start, fat32_dir_cb cb,
             cluster = next;
         }
 
+        cluster_index++;
         if (++steps >= vol->cluster_count)
             return FAT32_ERR_CORRUPT; /* looping directory chain */
     }
@@ -736,6 +1121,7 @@ int fat32_mount(fat32_volume_t *vol, block_device_t *dev)
     vol->cluster_count = (uint32_t)clusters;
     vol->root_cluster = root_cluster;
     vol->media = bpb[21];
+    vol->fat_mirroring = (ext_flags & 0x80) == 0;
     vol->fat_byte_offset = (uint64_t)reserved_sectors * bytes_per_sector +
                            (uint64_t)active_fat * fat_size * bytes_per_sector;
     vol->data_byte_offset = metadata * bytes_per_sector;
@@ -760,6 +1146,7 @@ int fat32_mount(fat32_volume_t *vol, block_device_t *dev)
     fsinfo_sector_number = le16(bpb + 48);
     if (fsinfo_sector_number != 0 && fsinfo_sector_number != 0xFFFF)
     {
+        vol->fsinfo_sector = fsinfo_sector_number;
         rc = vol_read(vol, (uint64_t)fsinfo_sector_number * bytes_per_sector,
                       fsinfo_sector, bytes_per_sector);
         if (rc == FAT32_OK &&
@@ -770,6 +1157,7 @@ int fat32_mount(fat32_volume_t *vol, block_device_t *dev)
             const uint32_t free_count = le32(fsinfo_sector + 488);
             const uint32_t next_free = le32(fsinfo_sector + 492);
 
+            vol->fsinfo_present = true;
             if (free_count != 0xFFFFFFFF && free_count <= vol->cluster_count)
             {
                 vol->fsinfo_free_valid = true;
@@ -804,17 +1192,7 @@ int fat32_open(fat32_volume_t *vol, const char *path, fat32_file_t *file)
     if (rc != FAT32_OK)
         return rc;
 
-    if (entry.attributes & 0x10)
-        return FAT32_ERR_IS_DIR;
-    if (entry.first_cluster == 0 && entry.size != 0)
-        return FAT32_ERR_CORRUPT;
-
-    memset(file, 0, sizeof(*file));
-    file->volume = vol;
-    file->first_cluster = entry.first_cluster;
-    file->size = entry.size;
-    file->cluster = entry.first_cluster;
-    return FAT32_OK;
+    return fat32_open_entry(vol, &entry, file);
 }
 
 int fat32_chain_next(fat32_volume_t *vol, uint32_t cluster, uint32_t *next,
@@ -1045,4 +1423,1159 @@ int fat32_readdir_in(fat32_volume_t *vol, uint32_t dir_cluster,
         return rc;
 
     return list.found ? FAT32_OK : FAT32_ERR_NOT_FOUND;
+}
+
+/* ------------------------------------------------------------------ */
+/* Writable core                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Timestamps: there is no clock in the core, so every created entry gets
+ * the same compile-time constant (1980-01-01 00:00:00, the FAT epoch is
+ * 1980) instead of inventing a time source.  Callers that care can update
+ * the fields themselves later.
+ */
+#define FAT32_FIXED_DATE 0x0021u /* day 1, month 1, year 1980 */
+#define FAT32_FIXED_TIME 0x0000u
+#define FAT32_MAX_FILE_SIZE 0xFFFFFFFFu
+
+/* Map a linear byte offset in a directory chain to cluster + offset. */
+static int dir_locate(fat32_volume_t *vol, uint32_t dir_cluster,
+                      uint32_t byte_offset, uint32_t *cluster_out,
+                      uint32_t *off_out)
+{
+    uint32_t cluster = dir_cluster;
+    uint32_t index = byte_offset / vol->cluster_bytes;
+    uint32_t off = byte_offset % vol->cluster_bytes;
+    uint32_t steps = 0;
+
+    if (dir_cluster < 2 || dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    for (uint32_t i = 0; i < index; i++)
+    {
+        uint32_t next;
+        bool end;
+        int rc = chain_next(vol, cluster, &next, &end);
+
+        if (rc != FAT32_OK)
+            return rc;
+        if (end)
+            return FAT32_ERR_CORRUPT;
+        cluster = next;
+        if (++steps >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+
+    *cluster_out = cluster;
+    *off_out = off;
+    return FAT32_OK;
+}
+
+/* Zero a whole data cluster through vol_write() in bounded chunks. */
+static int zero_cluster(fat32_volume_t *vol, uint32_t cluster)
+{
+    uint8_t zeros[512];
+    uint64_t base;
+    int rc = cluster_offset(vol, cluster, &base);
+
+    if (rc != FAT32_OK)
+        return rc;
+
+    memset(zeros, 0, sizeof(zeros));
+    for (uint32_t done = 0; done < vol->cluster_bytes;)
+    {
+        size_t chunk = vol->cluster_bytes - done;
+
+        if (chunk > sizeof(zeros))
+            chunk = sizeof(zeros);
+        rc = vol_write(vol, base + done, zeros, chunk);
+        if (rc != FAT32_OK)
+            return rc;
+        done += (uint32_t)chunk;
+    }
+
+    return FAT32_OK;
+}
+
+/* Append one zeroed cluster to a directory chain; returns its number. */
+static int dir_extend(fat32_volume_t *vol, uint32_t dir_cluster,
+                      uint32_t *out)
+{
+    uint32_t last = dir_cluster;
+    uint32_t steps = 0;
+    uint32_t fresh;
+    int rc;
+
+    for (;;)
+    {
+        uint32_t next;
+        bool end;
+
+        rc = chain_next(vol, last, &next, &end);
+        if (rc != FAT32_OK)
+            return rc;
+        if (end)
+            break;
+        last = next;
+        if (++steps >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+
+    rc = fat_alloc_cluster(vol, &fresh);
+    if (rc != FAT32_OK)
+        return rc;
+
+    rc = fat_set_entry(vol, last, fresh);
+    if (rc != FAT32_OK)
+    {
+        fat_free_chain(vol, fresh);
+        return rc;
+    }
+
+    rc = zero_cluster(vol, fresh);
+    if (rc != FAT32_OK)
+        return rc;
+
+    *out = fresh;
+    return FAT32_OK;
+}
+
+/*
+ * Find @need consecutive free directory slots (0x00 terminator or 0xE5
+ * deleted).  When the terminator is reached and the chain is too short it
+ * is extended by whole clusters.  Returns the starting linear slot index.
+ */
+static int dir_find_run(fat32_volume_t *vol, uint32_t dir_cluster,
+                        uint32_t need, uint32_t *start_out)
+{
+    const uint32_t slots_per_cluster = vol->cluster_bytes / 32;
+    uint32_t cluster = dir_cluster;
+    uint32_t steps = 0;
+    uint32_t chain_len = 0;
+    uint32_t linear = 0;
+    uint32_t run = 0;
+    uint32_t run_start = 0;
+    uint32_t terminator = 0xFFFFFFFFu;
+
+    if (need == 0 || slots_per_cluster == 0)
+        return FAT32_ERR_INVALID;
+
+    for (;;)
+    {
+        uint64_t base;
+        int rc = cluster_offset(vol, cluster, &base);
+
+        if (rc != FAT32_OK)
+            return rc;
+
+        if (terminator == 0xFFFFFFFFu)
+        {
+            for (uint32_t off = 0; off < vol->cluster_bytes; off += 32)
+            {
+                uint8_t raw[32];
+
+                rc = vol_read(vol, base + off, raw, sizeof(raw));
+                if (rc != FAT32_OK)
+                    return rc;
+
+                if (raw[0] == 0x00)
+                {
+                    terminator = linear;
+                    break;
+                }
+                if (raw[0] == 0xE5)
+                {
+                    if (run == 0)
+                        run_start = linear;
+                    run++;
+                    if (run >= need)
+                    {
+                        *start_out = run_start;
+                        return FAT32_OK;
+                    }
+                }
+                else
+                {
+                    run = 0;
+                }
+                linear++;
+            }
+        }
+
+        chain_len++;
+        {
+            uint32_t next;
+            bool end;
+
+            rc = chain_next(vol, cluster, &next, &end);
+            if (rc != FAT32_OK)
+                return rc;
+            if (end)
+                break;
+            cluster = next;
+        }
+        if (++steps >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+
+    if (chain_len > 0xFFFFFFFFu / slots_per_cluster)
+        return FAT32_ERR_CORRUPT; /* entry_offset could not address it */
+    {
+        uint32_t total = chain_len * slots_per_cluster;
+        uint32_t start = run > 0 ? run_start
+                                : (terminator != 0xFFFFFFFFu ? terminator
+                                                            : total);
+
+        if (start > total)
+            start = total;
+
+        while (total - start < need)
+        {
+            uint32_t fresh;
+            int rc = dir_extend(vol, dir_cluster, &fresh);
+
+            if (rc != FAT32_OK)
+                return rc;
+            total += slots_per_cluster;
+        }
+
+        *start_out = start;
+    }
+    return FAT32_OK;
+}
+
+/* Write @count 32-byte slots starting at linear slot @start_slot. */
+static int dir_write_slots(fat32_volume_t *vol, uint32_t dir_cluster,
+                           uint32_t start_slot, const uint8_t *slots,
+                           uint32_t count)
+{
+    uint32_t cluster;
+    uint32_t off;
+    int rc;
+
+    if ((uint64_t)start_slot * 32 > 0xFFFFFFFFu)
+        return FAT32_ERR_CORRUPT;
+
+    rc = dir_locate(vol, dir_cluster, start_slot * 32, &cluster, &off);
+    if (rc != FAT32_OK)
+        return rc;
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint64_t base;
+
+        rc = cluster_offset(vol, cluster, &base);
+        if (rc != FAT32_OK)
+            return rc;
+        rc = vol_write(vol, base + off, slots + (size_t)i * 32, 32);
+        if (rc != FAT32_OK)
+            return rc;
+
+        off += 32;
+        if (off >= vol->cluster_bytes && i + 1 < count)
+        {
+            uint32_t next;
+            bool end;
+
+            rc = chain_next(vol, cluster, &next, &end);
+            if (rc != FAT32_OK)
+                return rc;
+            if (end)
+                return FAT32_ERR_CORRUPT;
+            cluster = next;
+            off = 0;
+        }
+    }
+
+    return FAT32_OK;
+}
+
+/* 8.3 helpers ------------------------------------------------------- */
+
+/* The freestanding libc exposes only a subset of <string.h>. */
+static bool char_in_set(char c, const char *set)
+{
+    while (*set)
+    {
+        if (*set == c)
+            return true;
+        set++;
+    }
+    return false;
+}
+
+static const char *find_last_char(const char *s, char c)
+{
+    const char *last = NULL;
+
+    while (*s)
+    {
+        if (*s == c)
+            last = s;
+        s++;
+    }
+    return last;
+}
+
+static bool span_has_char(const char *s, size_t n, char c)
+{
+    for (size_t i = 0; i < n; i++)
+        if (s[i] == c)
+            return true;
+    return false;
+}
+
+static bool valid_83_char(char c)
+{
+    if (c >= 'A' && c <= 'Z')
+        return true;
+    if (c >= '0' && c <= '9')
+        return true;
+    return char_in_set(c, "!#$%&'()-@^_`{}~");
+}
+
+/* True when @name is already a valid upper-case 8.3 name; fills @out11. */
+static bool direct_83(const char *name, uint8_t out11[11])
+{
+    const size_t len = strlen(name);
+    const char *dot = find_last_char(name, '.');
+    size_t base_len = dot ? (size_t)(dot - name) : len;
+    size_t ext_len = dot ? strlen(dot + 1) : 0;
+
+    if (dot == name)
+        return false; /* ".foo" needs the LFN path */
+    if (base_len < 1 || base_len > 8 || ext_len > 3)
+        return false;
+    if (dot && span_has_char(name, base_len, '.'))
+        return false;
+    if (dot && find_last_char(dot + 1, '.') != NULL)
+        return false;
+
+    for (size_t i = 0; i < base_len; i++)
+        if (!valid_83_char(name[i]))
+            return false;
+    for (size_t i = 0; i < ext_len; i++)
+        if (!valid_83_char(dot[1 + i]))
+            return false;
+
+    memset(out11, ' ', 11);
+    memcpy(out11, name, base_len);
+    if (ext_len)
+        memcpy(out11 + 8, dot + 1, ext_len);
+    return true;
+}
+
+/* Display form of an 11-byte short name ("NAME.EXT"). */
+static void display_83(const uint8_t name11[11], char out[13])
+{
+    int base_len = 8;
+    int ext_len = 3;
+    int o = 0;
+
+    while (base_len > 0 && name11[base_len - 1] == ' ')
+        base_len--;
+    while (ext_len > 0 && name11[8 + ext_len - 1] == ' ')
+        ext_len--;
+
+    for (int i = 0; i < base_len; i++)
+        out[o++] = (char)name11[i];
+    if (ext_len > 0)
+    {
+        out[o++] = '.';
+        for (int i = 0; i < ext_len; i++)
+            out[o++] = (char)name11[8 + i];
+    }
+    out[o] = '\0';
+}
+
+static char sanitize_83(char c)
+{
+    c = ascii_upper(c);
+    return valid_83_char(c) ? c : '_';
+}
+
+/* "BASE~N" truncated to 8 characters plus the extension. */
+static void make_tail(uint8_t out11[11], const char *base, size_t base_len,
+                      const char *ext, size_t ext_len, uint32_t n)
+{
+    char tail[8];
+    char digits[10];
+    int d = 0;
+    int len = 0;
+    int keep;
+    uint32_t value = n;
+
+    do
+    {
+        digits[d++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value && d < (int)sizeof(digits));
+
+    keep = 8 - d - 1;
+    if (keep < 0)
+        keep = 0;
+    if ((size_t)keep > base_len)
+        keep = (int)base_len;
+
+    for (int i = 0; i < keep; i++)
+        tail[len++] = base[i];
+    tail[len++] = '~';
+    while (d > 0)
+        tail[len++] = digits[--d];
+
+    memset(out11, ' ', 11);
+    for (int i = 0; i < len; i++)
+        out11[i] = (uint8_t)tail[i];
+    for (size_t i = 0; i < ext_len && i < 3; i++)
+        out11[8 + i] = (uint8_t)ext[i];
+}
+
+typedef struct short_check {
+    const char *display;
+    bool found;
+} short_check_t;
+
+static int short_check_cb(void *ctx, const fat32_dir_entry_t *entry)
+{
+    short_check_t *check = ctx;
+
+    if (name_equal(entry->short_name, check->display) ||
+        name_equal(entry->name, check->display))
+    {
+        check->found = true;
+        return 1;
+    }
+    return 0;
+}
+
+static bool short_exists(fat32_volume_t *vol, uint32_t dir_cluster,
+                         const char *display)
+{
+    short_check_t check;
+
+    check.display = display;
+    check.found = false;
+    if (dir_scan(vol, dir_cluster, short_check_cb, &check) != FAT32_OK)
+        return true; /* on error be conservative and avoid the name */
+    return check.found;
+}
+
+/*
+ * Pick the short name for @name.  A plain upper-case 8.3 name is stored
+ * directly (no LFN, no NT case flags); anything else becomes "NAME~N.EXT"
+ * with N increasing until it is unique.  @lfn_count_out is 0 for a direct
+ * 8.3 name, otherwise ceil(len/13) (at most 20).
+ */
+static int short_name_for(fat32_volume_t *vol, uint32_t dir_cluster,
+                          const char *name, uint8_t out11[11],
+                          char display[13], uint32_t *lfn_count_out)
+{
+    char base[256];
+    char ext[4];
+    size_t base_len;
+    size_t ext_len = 0;
+    const char *dot;
+
+    if (direct_83(name, out11))
+    {
+        display_83(out11, display);
+        *lfn_count_out = 0;
+        return FAT32_OK;
+    }
+
+    dot = find_last_char(name, '.');
+    if (dot && dot != name)
+    {
+        base_len = (size_t)(dot - name);
+        ext_len = strlen(dot + 1);
+        if (ext_len > 3)
+            ext_len = 3;
+        for (size_t i = 0; i < ext_len; i++)
+            ext[i] = sanitize_83(dot[1 + i]);
+    }
+    else
+    {
+        base_len = strlen(name);
+    }
+    if (base_len > sizeof(base))
+        base_len = sizeof(base);
+    for (size_t i = 0; i < base_len; i++)
+        base[i] = sanitize_83(name[i]);
+    if (base_len == 0)
+    {
+        base[0] = '_';
+        base_len = 1;
+    }
+
+    for (uint32_t n = 1; n <= 9999999u; n++)
+    {
+        make_tail(out11, base, base_len, ext, ext_len, n);
+        display_83(out11, display);
+        if (!short_exists(vol, dir_cluster, display))
+        {
+            const size_t len = strlen(name);
+
+            *lfn_count_out = (uint32_t)((len + 12) / 13);
+            return FAT32_OK;
+        }
+    }
+
+    return FAT32_ERR_EXISTS;
+}
+
+/* Build a 32-byte short directory entry. */
+static void build_short_entry(uint8_t raw[32], const uint8_t name11[11],
+                              uint8_t attributes, uint32_t first_cluster,
+                              uint32_t size)
+{
+    memset(raw, 0, 32);
+    memcpy(raw, name11, 11);
+    raw[11] = attributes;
+    raw[12] = 0; /* no NT lower-case flags */
+    put16(raw + 14, FAT32_FIXED_TIME); /* creation time */
+    put16(raw + 16, FAT32_FIXED_DATE); /* creation date */
+    put16(raw + 18, FAT32_FIXED_DATE); /* last access date */
+    put16(raw + 20, (uint16_t)(first_cluster >> 16));
+    put16(raw + 22, FAT32_FIXED_TIME); /* write time */
+    put16(raw + 24, FAT32_FIXED_DATE); /* write date */
+    put16(raw + 26, (uint16_t)first_cluster);
+    put32(raw + 28, size);
+}
+
+/* Build one LFN slot.  @ord is 1-based, @last sets the 0x40 flag. */
+static void build_lfn_entry(uint8_t raw[32], uint8_t ord, bool last,
+                            uint8_t checksum, const char *name, size_t len)
+{
+    static const uint8_t offsets[13] = {
+        1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+    };
+    const size_t base = (size_t)(ord - 1) * 13;
+
+    memset(raw, 0, 32);
+    raw[0] = (uint8_t)(ord | (last ? 0x40 : 0));
+    raw[11] = 0x0F;
+    raw[13] = checksum;
+
+    for (size_t i = 0; i < 13; i++)
+    {
+        const size_t index = base + i;
+        uint16_t unit;
+
+        if (index < len)
+            unit = (uint16_t)(uint8_t)name[index]; /* ASCII/Latin-1 */
+        else if (index == len)
+            unit = 0x0000;
+        else
+            unit = 0xFFFF;
+        put16(raw + offsets[i], unit);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Open / flush                                                        */
+/* ------------------------------------------------------------------ */
+
+int fat32_open_entry(fat32_volume_t *vol, const fat32_dir_entry_t *entry,
+                     fat32_file_t *file)
+{
+    if (!vol || !entry || !file)
+        return FAT32_ERR_INVALID;
+
+    if (entry->attributes & 0x10)
+        return FAT32_ERR_IS_DIR;
+    if (entry->first_cluster == 0 && entry->size != 0)
+        return FAT32_ERR_CORRUPT;
+    if (entry->first_cluster != 0 &&
+        (entry->first_cluster < 2 ||
+         entry->first_cluster >= vol->cluster_count + 2))
+        return FAT32_ERR_CORRUPT;
+
+    memset(file, 0, sizeof(*file));
+    file->volume = vol;
+    file->first_cluster = entry->first_cluster;
+    file->size = entry->size;
+    file->cluster = entry->first_cluster;
+    file->dir_cluster = entry->dir_cluster;
+    file->entry_offset = entry->entry_offset;
+    return FAT32_OK;
+}
+
+int fat32_flush_entry(fat32_file_t *file)
+{
+    fat32_volume_t *vol;
+    uint32_t cluster;
+    uint32_t off;
+    uint8_t raw[32];
+    uint64_t base;
+    int rc;
+
+    if (!file || !file->volume)
+        return FAT32_ERR_INVALID;
+    if (!file->entry_dirty)
+        return FAT32_OK;
+    if (file->dir_cluster < 2)
+        return FAT32_ERR_INVALID;
+
+    vol = file->volume;
+    rc = dir_locate(vol, file->dir_cluster, file->entry_offset, &cluster,
+                    &off);
+    if (rc != FAT32_OK)
+        return rc;
+    rc = cluster_offset(vol, cluster, &base);
+    if (rc != FAT32_OK)
+        return rc;
+    rc = vol_read(vol, base + off, raw, sizeof(raw));
+    if (rc != FAT32_OK)
+        return rc;
+
+    put16(raw + 20, (uint16_t)(file->first_cluster >> 16));
+    put16(raw + 26, (uint16_t)file->first_cluster);
+    put32(raw + 28, file->size);
+
+    rc = vol_write(vol, base + off, raw, sizeof(raw));
+    if (rc != FAT32_OK)
+        return rc;
+
+    file->entry_dirty = false;
+    return FAT32_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Create                                                              */
+/* ------------------------------------------------------------------ */
+
+int fat32_create(fat32_volume_t *vol, uint32_t dir_cluster, const char *name,
+                 uint8_t attributes, fat32_dir_entry_t *out)
+{
+    uint8_t name11[11];
+    char display[13];
+    uint32_t lfn_count = 0;
+    uint8_t slots[21 * 32];
+    uint32_t slot_count;
+    uint32_t start_slot = 0;
+    uint32_t first = 0;
+    uint32_t short_slot;
+    uint32_t name_len;
+    uint8_t checksum;
+    fat32_dir_entry_t existing;
+    int rc;
+
+    if (!vol || !name || !out)
+        return FAT32_ERR_INVALID;
+    name_len = (uint32_t)strlen(name);
+    if (name_len == 0 || name_len > FAT32_MAX_NAME)
+        return name_len == 0 ? FAT32_ERR_INVALID : FAT32_ERR_NAME;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+        span_has_char(name, strlen(name), '/'))
+        return FAT32_ERR_INVALID;
+    if ((attributes & 0x0F) == 0x0F || (attributes & 0x08) != 0)
+        return FAT32_ERR_INVALID; /* LFN or volume-label attribute */
+    if (dir_cluster < 2 || dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    rc = dir_lookup(vol, dir_cluster, name, &existing);
+    if (rc == FAT32_OK)
+        return FAT32_ERR_EXISTS;
+    if (rc != FAT32_ERR_NOT_FOUND)
+        return rc;
+
+    rc = short_name_for(vol, dir_cluster, name, name11, display, &lfn_count);
+    if (rc != FAT32_OK)
+        return rc;
+    if (lfn_count > 20)
+        return FAT32_ERR_NAME;
+
+    rc = op_begin(vol);
+    if (rc != FAT32_OK)
+        return rc;
+
+    if (attributes & 0x10)
+    {
+        uint8_t dots[64];
+        uint8_t dot11[11];
+        uint8_t dotdot11[11];
+        uint64_t base;
+        uint32_t parent = dir_cluster == vol->root_cluster ? 0 : dir_cluster;
+
+        rc = fat_alloc_cluster(vol, &first);
+        if (rc != FAT32_OK)
+            return rc;
+        rc = zero_cluster(vol, first);
+        if (rc == FAT32_OK)
+            rc = cluster_offset(vol, first, &base);
+        if (rc != FAT32_OK)
+            return rc;
+
+        memset(dot11, ' ', sizeof(dot11));
+        dot11[0] = '.';
+        memset(dotdot11, ' ', sizeof(dotdot11));
+        dotdot11[0] = '.';
+        dotdot11[1] = '.';
+        build_short_entry(dots, dot11, 0x10, first, 0);
+        build_short_entry(dots + 32, dotdot11, 0x10, parent, 0);
+        rc = vol_write(vol, base, dots, sizeof(dots));
+        if (rc != FAT32_OK)
+            return rc;
+    }
+
+    slot_count = lfn_count + 1;
+    rc = dir_find_run(vol, dir_cluster, slot_count, &start_slot);
+    if (rc != FAT32_OK)
+    {
+        if (first != 0)
+            fat_free_chain(vol, first);
+        return rc;
+    }
+
+    checksum = short_checksum(name11);
+    for (uint32_t i = 0; i < lfn_count; i++)
+    {
+        const uint8_t ord = (uint8_t)(lfn_count - i);
+
+        build_lfn_entry(slots + (size_t)i * 32, ord, ord == lfn_count,
+                        checksum, name, name_len);
+    }
+    build_short_entry(slots + (size_t)lfn_count * 32, name11, attributes,
+                      first, 0);
+
+    rc = dir_write_slots(vol, dir_cluster, start_slot, slots, slot_count);
+    if (rc != FAT32_OK)
+        return rc;
+
+    short_slot = start_slot + lfn_count;
+    if ((uint64_t)short_slot * 32 > 0xFFFFFFFFu)
+        return FAT32_ERR_CORRUPT;
+
+    memset(out, 0, sizeof(*out));
+    memcpy(out->name, lfn_count ? name : display,
+           strlen(lfn_count ? name : display) + 1);
+    memcpy(out->short_name, display, strlen(display) + 1);
+    out->attributes = attributes;
+    out->first_cluster = first;
+    out->size = 0;
+    out->dir_cluster = dir_cluster;
+    out->entry_offset = short_slot * 32;
+
+    return op_end(vol, FAT32_OK);
+}
+
+int fat32_mkdir(fat32_volume_t *vol, uint32_t dir_cluster, const char *name,
+                fat32_dir_entry_t *out)
+{
+    return fat32_create(vol, dir_cluster, name, 0x10, out);
+}
+
+/* ------------------------------------------------------------------ */
+/* Write                                                               */
+/* ------------------------------------------------------------------ */
+
+int fat32_write(fat32_file_t *file, const void *buf, size_t len, size_t *done)
+{
+    fat32_volume_t *vol;
+    const uint8_t *src = buf;
+    uint32_t pos;
+    uint32_t target_index;
+    uint32_t pos_index;
+    uint32_t wcur;
+    uint32_t widx;
+    uint32_t first_new = 0;
+    uint32_t prev_link = 0;
+    bool head_new = false;
+    size_t written = 0;
+    int rc;
+
+    if (!file || !file->volume || !buf || !done)
+        return FAT32_ERR_INVALID;
+
+    *done = 0;
+    vol = file->volume;
+    pos = file->pos;
+
+    if (pos > file->size)
+        return FAT32_ERR_INVALID;
+    if (len == 0)
+        return FAT32_OK;
+    if ((uint64_t)pos + len > FAT32_MAX_FILE_SIZE)
+        return FAT32_ERR_NO_SPACE;
+
+    rc = op_begin(vol);
+    if (rc != FAT32_OK)
+        return rc;
+
+    target_index = (pos + (uint32_t)len - 1) / vol->cluster_bytes;
+    pos_index = pos / vol->cluster_bytes;
+
+    if (file->first_cluster == 0)
+    {
+        uint32_t fresh;
+
+        if (pos != 0)
+            return FAT32_ERR_CORRUPT;
+        rc = fat_alloc_cluster(vol, &fresh);
+        if (rc != FAT32_OK)
+            return rc;
+        file->first_cluster = fresh;
+        file->cluster = fresh;
+        file->cluster_index = 0;
+        head_new = true;
+    }
+
+    /* Seek to the cluster holding pos.  At pos == size the chain may end
+     * exactly on the boundary; that cluster is allocated below. */
+    wcur = file->first_cluster;
+    widx = 0;
+    while (widx < pos_index)
+    {
+        uint32_t next;
+        bool end;
+
+        rc = chain_next(vol, wcur, &next, &end);
+        if (rc != FAT32_OK)
+            return rc;
+        if (end)
+        {
+            if (pos == file->size)
+                break; /* append at a cluster boundary */
+            return FAT32_ERR_CORRUPT;
+        }
+        wcur = next;
+        widx++;
+        if (widx >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+    file->cluster = wcur;
+    file->cluster_index = widx;
+
+    /* Extend the chain to cover the whole request before writing data. */
+    {
+        uint32_t ecur = wcur;
+        uint32_t eidx = widx;
+
+        while (eidx < target_index)
+        {
+            uint32_t next;
+            bool end;
+            uint32_t fresh;
+
+            rc = chain_next(vol, ecur, &next, &end);
+            if (rc != FAT32_OK)
+                return rc;
+
+            if (!end)
+            {
+                /* The chain already covers this index: reuse it. */
+                ecur = next;
+                eidx++;
+                if (eidx == pos_index)
+                    wcur = ecur;
+                continue;
+            }
+
+            rc = fat_alloc_cluster(vol, &fresh);
+            if (rc != FAT32_OK)
+            {
+                if (head_new)
+                {
+                    fat_free_chain(vol, file->first_cluster);
+                    file->first_cluster = 0;
+                    file->cluster = 0;
+                    file->cluster_index = 0;
+                }
+                else if (first_new != 0)
+                {
+                    fat_free_chain(vol, first_new);
+                    fat_set_entry(vol, prev_link, FAT32_EOC);
+                }
+                return rc;
+            }
+
+            if (first_new == 0)
+            {
+                first_new = fresh;
+                prev_link = ecur;
+            }
+
+            rc = fat_set_entry(vol, ecur, fresh);
+            if (rc != FAT32_OK)
+            {
+                fat_free_chain(vol, fresh);
+                if (head_new)
+                {
+                    fat_free_chain(vol, file->first_cluster);
+                    file->first_cluster = 0;
+                    file->cluster = 0;
+                    file->cluster_index = 0;
+                }
+                else if (first_new != 0)
+                {
+                    fat_free_chain(vol, first_new);
+                    fat_set_entry(vol, prev_link, FAT32_EOC);
+                }
+                return rc;
+            }
+
+            ecur = fresh;
+            eidx++;
+            if (eidx == pos_index)
+                wcur = ecur;
+        }
+    }
+    file->cluster = wcur;
+    widx = pos_index;
+
+    /* Copy the data. */
+    while (written < len)
+    {
+        const uint32_t within = pos % vol->cluster_bytes;
+        size_t chunk = (size_t)(vol->cluster_bytes - within);
+        uint64_t off;
+
+        if (chunk > len - written)
+            chunk = len - written;
+
+        rc = cluster_offset(vol, wcur, &off);
+        if (rc != FAT32_OK)
+            break;
+        rc = vol_write(vol, off + within, src + written, chunk);
+        if (rc != FAT32_OK)
+            break;
+
+        pos += (uint32_t)chunk;
+        written += chunk;
+
+        if (written < len)
+        {
+            uint32_t next;
+            bool end;
+
+            rc = chain_next(vol, wcur, &next, &end);
+            if (rc != FAT32_OK)
+                break;
+            if (end)
+            {
+                rc = FAT32_ERR_CORRUPT;
+                break;
+            }
+            wcur = next;
+            widx++;
+        }
+    }
+
+    file->pos = pos;
+    if (pos > file->size)
+        file->size = pos;
+    file->cluster = wcur;
+    file->cluster_index = widx;
+    file->entry_dirty = true;
+
+    {
+        int flush = fat32_flush_entry(file);
+
+        if (rc == FAT32_OK)
+            rc = flush;
+    }
+
+    *done = written;
+    return op_end(vol, rc);
+}
+
+/* ------------------------------------------------------------------ */
+/* Truncate / unlink                                                   */
+/* ------------------------------------------------------------------ */
+
+int fat32_truncate(fat32_volume_t *vol, fat32_dir_entry_t *entry)
+{
+    uint32_t cluster;
+    uint32_t off;
+    uint8_t raw[32];
+    uint64_t base;
+    int rc;
+
+    if (!vol || !entry)
+        return FAT32_ERR_INVALID;
+    if (entry->attributes & 0x10)
+        return FAT32_ERR_IS_DIR;
+    if (entry->dir_cluster < 2 || entry->dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+    if (entry->entry_offset % 32 != 0)
+        return FAT32_ERR_INVALID;
+
+    rc = op_begin(vol);
+    if (rc != FAT32_OK)
+        return rc;
+
+    if (entry->first_cluster != 0)
+    {
+        rc = fat_free_chain(vol, entry->first_cluster);
+        if (rc != FAT32_OK)
+            return rc;
+    }
+
+    rc = dir_locate(vol, entry->dir_cluster, entry->entry_offset, &cluster,
+                    &off);
+    if (rc != FAT32_OK)
+        return rc;
+    rc = cluster_offset(vol, cluster, &base);
+    if (rc != FAT32_OK)
+        return rc;
+    rc = vol_read(vol, base + off, raw, sizeof(raw));
+    if (rc != FAT32_OK)
+        return rc;
+
+    put16(raw + 20, 0);
+    put16(raw + 26, 0);
+    put32(raw + 28, 0);
+    rc = vol_write(vol, base + off, raw, sizeof(raw));
+    if (rc != FAT32_OK)
+        return rc;
+
+    entry->first_cluster = 0;
+    entry->size = 0;
+
+    return op_end(vol, FAT32_OK);
+}
+
+typedef struct delete_run {
+    uint32_t cluster;
+    uint32_t off;
+    uint8_t checksum;
+} delete_run_t;
+
+/*
+ * Mark a short entry and the contiguous LFN entries that belong to it as
+ * deleted (0xE5).  The directory is scanned forward so the LFN run is
+ * known without walking the chain backwards.
+ */
+static int dir_delete_entry(fat32_volume_t *vol, uint32_t dir_cluster,
+                            uint32_t target)
+{
+    delete_run_t run[20];
+    uint32_t run_count = 0;
+    uint32_t cluster = dir_cluster;
+    uint32_t steps = 0;
+    uint32_t linear = 0;
+
+    for (;;)
+    {
+        uint64_t base;
+        int rc = cluster_offset(vol, cluster, &base);
+
+        if (rc != FAT32_OK)
+            return rc;
+
+        for (uint32_t off = 0; off < vol->cluster_bytes; off += 32)
+        {
+            uint8_t raw[32];
+
+            rc = vol_read(vol, base + off, raw, sizeof(raw));
+            if (rc != FAT32_OK)
+                return rc;
+
+            if (linear == target)
+            {
+                const uint8_t checksum = short_checksum(raw);
+
+                raw[0] = 0xE5;
+                rc = vol_write(vol, base + off, raw, sizeof(raw));
+                if (rc != FAT32_OK)
+                    return rc;
+
+                for (uint32_t i = run_count; i > 0; i--)
+                {
+                    uint8_t lfn[32];
+                    uint64_t lfn_base;
+
+                    if (run[i - 1].checksum != checksum)
+                        break;
+                    rc = cluster_offset(vol, run[i - 1].cluster, &lfn_base);
+                    if (rc != FAT32_OK)
+                        return rc;
+                    rc = vol_read(vol, lfn_base + run[i - 1].off, lfn,
+                                  sizeof(lfn));
+                    if (rc != FAT32_OK)
+                        return rc;
+                    lfn[0] = 0xE5;
+                    rc = vol_write(vol, lfn_base + run[i - 1].off, lfn,
+                                   sizeof(lfn));
+                    if (rc != FAT32_OK)
+                        return rc;
+                }
+                return FAT32_OK;
+            }
+
+            if (raw[0] == 0x00)
+                return FAT32_ERR_NOT_FOUND;
+            if (raw[0] == 0xE5)
+            {
+                run_count = 0;
+            }
+            else if (raw[11] == 0x0F)
+            {
+                if (run_count < sizeof(run) / sizeof(run[0]))
+                {
+                    run[run_count].cluster = cluster;
+                    run[run_count].off = off;
+                    run[run_count].checksum = raw[13];
+                    run_count++;
+                }
+            }
+            else
+            {
+                run_count = 0;
+            }
+
+            linear += 32;
+            if (linear == 0)
+                return FAT32_ERR_CORRUPT; /* directory exceeds 4 GiB */
+        }
+
+        {
+            uint32_t next;
+            bool end;
+
+            rc = chain_next(vol, cluster, &next, &end);
+            if (rc != FAT32_OK)
+                return rc;
+            if (end)
+                return FAT32_ERR_NOT_FOUND;
+            cluster = next;
+        }
+        if (++steps >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+}
+
+int fat32_unlink(fat32_volume_t *vol, uint32_t dir_cluster, const char *name)
+{
+    fat32_dir_entry_t entry;
+    int rc;
+
+    if (!vol || !name || name[0] == '\0')
+        return FAT32_ERR_INVALID;
+    if (dir_cluster < 2 || dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    rc = dir_lookup(vol, dir_cluster, name, &entry);
+    if (rc != FAT32_OK)
+        return rc;
+    if (entry.attributes & 0x10)
+        return FAT32_ERR_IS_DIR;
+
+    rc = op_begin(vol);
+    if (rc != FAT32_OK)
+        return rc;
+
+    if (entry.first_cluster != 0)
+    {
+        rc = fat_free_chain(vol, entry.first_cluster);
+        if (rc != FAT32_OK)
+            return rc;
+    }
+
+    rc = dir_delete_entry(vol, dir_cluster, entry.entry_offset);
+    if (rc != FAT32_OK)
+        return rc;
+
+    return op_end(vol, FAT32_OK);
 }
