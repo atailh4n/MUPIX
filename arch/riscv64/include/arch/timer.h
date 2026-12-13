@@ -10,8 +10,7 @@
  */
 
 #define TIMER_HZ        100
-#define TIMER_STOP_TICKS 20
-#define TIMER_PRINT_EVERY 10
+#define TIMER_STOP_TICKS 20   /* calibration probe length, in ticks */
 
 /* Set in timer_init() around the first rdtime, so the trap handler can
  * turn an illegal-instruction fault into "time CSR unavailable". */

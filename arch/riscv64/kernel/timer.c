@@ -107,13 +107,6 @@ void timer_tick(void)
      */
     timer_arm();
 
-    if (ticks % TIMER_PRINT_EVERY == 0)
-    {
-        console_puts("[timer] tick ");
-        console_putdec(ticks);
-        console_putc('\n');
-    }
-
     /* Charge the running task and preempt it when its slice expires. */
     sched_tick();
 }
