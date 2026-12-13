@@ -1,0 +1,59 @@
+#include <stdint.h>
+#include <arch/console.h>
+#include <arch/sbi.h>
+
+static int dbcn_available;
+
+void sbi_console_init(void)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_BASE, SBI_BASE_PROBE_EXT, SBI_EXT_DBCN, 0, 0, 0, 0, 0);
+    dbcn_available = (ret.error == 0 && ret.value > 0);
+}
+
+void sbi_console_putc(char c)
+{
+    if (dbcn_available)
+    {
+        struct sbi_ret ret = sbi_call(SBI_EXT_DBCN, SBI_DBCN_WRITE_BYTE,
+                                     (unsigned char)c, 0, 0, 0, 0, 0);
+        if (ret.error == 0)
+            return;
+        /* DBCN stopped working: fall back to the legacy console. */
+        dbcn_available = 0;
+    }
+
+    sbi_call(SBI_EXT_LEGACY_PUTCHAR, 0, (unsigned char)c, 0, 0, 0, 0, 0);
+}
+
+void sbi_console_puts(const char *s)
+{
+    while (*s)
+        sbi_console_putc(*s++);
+}
+
+void sbi_shutdown(void)
+{
+    /* SRST: type 0 = shutdown, reason 0 = none. */
+    sbi_call(SBI_EXT_SRST, 0, SBI_SRST_TYPE_SHUTDOWN, 0, 0, 0, 0, 0);
+    /* Legacy shutdown. */
+    sbi_call(SBI_EXT_LEGACY_SHUTDOWN, 0, 0, 0, 0, 0, 0, 0);
+
+    for (;;)
+        asm volatile("wfi");
+}
+
+int sbi_set_timer(uint64_t stime_value)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_TIME, 0, (unsigned long)stime_value, 0, 0, 0, 0, 0);
+    return ret.error == 0 ? 0 : -1;
+}
+
+int sbi_hart_start(unsigned long hartid, unsigned long start_addr,
+                   unsigned long opaque)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_HSM, 0, hartid, start_addr, opaque, 0, 0, 0);
+    return ret.error == 0 ? 0 : -1;
+}

@@ -1,0 +1,368 @@
+#include <stdint.h>
+#include <stddef.h>
+#include <arch/fdt.h>
+
+/*
+ * Flattened device tree reader.
+ *
+ * Header layout (big-endian, FDT v17):
+ *   0  magic          4  totalsize       8  off_dt_struct
+ *  12  off_dt_strings 16 off_mem_rsvmap  20  version
+ *  24  last_comp_version 28 boot_cpuid_phys
+ *  32  size_dt_strings  36 size_dt_struct
+ */
+
+#define FDT_MAGIC      0xd00dfeedu
+#define FDT_HEADER_SIZE 40u
+
+#define FDT_BEGIN_NODE 1u
+#define FDT_END_NODE   2u
+#define FDT_PROP       3u
+#define FDT_NOP        4u
+#define FDT_END        9u
+
+struct fdt_ctx
+{
+    const uint8_t *blob;
+    uint32_t totalsize;
+    uint32_t off_struct;
+    uint32_t size_struct;
+    uint32_t off_strings;
+    uint32_t size_strings;
+};
+
+static struct fdt_ctx fdt;
+static int fdt_valid;
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+/* off + len <= total, without overflowing. */
+static int range_ok(uint32_t off, uint32_t len, uint32_t total)
+{
+    return off <= total && len <= total - off;
+}
+
+/* Round `v` up to a 4-byte boundary, refusing to overflow or pass `limit`. */
+static int align4(uint32_t v, uint32_t limit, uint32_t *out)
+{
+    uint32_t a;
+
+    if (v & 3u)
+    {
+        if (v > 0xFFFFFFFFu - 4u)
+            return -1;
+        a = (v + 3u) & ~3u;
+    }
+    else
+    {
+        a = v;
+    }
+    if (a > limit)
+        return -1;
+    *out = a;
+    return 0;
+}
+
+static int str_eq(const char *a, const char *b)
+{
+    while (*a && *a == *b)
+    {
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* Compare a NUL-terminated (within n bytes) value with `b`. */
+static int str_eq_n(const char *a, uint32_t n, const char *b)
+{
+    uint32_t i = 0;
+
+    for (; i < n; i++)
+    {
+        if (a[i] == '\0')
+            return b[i] == '\0';
+        if (b[i] == '\0' || a[i] != b[i])
+            return 0;
+    }
+    return b[i] == '\0';
+}
+
+/* Pointer to the string at `nameoff` in the strings block, or NULL. */
+static const char *str_at(uint32_t nameoff)
+{
+    const char *s;
+    uint32_t i, max;
+
+    if (nameoff >= fdt.size_strings)
+        return NULL;
+    s = (const char *)(fdt.blob + fdt.off_strings + nameoff);
+    max = fdt.size_strings - nameoff;
+    for (i = 0; i < max; i++)
+        if (s[i] == '\0')
+            return s;
+    return NULL;
+}
+
+int fdt_init(const void *blob)
+{
+    const uint8_t *p = (const uint8_t *)blob;
+    uint32_t totalsize;
+    uint32_t version, last_comp;
+
+    fdt_valid = 0;
+    if (!blob)
+        return -1;
+
+    if (be32(p) != FDT_MAGIC)
+        return -1;
+    totalsize = be32(p + 4);
+    if (totalsize < FDT_HEADER_SIZE)
+        return -1;
+
+    version = be32(p + 20);
+    last_comp = be32(p + 24);
+    if (version < 16 || last_comp > 17)
+        return -1;
+
+    fdt.blob = p;
+    fdt.totalsize = totalsize;
+    fdt.off_struct = be32(p + 8);
+    fdt.off_strings = be32(p + 12);
+    fdt.size_strings = be32(p + 32);
+    fdt.size_struct = be32(p + 36);
+
+    if (!range_ok(fdt.off_struct, fdt.size_struct, totalsize))
+        return -1;
+    if (!range_ok(fdt.off_strings, fdt.size_strings, totalsize))
+        return -1;
+    /* At least one FDT_END token must fit. */
+    if (fdt.size_struct < 4)
+        return -1;
+
+    fdt_valid = 1;
+    return 0;
+}
+
+uint32_t fdt_root_offset(void)
+{
+    return 0;
+}
+
+/*
+ * kind 0: match any string of a multi-string "compatible" property.
+ * kind 1: match the single "device_type" string.
+ */
+static int find_node(int kind, const char *needle, uint32_t *out)
+{
+    const uint8_t *sb;
+    uint32_t size, off = 0, cur_node = 0;
+    int depth = 0;
+
+    if (!fdt_valid || !needle || !out)
+        return -1;
+
+    sb = fdt.blob + fdt.off_struct;
+    size = fdt.size_struct;
+
+    for (;;)
+    {
+        uint32_t token, start, k, aligned;
+
+        if (off > size || size - off < 4)
+            return -1;
+        token = be32(sb + off);
+        off += 4;
+
+        if (token == FDT_BEGIN_NODE)
+        {
+            cur_node = off - 4;
+            start = off;
+            k = 0;
+            while (start + k < size && sb[start + k] != '\0')
+                k++;
+            if (start + k >= size)
+                return -1;
+            if (align4(start + k + 1, size, &aligned))
+                return -1;
+            off = aligned;
+            depth++;
+        }
+        else if (token == FDT_END_NODE)
+        {
+            if (depth <= 0)
+                return -1;
+            depth--;
+        }
+        else if (token == FDT_PROP)
+        {
+            uint32_t len, nameoff, padded;
+            const uint8_t *val;
+            const char *pname;
+
+            if (size - off < 8)
+                return -1;
+            len = be32(sb + off);
+            nameoff = be32(sb + off + 4);
+            off += 8;
+            if (len > size - off)
+                return -1;
+            val = sb + off;
+            pname = str_at(nameoff);
+            if (!pname)
+                return -1;
+            if (align4(len, size - off, &padded))
+                return -1;
+            off += padded;
+
+            if (depth > 0)
+            {
+                int match = 0;
+
+                if (kind == 0 && str_eq(pname, "compatible"))
+                {
+                    uint32_t i = 0;
+
+                    while (i < len)
+                    {
+                        if (str_eq_n((const char *)(val + i), len - i, needle))
+                        {
+                            match = 1;
+                            break;
+                        }
+                        while (i < len && val[i] != '\0')
+                            i++;
+                        i++; /* skip the NUL */
+                    }
+                }
+                else if (kind == 1 && str_eq(pname, "device_type"))
+                {
+                    match = str_eq_n((const char *)val, len, needle);
+                }
+
+                if (match)
+                {
+                    *out = cur_node;
+                    return 0;
+                }
+            }
+        }
+        else if (token == FDT_NOP)
+        {
+            continue;
+        }
+        else if (token == FDT_END)
+        {
+            return -1;
+        }
+        else
+        {
+            return -1;
+        }
+    }
+}
+
+int fdt_find_compatible(const char *compat, uint32_t *node_offset_out)
+{
+    return find_node(0, compat, node_offset_out);
+}
+
+int fdt_find_device_type(const char *type, uint32_t *node_offset_out)
+{
+    return find_node(1, type, node_offset_out);
+}
+
+const void *fdt_get_prop(uint32_t node_offset, const char *name,
+                         uint32_t *len_out)
+{
+    const uint8_t *sb;
+    uint32_t size, off, k, aligned;
+
+    if (!fdt_valid || !name)
+        return NULL;
+
+    sb = fdt.blob + fdt.off_struct;
+    size = fdt.size_struct;
+
+    if (node_offset > size || size - node_offset < 4)
+        return NULL;
+    if (be32(sb + node_offset) != FDT_BEGIN_NODE)
+        return NULL;
+
+    off = node_offset + 4;
+    k = 0;
+    while (off + k < size && sb[off + k] != '\0')
+        k++;
+    if (off + k >= size)
+        return NULL;
+    if (align4(off + k + 1, size, &aligned))
+        return NULL;
+    off = aligned;
+
+    for (;;)
+    {
+        uint32_t token;
+
+        if (off > size || size - off < 4)
+            return NULL;
+        token = be32(sb + off);
+        off += 4;
+
+        if (token == FDT_PROP)
+        {
+            uint32_t len, nameoff, padded;
+            const uint8_t *val;
+            const char *pname;
+
+            if (size - off < 8)
+                return NULL;
+            len = be32(sb + off);
+            nameoff = be32(sb + off + 4);
+            off += 8;
+            if (len > size - off)
+                return NULL;
+            val = sb + off;
+            pname = str_at(nameoff);
+            if (!pname)
+                return NULL;
+            if (align4(len, size - off, &padded))
+                return NULL;
+            off += padded;
+
+            if (str_eq(pname, name))
+            {
+                if (len_out)
+                    *len_out = len;
+                return val;
+            }
+        }
+        else if (token == FDT_BEGIN_NODE || token == FDT_END_NODE ||
+                 token == FDT_END)
+        {
+            return NULL;
+        }
+        else if (token == FDT_NOP)
+        {
+            continue;
+        }
+        else
+        {
+            return NULL;
+        }
+    }
+}
+
+uint32_t fdt_read_bits32(const void *prop, uint32_t index)
+{
+    const uint8_t *p;
+
+    if (!prop)
+        return 0;
+    p = (const uint8_t *)prop + (uint64_t)index * 4u;
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}

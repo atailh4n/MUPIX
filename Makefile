@@ -13,8 +13,13 @@ AS      = nasm
 LD      = ld.lld
 HOSTCC  = clang
 
-# Cross-compilation target for kernel/userspace
+# Cross-compilation target for kernel/userspace.  riscv64 carries its
+# --target in ARCH_CFLAGS (see arch/riscv64/make.config).
+ifeq ($(ARCH),i386)
 TARGET  = --target=i386-elf
+else
+TARGET  =
+endif
 
 # Kernel compilation flags
 CFLAGS   = $(ARCH_CFLAGS)
@@ -32,7 +37,10 @@ HOST_CFLAGS   = -O2 -Wall -Wextra
 # Dependency tracking flags
 DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 
-# Architecture-specific objects (source-relative)
+# Architecture-specific objects (source-relative).  The list is selected
+# here rather than trusting arch/$(ARCH)/make.config (its ARCH_OBJS is stale,
+# see AGENTS.md).
+ifeq ($(ARCH),i386)
 ARCH_OBJS = \
 	arch/i386/boot/boot.o \
 	arch/i386/boot/vectors.o \
@@ -58,8 +66,21 @@ ARCH_OBJS = \
 	arch/i386/drivers/keyboard.o \
 	arch/i386/drivers/ata.o \
 	arch/i386/multiboot/multiboot.o
+else ifeq ($(ARCH),riscv64)
+# Minimal bring-up kernel: boot, console, SBI, FDT, traps and main only.
+ARCH_OBJS = \
+	arch/riscv64/boot/head.o \
+	arch/riscv64/kernel/main.o \
+	arch/riscv64/kernel/console.o \
+	arch/riscv64/kernel/sbi.o \
+	arch/riscv64/kernel/fdt.o \
+	arch/riscv64/kernel/trap.o \
+	arch/riscv64/kernel/trap_entry.o
+endif
 
-# Generic kernel objects (source-relative)
+# Generic kernel objects (source-relative).  The generic kernel is
+# i386-coupled today, so the riscv64 bring-up builds none of it.
+ifeq ($(ARCH),i386)
 KERNEL_OBJS = \
 	kernel/main.o \
 	kernel/panic.o \
@@ -80,6 +101,9 @@ KERNEL_OBJS = \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o
+else
+KERNEL_OBJS =
+endif
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 
@@ -107,9 +131,15 @@ INITRD     = $(BARCH)/mupixfs.img
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 
 # Default target
+ifeq ($(ARCH),riscv64)
+# Bring-up kernel only: no initrd/userspace yet.
+all: $(KERNEL_BIN)
+	@ln -sf $(KERNEL_BIN) kernel.bin
+else
 all: $(KERNEL_BIN) $(INITRD)
 	@ln -sf $(KERNEL_BIN) kernel.bin
 	@ln -sf $(INITRD) mupixfs.img
+endif
 
 # Kernel binary
 $(KERNEL_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
@@ -147,10 +177,16 @@ $(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) user/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-# Assembly compilation
+# Assembly compilation (NASM, x86 only)
 $(BARCH)/%.o: %.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
+
+# Preprocessed assembly (.S) goes through the C compiler; NASM cannot
+# assemble RISC-V.
+$(BARCH)/%.o: %.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # C compilation with dependency generation
 $(BARCH)/%.o: %.c
@@ -195,13 +231,21 @@ clean:
 distclean: clean
 	rm -f mupix.iso
 
-# Run in QEMU (requires qemu-system-i386)
+# Run in QEMU
+ifeq ($(ARCH),riscv64)
+run: all
+	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
+
+run-headless: all
+	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
+else
 run: all
 	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display curses
 
 # Run in QEMU with no graphics (serial only)
 run-headless: all
 	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none -no-reboot
+endif
 
 # Build bootable ISO. The image tree is staged under build/ so the source
 # tree stays clean; iso/boot/grub/grub.cfg is the tracked template.
@@ -209,6 +253,8 @@ run-headless: all
 # image without GRUB's boot image.
 ISO_DIR = $(BUILD_DIR)/iso
 
+# The bootable ISO is an i386/multiboot artifact.
+ifeq ($(ARCH),i386)
 iso: $(KERNEL_BIN) $(INITRD)
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/grub
@@ -225,6 +271,11 @@ iso: $(KERNEL_BIN) $(INITRD)
 		echo "  Fedora: dnf install grub2-tools-extra xorriso"; \
 		exit 1; \
 	fi
+else
+iso:
+	@echo "iso is only supported for ARCH=i386"
+	@exit 1
+endif
 
 # Test targets
 test: test-build test-host

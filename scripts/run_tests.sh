@@ -54,6 +54,10 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_aml.c a
 echo "  Building test_acpi_madt..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_madt.c arch/i386/acpi/acpi_madt.c -o "$BUILD_DIR/test_acpi_madt"
 
+# Test 11: riscv64 FDT parser (compiles the real arch/riscv64/kernel/fdt.c)
+echo "  Building test_fdt..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_fdt.c arch/riscv64/kernel/fdt.c -o "$BUILD_DIR/test_fdt"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -83,6 +87,7 @@ run_test "FAT32" "$BUILD_DIR/test_fat32"
 run_test "VFS" "$BUILD_DIR/test_vfs"
 run_test "ACPI AML" "$BUILD_DIR/test_acpi_aml"
 run_test "ACPI MADT" "$BUILD_DIR/test_acpi_madt"
+run_test "FDT" "$BUILD_DIR/test_fdt"
 
 echo ""
 echo "================"

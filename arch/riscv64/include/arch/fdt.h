@@ -1,0 +1,33 @@
+#ifndef __ARCH_RISCV64_FDT_H
+#define __ARCH_RISCV64_FDT_H
+
+#include <stdint.h>
+
+/*
+ * Minimal, bounds-checked flattened device-tree (FDT) reader.
+ *
+ * The blob is validated and remembered by fdt_init(); all other calls work
+ * on that blob.  Every function returns 0 on success and -1 on error (or
+ * when nothing matches), and never reads outside the structure or strings
+ * block.
+ */
+
+int fdt_init(const void *blob);
+
+/* The root node is the first token of the structure block, at offset 0. */
+uint32_t fdt_root_offset(void);
+
+/* Find the first node whose "compatible" list contains `compat`. */
+int fdt_find_compatible(const char *compat, uint32_t *node_offset_out);
+
+/* Find the first node whose "device_type" equals `type`. */
+int fdt_find_device_type(const char *type, uint32_t *node_offset_out);
+
+/* Property value of `name` in the node at `node_offset`, or NULL. */
+const void *fdt_get_prop(uint32_t node_offset, const char *name,
+                         uint32_t *len_out);
+
+/* Big-endian 32-bit cell number `index` of a property. */
+uint32_t fdt_read_bits32(const void *prop, uint32_t index);
+
+#endif /* __ARCH_RISCV64_FDT_H */
