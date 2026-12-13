@@ -1,9 +1,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-uint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c)
+uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c)
 {
-    int ret;
+    uintptr_t ret;
     asm volatile(
         "int $0x80"
         : "=a"(ret)

@@ -9,7 +9,11 @@ void itoa(int n, char *s);
 void *malloc(size_t size);
 void free(void *ptr);
 
-uint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);
+/*
+ * Raw syscall wrapper.  Arguments are machine words: uintptr_t keeps
+ * pointer arguments intact on LP64 while staying 32-bit on i386.
+ */
+uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
 
 int fork();
 void exit(int status);

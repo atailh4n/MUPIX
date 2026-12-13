@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 // Syscall number 1: print (ebx=string, ecx=color, edx=newline)
-extern uint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);
+extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
 
 static char print_buffer[256];
 static int print_buffer_idx = 0;
@@ -13,7 +13,7 @@ static void flush_buffer(void)
     if (print_buffer_idx > 0)
     {
         print_buffer[print_buffer_idx] = '\0';
-        syscall(1, (uint32_t)print_buffer, 15, 0);
+        syscall(1, (uintptr_t)print_buffer, 15, 0);
         print_buffer_idx = 0;
     }
 }
@@ -26,7 +26,7 @@ static void putchar_int(char c)
         if (c == '\n')
         {
             // Send newline separately or add to buffer
-            syscall(1, (uint32_t)"\n", 15, 0);
+            syscall(1, (uintptr_t)"\n", 15, 0);
         }
     }
     else
@@ -39,7 +39,7 @@ static void print_string(const char *str)
 {
     while (*str)
         putchar_int(*str++);
-    syscall(1, (uint32_t)str, 15, 0);
+    syscall(1, (uintptr_t)str, 15, 0);
 }
 
 static void print_hex(uint32_t num)

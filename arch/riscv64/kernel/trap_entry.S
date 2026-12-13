@@ -117,6 +117,11 @@ trap_entry:
     mv      a0, sp
     call    trap_handler
 
+    /*
+     * Resume point shared with arch_resume_user_frame() below: sp points
+     * at a trap frame and the return path derives everything from it.
+     */
+.Lrestore_frame:
     /* The handler may have advanced sepc (breakpoint, ecall, probe). */
     ld      t0, TF_SEPC(sp)
     csrw    sepc, t0
@@ -228,6 +233,40 @@ arch_enter_user:
 
     sret
     .size arch_enter_user, . - arch_enter_user
+
+/*
+ * arch_resume_user_frame(frame, kernel_stack_top)
+ *
+ * Return to U-mode from a frame that was NOT built by a trap on this
+ * stack: a forked child's copied frame or execve's fresh image.  The
+ * frame is copied to the top of the kernel stack (where a real trap
+ * frame lives), then the ordinary .Lrestore_frame/.Lreturn_s path runs.
+ * The copy uses registers only, so it is safe even when the current
+ * stack frame is inside the destination range.
+ *
+ * Never returns.
+ */
+    .globl arch_resume_user_frame
+    .type arch_resume_user_frame, @function
+arch_resume_user_frame:
+    /* No interrupt may land between the copy and the sret: sstatus and
+     * sp are only consistent once the frame is in place. */
+    li      t4, 0x2               /* SIE */
+    csrrc   zero, sstatus, t4
+    addi    a1, a1, -TF_SIZE
+    mv      t0, a1
+    mv      t1, a0
+    li      t2, TF_SIZE
+1:
+    ld      t3, 0(t1)
+    sd      t3, 0(t0)
+    addi    t1, t1, 8
+    addi    t0, t0, 8
+    addi    t2, t2, -8
+    bnez    t2, 1b
+    mv      sp, a1
+    j       .Lrestore_frame
+    .size arch_resume_user_frame, . - arch_resume_user_frame
 
 /*
  * Deliberate breakpoint used by the trap demo.  Keeping it a named

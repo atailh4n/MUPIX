@@ -6,24 +6,10 @@
 #include <arch/trap.h>
 
 /*
- * Minimal riscv64 userland support.
- *
- * First user-mode bring-up: one hand-written user program per address
- * space, the SUM-based user copy and the demo tasks.  Syscalls go through
- * the generic dispatcher (kernel/syscall/syscall.c); ELF64 loading,
- * fork/exec and real userland are R6c.
+ * riscv64 userland support: the SUM-based user copy hooks, U-mode entry
+ * and the user-fault path.  Real userland (ELF64 loading, fork/exec) is
+ * in arch/elf64.h and arch/riscv64/kernel/task.c.
  */
-
-/*
- * Fixed user virtual layout (well inside the Sv39 lower half).  One code
- * page and one stack page are mapped per demo address space:
- *
- *   0x00010000 - 0x00010fff   code (R+X, U)
- *   0x00020000 - 0x00020fff   stack (R+W, U), top at 0x00021000
- */
-#define USER_CODE_VA  0x00010000ULL
-#define USER_STACK_VA 0x00020000ULL
-#define USER_STACK_TOP (USER_STACK_VA + 0x1000ULL)
 
 /*
  * SUM handling.  S-mode may only touch U=1 pages while sstatus.SUM is
@@ -63,22 +49,12 @@ void arch_enter_user(void (*entry)(void), uintptr_t user_sp,
                      uintptr_t kernel_sp) __attribute__((noreturn));
 
 /*
- * Demo tasks created at boot: one runs the hello program, the other runs
- * a program that dereferences an unmapped address.
+ * Resume U-mode from a prepared trap frame.  The frame is copied to
+ * kernel_stack_top - TF_SIZE and the normal sret return path runs.
+ * Used by a forked child's first switch and by execve.  Never returns.
  */
-void user_demo_task(void);
-void user_fault_task(void);
-
-/* True once each demo has finished (exit or fault). */
-extern volatile int user_demo_done;
-extern volatile int user_fault_done;
-
-/*
- * Called by the trap glue before the generic dispatcher runs an ecall.
- * Records the demo completion signal for syscalls that never return
- * (exit); keeps the demo bookkeeping in this file.
- */
-void user_note_syscall(uint32_t number);
+void arch_resume_user_frame(struct trap_frame *frame, uintptr_t kernel_stack_top)
+    __attribute__((noreturn));
 
 /*
  * Terminate the current user task from a trap it cannot recover from.
@@ -87,11 +63,5 @@ void user_note_syscall(uint32_t number);
  */
 void user_task_abort(uint64_t cause, uint64_t sepc, uint64_t stval)
     __attribute__((noreturn));
-
-/* Embedded hand-written user programs (arch/riscv64/user/hello.S and fault.S). */
-extern const unsigned char user_hello_blob[];
-extern const unsigned int user_hello_blob_len;
-extern const unsigned char user_fault_blob[];
-extern const unsigned int user_fault_blob_len;
 
 #endif /* __ARCH_RISCV64_USER_H */

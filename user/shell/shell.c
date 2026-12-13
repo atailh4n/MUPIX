@@ -283,7 +283,7 @@ int main(int argc, char *argv[])
 
     while (1)
     {
-        syscall(1, (uint32_t)"> ", 15, 0);
+        syscall(1, (uintptr_t)"> ", 15, 0);
         memset(cmd, 0, sizeof(cmd));
         gets(cmd, sizeof(cmd));
 
@@ -346,7 +346,7 @@ int main(int argc, char *argv[])
 
             memset(logbuf, 0, sizeof(logbuf));
 
-            int n = syscall(12, (uint32_t)logbuf, sizeof(logbuf), 0);
+            int n = syscall(12, (uintptr_t)logbuf, sizeof(logbuf), 0);
 
             if (n < 0)
             {
@@ -365,7 +365,7 @@ int main(int argc, char *argv[])
         {
             char *text = cmd + 7;
 
-            int res = syscall(1, (uint32_t)text, 15, 1);
+            int res = syscall(1, (uintptr_t)text, 15, 1);
             if (res < 0)
             {
                 printf("printf: failed to print string\n");

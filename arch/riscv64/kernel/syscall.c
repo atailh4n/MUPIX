@@ -43,10 +43,13 @@ void arch_syscall_shutdown(void)
 int arch_syscall_getchar(void)
 {
     /*
-     * No input driver exists in the riscv64 bring-up: SBI's modern DBCN
-     * extension has no read function and the legacy getchar is not
-     * provided either.  Report "no input source" so the read syscall
-     * fails immediately instead of yielding forever.
+     * Console input comes from the SBI legacy console extension (there is
+     * no modern DBCN read function).  OpenSBI's getchar is non-blocking
+     * and returns -1 when the UART has nothing pending; the generic
+     * contract is 0 for "nothing yet", so the read syscall yields and
+     * retries instead of treating it as an error.
      */
-    return -1;
+    int c = sbi_console_getchar();
+
+    return c < 0 ? 0 : c;
 }

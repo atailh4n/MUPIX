@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include "unistd.h"
 
-extern uint32_t syscall(uint32_t num, uint32_t a, uint32_t b, uint32_t c);
+extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
 
 int fork(void)
 {
@@ -10,7 +10,7 @@ int fork(void)
 
 int execve(const char *path, char *const argv[], char *const envp[])
 {
-    return syscall(6, (uint32_t)path, (uint32_t)argv, (uint32_t)envp);
+    return syscall(6, (uintptr_t)path, (uintptr_t)argv, (uintptr_t)envp);
 }
 
 void exit(int status)
@@ -32,7 +32,7 @@ int sleep(const int ticks)
 
 int wait(int *status)
 {
-    return syscall(10, (uint32_t)status, 0, 0);
+    return syscall(10, (uintptr_t)status, 0, 0);
 }
 
 void gets(char *buf, const int max)
@@ -41,24 +41,24 @@ void gets(char *buf, const int max)
     while (i < max - 1)
     {
         char c;
-        syscall(11, (uint32_t)&c, 1, 0);
+        syscall(11, (uintptr_t)&c, 1, 0);
 
         if (c == '\n' || c == '\r')
         {
             buf[i] = '\0';
-            syscall(1, (uint32_t)"\n", 15, 0); // newline
+            syscall(1, (uintptr_t)"\n", 15, 0); // newline
             break;
         }
         else if (c == '\b' && i > 0)
         {
             i--;
-            syscall(1, (uint32_t)"\b \b", 15, 0);
+            syscall(1, (uintptr_t)"\b \b", 15, 0);
         }
         else if (c >= 32 && c <= 126)
         {
             buf[i++] = c;
             const char echo[2] = {c, '\0'};
-            syscall(1, (uint32_t)echo, 15, 0);
+            syscall(1, (uintptr_t)echo, 15, 0);
         }
     }
     buf[i] = '\0';
@@ -66,47 +66,47 @@ void gets(char *buf, const int max)
 
 int open(const char *path, int flags)
 {
-    return syscall(13, (uint32_t)path, (uint32_t)flags, 0);
+    return syscall(13, (uintptr_t)path, (uintptr_t)flags, 0);
 }
 
 int read(int fd, void *buf, int n)
 {
-    return syscall(14, (uint32_t)fd, (uint32_t)buf, (uint32_t)n);
+    return syscall(14, (uintptr_t)fd, (uintptr_t)buf, (uintptr_t)n);
 }
 
 int write(int fd, const void *buf, int n)
 {
-    return syscall(15, (uint32_t)fd, (uint32_t)buf, (uint32_t)n);
+    return syscall(15, (uintptr_t)fd, (uintptr_t)buf, (uintptr_t)n);
 }
 
 int close(int fd)
 {
-    return syscall(16, (uint32_t)fd, 0, 0);
+    return syscall(16, (uintptr_t)fd, 0, 0);
 }
 
 int readdir(int fd, char *name, int cap)
 {
-    return syscall(19, (uint32_t)fd, (uint32_t)name, (uint32_t)cap);
+    return syscall(19, (uintptr_t)fd, (uintptr_t)name, (uintptr_t)cap);
 }
 
 int stat(const char *path, struct mupix_stat *st)
 {
-    return syscall(20, (uint32_t)path, (uint32_t)st, 0);
+    return syscall(20, (uintptr_t)path, (uintptr_t)st, 0);
 }
 
 int unlink(const char *path)
 {
-    return syscall(21, (uint32_t)path, 0, 0);
+    return syscall(21, (uintptr_t)path, 0, 0);
 }
 
 int mkdir(const char *path)
 {
-    return syscall(22, (uint32_t)path, 0, 0);
+    return syscall(22, (uintptr_t)path, 0, 0);
 }
 
 int dmesg(char *buf, int n)
 {
-    return syscall(12, (uint32_t)buf, (uint32_t)n, 0);
+    return syscall(12, (uintptr_t)buf, (uintptr_t)n, 0);
 }
 
 
@@ -132,12 +132,12 @@ int getgid(void)
 
 int setuid(int uid)
 {
-    return syscall(25, (uint32_t)uid, 0, 0);
+    return syscall(25, (uintptr_t)uid, 0, 0);
 }
 
 int setgid(int gid)
 {
-    return syscall(26, (uint32_t)gid, 0, 0);
+    return syscall(26, (uintptr_t)gid, 0, 0);
 }
 
 int shutdown(void)

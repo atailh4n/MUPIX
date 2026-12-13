@@ -32,6 +32,20 @@ void sbi_console_puts(const char *s)
         sbi_console_putc(*s++);
 }
 
+/*
+ * Legacy console input (SBI v0.1 EID 0x02).  OpenSBI implements it on top
+ * of the console device, so it blocks until a byte arrives; -1 means the
+ * platform has no input source.  There is no modern equivalent (DBCN has
+ * no read function).
+ */
+int sbi_console_getchar(void)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_LEGACY_GETCHAR, 0, 0, 0, 0, 0, 0, 0);
+
+    return (int)ret.error;
+}
+
 void sbi_shutdown(void)
 {
     /* SRST: type 0 = shutdown, reason 0 = none. */

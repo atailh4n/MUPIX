@@ -6,6 +6,7 @@
 #include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <kernel/pmm.h>
+#include <string.h>
 
 /*
  * Sv39 paging for riscv64.
@@ -473,15 +474,24 @@ uintptr_t arch_kernel_phys_end(void)
  * gone by the time user address spaces exist) and return its physical
  * address through @out_virt.
  */
-static uint64_t user_table_alloc(uint64_t **out_virt)
+static uint64_t user_table_try_alloc(uint64_t **out_virt)
 {
     phys_addr_t pa = pmm_alloc();
 
     if (!pa)
-        paging_panic("out of memory for user page tables");
+        return 0;
     *out_virt = table_at(pa);
     memzero(*out_virt, PAGE_SIZE);
     return (uint64_t)pa;
+}
+
+static uint64_t user_table_alloc(uint64_t **out_virt)
+{
+    uint64_t pa = user_table_try_alloc(out_virt);
+
+    if (!pa)
+        paging_panic("out of memory for user page tables");
+    return pa;
 }
 
 phys_addr_t paging_create_user_dir(void)
@@ -505,6 +515,85 @@ phys_addr_t paging_create_user_dir(void)
         dir[i] = kroot[i];
 
     return dir_pa;
+}
+
+/*
+ * fork's address-space copy: eager copy of every user leaf, shared
+ * kernel half, same rules as the i386 paging_clone_dir().
+ *
+ * User mappings are always 4 KiB leaves built by map_user_page(), so
+ * the walk expects L2 -> L1 -> L0 tables.  A larger user leaf would
+ * mean a mapping this kernel never creates; rather than copying a
+ * gigabyte it is treated as an error and the partially built directory
+ * is destroyed (which frees whatever had already been cloned).
+ */
+phys_addr_t paging_clone_dir(phys_addr_t src_phys)
+{
+    uint64_t *src_root = table_at(src_phys ? (uint64_t)src_phys : root_pa);
+    phys_addr_t dst_pa = paging_create_user_dir();
+    uint64_t *dst_root;
+
+    if (!dst_pa)
+        return 0;
+    dst_root = table_at(dst_pa);
+
+    for (uint64_t i = 0; i < USER_ROOT_ENTRIES; i++)
+    {
+        uint64_t e2 = src_root[i];
+        uint64_t *src_l1, *dst_l1;
+        uint64_t dst_l1_pa;
+
+        if (!(e2 & PTE_V))
+            continue;
+        if (e2 & (PTE_R | PTE_W | PTE_X))
+            goto fail; /* 1 GiB user leaf: never created by this kernel */
+
+        src_l1 = table_at(PTE_PA(e2));
+        dst_l1_pa = user_table_try_alloc(&dst_l1);
+        if (!dst_l1_pa)
+            goto fail;
+        dst_root[i] = make_pte(dst_l1_pa, PTE_V);
+
+        for (uint64_t j = 0; j < 512; j++)
+        {
+            uint64_t e1 = src_l1[j];
+            uint64_t *src_l0, *dst_l0;
+            uint64_t dst_l0_pa;
+
+            if (!(e1 & PTE_V))
+                continue;
+            if (e1 & (PTE_R | PTE_W | PTE_X))
+                goto fail; /* 2 MiB user leaf */
+
+            src_l0 = table_at(PTE_PA(e1));
+            dst_l0_pa = user_table_try_alloc(&dst_l0);
+            if (!dst_l0_pa)
+                goto fail;
+            dst_l1[j] = make_pte(dst_l0_pa, PTE_V);
+
+            for (uint64_t k = 0; k < 512; k++)
+            {
+                uint64_t e0 = src_l0[k];
+                phys_addr_t frame;
+
+                if (!(e0 & PTE_V))
+                    continue;
+
+                frame = pmm_alloc();
+                if (!frame)
+                    goto fail;
+
+                memcpy(table_at(frame), table_at(PTE_PA(e0)), PAGE_SIZE);
+                dst_l0[k] = make_pte(frame, e0 & 0x3FF);
+            }
+        }
+    }
+
+    return dst_pa;
+
+fail:
+    paging_destroy_dir(dst_pa);
+    return 0;
 }
 
 void paging_destroy_dir(phys_addr_t dir_phys)

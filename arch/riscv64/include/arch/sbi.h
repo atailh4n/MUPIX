@@ -9,6 +9,7 @@
 /* Legacy (v0.1) extension IDs. */
 #define SBI_EXT_LEGACY_SET_TIMER 0x00
 #define SBI_EXT_LEGACY_PUTCHAR   0x01
+#define SBI_EXT_LEGACY_GETCHAR   0x02
 #define SBI_EXT_LEGACY_SHUTDOWN  0x08
 
 /* Modern extension IDs. */
@@ -66,6 +67,9 @@ static inline struct sbi_ret sbi_call(unsigned long eid, unsigned long fid,
 void sbi_console_init(void);
 void sbi_console_putc(char c);
 void sbi_console_puts(const char *s);
+/* Legacy console input: waits for a character (returns its byte) or -1
+ * when the platform has no console input. */
+int sbi_console_getchar(void);
 
 /* System control */
 void sbi_shutdown(void);

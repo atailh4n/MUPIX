@@ -1,0 +1,32 @@
+/*
+ * riscv64 C runtime startup (the counterpart of crt0.asm).
+ *
+ * The kernel enters U-mode with a0 = argc, a1 = argv, a2 = envp and a
+ * 16-byte aligned sp pointing at the initial stack, which already holds
+ * the argv/envp strings and pointer arrays.  main() has the same first
+ * two parameters, so they pass through unchanged.
+ *
+ * gp is the small-data anchor: set it under .option norelax so the
+ * assembler does not turn `la` into a gp-relative sequence before gp
+ * itself is valid.  The kernel is built with -mno-relax, but the userland
+ * is not, so this prologue is what makes gp-based relaxation safe.
+ */
+
+    .section .text
+    .globl _start
+    .type _start, @function
+_start:
+    .option push
+    .option norelax
+    la      gp, __global_pointer$
+    .option pop
+
+    call    main
+
+    /* exit(main's return value): number 5 in a7, status in a0. */
+    li      a7, 5
+    ecall
+
+    /* exit() is noreturn; park if the kernel ever resumed us. */
+1:  j       1b
+    .size _start, . - _start

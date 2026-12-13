@@ -223,9 +223,9 @@ static intptr_t sys_execve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     }
 
     /*
-     * argv/envp are passed through unvalidated on purpose: task_execve()
-     * does not dereference them today (see the documentation there).
-     * Whoever starts consuming them must validate them first.
+     * argv/envp stay user pointers here: task_execve() validates and
+     * copies them out of the old address space when it consumes them
+     * (riscv64; the i386 implementation still ignores them).
      */
     return task_execve(path_buf, (char *const *)a1, (char *const *)a2);
 }
@@ -451,12 +451,18 @@ static intptr_t sys_readfd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     /*
      * Validate the whole destination once; fd_read() then fills it
-     * directly (the kernel can write user pages in ring 0).
+     * directly.  On riscv64 the kernel may only touch U=1 pages while
+     * sstatus.SUM is set, so the access is bracketed with the arch hooks
+     * (no-ops on i386).
      */
     if (!paging_user_range_ok(a1, (uint32_t)len, true))
         return -1;
 
-    if (fd_read(fd, buf, (size_t)len, &done) < 0)
+    const uintptr_t old = arch_user_access_begin();
+    const int rc = fd_read(fd, buf, (size_t)len, &done);
+    arch_user_access_end(old);
+
+    if (rc < 0)
         return -1;
 
     return (intptr_t)done;
@@ -507,7 +513,13 @@ static intptr_t sys_writefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     if (fd <= 0 || !paging_user_range_ok(a1, (uint32_t)len, false))
         return -1;
 
-    if (fd_write(fd, buf, (size_t)len, &done) < 0)
+    /* See sys_readfd: SUM must be set while the filesystem reads the
+     * user buffer on riscv64 (the hooks are no-ops on i386). */
+    const uintptr_t old = arch_user_access_begin();
+    const int rc = fd_write(fd, buf, (size_t)len, &done);
+    arch_user_access_end(old);
+
+    if (rc < 0)
         return -1;
 
     return (intptr_t)done;

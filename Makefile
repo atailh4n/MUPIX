@@ -27,9 +27,11 @@ CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_VFS=$(ENABLE_VFS) -Ikernel/inclu
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
-# Userspace compilation flags (freestanding, no libc)
-USER_CFLAGS   = -m32 -fno-stack-protector -fno-builtin -nostdinc -fno-pie -ffreestanding -Ilibc/include
-USER_LDFLAGS  = -m elf_i386 -T user/user.ld
+# Userspace compilation flags (freestanding, in-tree libc).  The arch
+# make.config owns them: i386 builds ILP32 with user/user.ld, riscv64
+# builds RV64GC ELF64 with user/user64.ld.
+USER_CFLAGS   = $(ARCH_USER_CFLAGS)
+USER_LDFLAGS  = $(ARCH_USER_LDFLAGS)
 
 # Host tool flags
 HOST_CFLAGS   = -O2 -Wall -Wextra
@@ -92,7 +94,7 @@ ARCH_OBJS = \
 endif
 
 # Generic kernel objects (source-relative).  The generic kernel is
-# i386-coupled today, so the riscv64 bring-up builds none of it.
+# i386-coupled today, so the riscv64 build keeps its own list below.
 ifeq ($(ARCH),i386)
 KERNEL_OBJS = \
 	kernel/main.o \
@@ -117,7 +119,7 @@ KERNEL_OBJS = \
 	libc/src/syscall.o
 else
 # riscv64: generic kernel core plus the object manager, the VFS/fd layer
-# and the two filesystems.  vm/elf/user mode stay i386-only until R6.
+# the two filesystems and the riscv64 ELF64 loader.
 KERNEL_OBJS = \
 	kernel/panic.o \
 	kernel/mm/pmm.o \
@@ -132,18 +134,29 @@ KERNEL_OBJS = \
 	kernel/fs/fat32_vfs.o \
 	kernel/fs/vfs.o \
 	kernel/fs/fd.o \
+	arch/riscv64/kernel/elf64.o \
 	libc/src/string.o \
 	libc/src/stdlib.o
 endif
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 
-# Userspace libc objects (source-relative)
+# Userspace libc objects (source-relative).  The startup and syscall
+# entry are the only arch-specific pieces: NASM crt0/int 0x80 on i386,
+# GAS crt0/ecall on riscv64.
+ifeq ($(ARCH),i386)
+LIBC_CRT0    = libc/src/crt0.o
+LIBC_SYSCALL = libc/src/syscall.o
+else
+LIBC_CRT0    = libc/src/crt0_riscv.o
+LIBC_SYSCALL = libc/src/syscall_riscv.o
+endif
+
 LIBC_USER_OBJS = \
-	libc/src/crt0.o \
+	$(LIBC_CRT0) \
 	libc/src/string.o \
 	libc/src/stdlib.o \
-	libc/src/syscall.o \
+	$(LIBC_SYSCALL) \
 	libc/src/stdio.o \
 	libc/src/unistd.o
 
@@ -153,16 +166,27 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
 BUILD_OBJS = $(addprefix $(BARCH)/, $(OBJS))
+
+# On i386 the user libc objects are the same objects the kernel links
+# (ILP32, no ABI split).  riscv64 builds the userland as lp64d while the
+# kernel is lp64, so its libc objects need a separate build directory:
+# linking objects with different RISC-V float ABIs is an lld error.
+ifeq ($(ARCH),i386)
 BUILD_LIBC = $(addprefix $(BARCH)/, $(LIBC_USER_OBJS))
+else
+USER_LIBC_BUILD = $(BARCH)/userlibc
+BUILD_LIBC = $(addprefix $(USER_LIBC_BUILD)/, $(LIBC_USER_OBJS))
+endif
+
 BUILD_USER = $(addprefix $(BARCH)/, $(USER_PROGRAMS_SRC))
 BUILD_MK   = $(BUILD_DIR)/host/mkmupixfs
 KERNEL_BIN = $(BARCH)/kernel.bin
 INITRD     = $(BARCH)/mupixfs.img
 
-# riscv64 embedded initrd.  The i386 user programs are 32-bit and are not
-# built for riscv64 (R6 adds real riscv64 userland), so the riscv64 initrd
-# is packed from a small set of data files.  The image is embedded in the
-# kernel binary as a const array in .rodata; see arch/riscv64/include/
+# riscv64 embedded initrd.  It packs the real riscv64 userland (the same
+# sources as i386: init, shell, ps, mem, dmesg) plus the data files the
+# boot VFS self-test still checks.  The image is embedded in the kernel
+# binary as a const array in .rodata; see arch/riscv64/include/
 # arch/initrd.h and the rules below.
 R64_INITRD_DIR     = $(BARCH)/initrd
 R64_INITRD_HELLO   = $(R64_INITRD_DIR)/hello.txt
@@ -173,23 +197,15 @@ R64_INITRD_IMG     = $(R64_INITRD_DIR)/mupixfs.img
 R64_INITRD_SRC     = $(BARCH)/embedded_initrd.c
 R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
 
-# riscv64 user-mode demos (R6a).  Each .S is assembled by the generic .S
-# rule, linked at the fixed user code VA, flattened with objcopy and
-# embedded as a const array; the kernel copies it into the user code page
-# (see arch/riscv64/include/arch/user.h).
-R64_USER_DIR       = $(BARCH)/user
-R64_USER_HELLO_OBJ = $(R64_USER_DIR)/hello_blob.o
-R64_USER_FAULT_OBJ = $(R64_USER_DIR)/fault_blob.o
-
 ifeq ($(ARCH),riscv64)
-BUILD_OBJS += $(R64_INITRD_OBJ) $(R64_USER_HELLO_OBJ) $(R64_USER_FAULT_OBJ)
+BUILD_OBJS += $(R64_INITRD_OBJ)
 endif
 
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 
 # Default target
 ifeq ($(ARCH),riscv64)
-# Bring-up kernel with the embedded initrd; no userspace yet.
+# Kernel with the embedded initrd (userland is packed into it).
 all: $(KERNEL_BIN)
 	@ln -sf $(KERNEL_BIN) kernel.bin
 else
@@ -229,9 +245,9 @@ $(R64_INITRD_PATTERN):
 	@mkdir -p $(dir $@)
 	@LC_ALL=C awk 'BEGIN { for (i = 0; i < 40960; i++) printf "%c", i % 256 }' > $@
 
-$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES)
+$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES) $(BUILD_USER)
 	@mkdir -p $(dir $@)
-	$(BUILD_MK) $@ $(R64_INITRD_FILES)
+	$(BUILD_MK) $@ $(R64_INITRD_FILES) $(BUILD_USER)
 
 # Embed the image as a const array in a dedicated read-only input section.
 # xxd -i emits the bytes; sed renames the symbols and moves the array into
@@ -248,60 +264,31 @@ $(R64_INITRD_OBJ): $(R64_INITRD_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# riscv64 user demo pipeline: .S -> .o (generic rule) -> ELF at the user
-# VA -> raw binary -> C array.
-$(R64_USER_DIR)/hello.elf: $(BARCH)/arch/riscv64/user/hello.o
-	@mkdir -p $(dir $@)
-	$(LD) -m elf64lriscv -Ttext=0x10000 -o $@ $<
+# Userspace program linking.  The linker script is arch-specific (ELF32
+# i386 vs ELF64 riscv64 with __global_pointer$).
+ifeq ($(ARCH),i386)
+USER_LDSCRIPT = user/user.ld
+else
+USER_LDSCRIPT = user/user64.ld
+endif
 
-$(R64_USER_DIR)/hello.bin: $(R64_USER_DIR)/hello.elf
-	llvm-objcopy -O binary $< $@
-
-$(R64_USER_DIR)/hello_blob.c: $(R64_USER_DIR)/hello.bin
-	@mkdir -p $(dir $@)
-	@xxd -i $< | sed \
-		-e 's/^unsigned char .*\[\] =/const unsigned char user_hello_blob[] __attribute__((aligned(16))) =/' \
-		-e 's/^unsigned int .*_len =/const unsigned int user_hello_blob_len =/' > $@
-
-$(R64_USER_HELLO_OBJ): $(R64_USER_DIR)/hello_blob.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-$(R64_USER_DIR)/fault.elf: $(BARCH)/arch/riscv64/user/fault.o
-	@mkdir -p $(dir $@)
-	$(LD) -m elf64lriscv -Ttext=0x10000 -o $@ $<
-
-$(R64_USER_DIR)/fault.bin: $(R64_USER_DIR)/fault.elf
-	llvm-objcopy -O binary $< $@
-
-$(R64_USER_DIR)/fault_blob.c: $(R64_USER_DIR)/fault.bin
-	@mkdir -p $(dir $@)
-	@xxd -i $< | sed \
-		-e 's/^unsigned char .*\[\] =/const unsigned char user_fault_blob[] __attribute__((aligned(16))) =/' \
-		-e 's/^unsigned int .*_len =/const unsigned int user_fault_blob_len =/' > $@
-
-$(R64_USER_FAULT_OBJ): $(R64_USER_DIR)/fault_blob.c
-	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -c $< -o $@
-
-# Userspace program linking
-$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) user/user.ld
+$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC) user/user.ld
+$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC) user/user.ld
+$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC) user/user.ld
+$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) user/user.ld
+$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
@@ -346,6 +333,16 @@ $(BARCH)/user/mem/mem.o: user/mem/mem.c
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
+
+# riscv64 userlibc: startup, syscall entry and the C sources, all built
+# with the userland flags (lp64d) in the dedicated directory.
+$(USER_LIBC_BUILD)/%.o: %.S
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(USER_LIBC_BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
 
 # Include generated dependencies
 -include $(DEPFILES)

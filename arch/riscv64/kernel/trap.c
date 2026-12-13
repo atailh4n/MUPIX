@@ -5,7 +5,9 @@
 #include <arch/timer.h>
 #include <arch/user.h>
 #include <kernel/panic.h>
+#include <kernel/sched.h>
 #include <kernel/syscall.h>
+#include <kernel/task.h>
 
 extern void trap_entry(void);
 extern uint64_t boot_hartid;
@@ -110,11 +112,32 @@ void trap_handler(struct trap_frame *f)
                 (uintptr_t)f->a3, (uintptr_t)f->a4, (uintptr_t)f->a5,
             };
 
-            /* The demo completion signal lives with the demo (exit never
-             * returns, so it cannot be recorded after the dispatch). */
-            user_note_syscall((uint32_t)f->a7);
+            /*
+             * fork() is the only consumer of the saved user frame.  The
+             * generic field is opaque (struct regs *); on riscv64 it
+             * holds a struct trap_frame *.
+             *
+             * Publish it only around fork: the pointer borrows this
+             * kernel stack, while the task reaper kfree()s user_regs.
+             * A non-returning syscall (exit, fault, exec) would leave
+             * the borrowed pointer behind and the reap would free a
+             * stack address.  Interrupts are off in the trap handler,
+             * so nothing else can observe the field.
+             */
+            sched_task_t *current = sched_get_current();
+            struct trap_frame *saved = NULL;
+            const int published = current && (uint32_t)f->a7 == SYS_FORK;
+
+            if (published)
+            {
+                saved = (struct trap_frame *)current->user_regs;
+                current->user_regs = (struct regs *)f;
+            }
 
             f->a0 = (uint64_t)syscall_dispatch((uint32_t)f->a7, args);
+
+            if (published)
+                current->user_regs = (struct regs *)saved;
 
             /* ecall is 4 bytes on RV64GC (no compressed ecall encoding). */
             f->sepc += 4;

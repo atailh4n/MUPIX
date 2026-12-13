@@ -123,6 +123,16 @@ void paging_switch(phys_addr_t dir_phys);
 phys_addr_t paging_create_user_dir(void);
 
 /*
+ * paging_clone_dir - Copy a user address space (fork)
+ * @src_phys: Sv39 root to copy, or 0 for the kernel root (its user half)
+ *
+ * Returns a new root with every user leaf eagerly copied into fresh PMM
+ * frames (same flags) and the kernel half shared.  Returns 0 on failure,
+ * after destroying anything partially built.
+ */
+phys_addr_t paging_clone_dir(phys_addr_t src_phys);
+
+/*
  * paging_destroy_dir - Free a user address space
  * @dir_phys: Root from paging_create_user_dir()
  *

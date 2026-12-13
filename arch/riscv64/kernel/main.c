@@ -228,6 +228,23 @@ static uint64_t read_timebase(void)
 
 static int idle_printed;
 
+/*
+ * First user process (the riscv64 counterpart of i386's init_wrapper):
+ * exec /init from the mounted VFS.  task_execve builds the address space,
+ * loads the ELF64, and enters U-mode through the normal trap-return path.
+ * NULL argv means "the kernel caller": task_execve uses the path itself
+ * as argv[0].  A non-NULL argv would be interpreted as user pointers.
+ */
+static void init_task(void)
+{
+    if (task_execve("/init", NULL, NULL) < 0)
+    {
+        console_puts("[ERR] cannot exec /init\n");
+        for (;;)
+            task_yield();
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Boot mounts and VFS self-test                                       */
 /* ------------------------------------------------------------------ */
@@ -494,21 +511,15 @@ static void higher_half_main(void)
      * handle table, so the self-test runs after sched_init(). */
     vfs_self_test();
 
-    /*
-     * R6a demos: one task runs the hello user program, one runs a program
-     * that faults on an unmapped address.  Both enter U-mode and are torn
-     * down by the trap path (exit/fault), leaving the idle task running.
-     */
-    task_create(user_demo_task);
-    task_create(user_fault_task);
+    /* Real userland: init execs the shell, which runs until shutdown. */
+    task_create(init_task);
 
     timer_init(read_timebase());
     timer_enable();
 
     /*
-     * Idle loop.  It runs whenever both user demos are preempted, blocked
-     * or have been torn down; once both have finished (exit and fault)
-     * and a few timer ticks have been observed, shut down.
+     * Idle loop.  It runs whenever the user tasks are preempted, blocked
+     * or waiting for console input; shutdown is requested from the shell.
      */
     for (;;)
     {
@@ -518,22 +529,6 @@ static void higher_half_main(void)
         {
             console_puts("[idle] idle task running\n");
             idle_printed = 1;
-        }
-
-        if (user_demo_done && user_fault_done && sched_get_ticks() >= 20)
-        {
-            /* Reap both zombies (frees their address spaces and stacks). */
-            int status;
-            int reaped = 0;
-            while (sched_wait_child(&status) >= 0)
-                reaped++;
-
-            console_puts("[main] reaped ");
-            console_putdec((uint64_t)reaped);
-            console_puts(" user task(s), finished at tick ");
-            console_putdec(sched_get_ticks());
-            console_puts(", shutting down\n");
-            sbi_shutdown();
         }
 
         asm volatile("wfi");
