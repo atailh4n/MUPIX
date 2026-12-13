@@ -274,6 +274,18 @@ static void cmd_echo(const char *arg)
     close(fd);
 }
 
+static void cmd_rand(void)
+{
+    uint32_t value = 0;
+
+    if (getrandom(&value, sizeof(value)) != (int)sizeof(value))
+    {
+        printf("rand: getrandom failed\n");
+        return;
+    }
+    printf("rand: %x\n", value);
+}
+
 int main(int argc, char *argv[])
 {
     char cmd[128];
@@ -292,7 +304,7 @@ int main(int argc, char *argv[])
             printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, shutdown, exit\n");
             printf("          ls [path], cat <path>\n");
             printf("          mkdir <path>, rm <path>, touch <path>\n");
-            printf("          echo <text> [> <path>], id\n");
+            printf("          echo <text> [> <path>], id, rand\n");
         }
         else if (strcmp(cmd, "id") == 0)
         {
@@ -317,6 +329,10 @@ int main(int argc, char *argv[])
         else if (strcmp(cmd, "mem") == 0)
         {
             meminfo();
+        }
+        else if (strcmp(cmd, "rand") == 0)
+        {
+            cmd_rand();
         }
         else if (strcmp(cmd, "clear") == 0)
         {

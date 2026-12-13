@@ -75,6 +75,12 @@
 #define SYS_SHM_MAP         34
 #define SYS_SHM_UNMAP       35
 #define SYS_RESTRICT        36
+/*
+ * 37 getrandom(buf, len) -> number of bytes written or -1.
+ * len is capped at 4096; len == 0 returns 0.  buf must be a writable user
+ * range for the whole (capped) length.
+ */
+#define SYS_GETRANDOM       37
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

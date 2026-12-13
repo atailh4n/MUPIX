@@ -13,6 +13,7 @@
 #include <kernel/object.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
+#include <kernel/random.h>
 #include <kernel/sched.h>
 #include <kernel/shmem.h>
 #include <kernel/syscall.h>
@@ -827,6 +828,54 @@ static intptr_t sys_restrict(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return (intptr_t)handle;
 }
 
+/*
+ * getrandom(buf, len): fill a user buffer from the kernel CSPRNG.
+ *
+ * len is capped at MAX_RANDOM_REQUEST (a short buffer keeps the kernel
+ * stack small and bounds the work one syscall can do).  The whole range
+ * is validated up front so a bad pointer cannot produce a partial fill;
+ * the bytes are then generated and copied in small chunks, each through
+ * copy_to_user() (which brackets SUM on riscv64).
+ */
+#define MAX_RANDOM_REQUEST 4096
+#define RANDOM_CHUNK 256
+
+static intptr_t sys_getrandom(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    uint8_t *ubuf = (uint8_t *)a0;
+    size_t len = (size_t)a1;
+    uint8_t tmp[RANDOM_CHUNK];
+    size_t done = 0;
+
+    if (len == 0)
+        return 0;
+    if (len > MAX_RANDOM_REQUEST)
+        len = MAX_RANDOM_REQUEST;
+
+    if (!paging_user_range_ok(a0, len, true))
+        return -1;
+
+    while (done < len)
+    {
+        size_t chunk = len - done;
+
+        if (chunk > sizeof(tmp))
+            chunk = sizeof(tmp);
+
+        random_bytes(tmp, chunk);
+
+        if (copy_to_user(ubuf + done, tmp, chunk) < 0)
+            return done > 0 ? (intptr_t)done : -1;
+
+        done += chunk;
+    }
+
+    return (intptr_t)done;
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {
     NULL,           // 0  - invalid
@@ -866,6 +915,7 @@ static const syscall_fn_t syscall_table[] = {
     sys_shm_map,    // 34 - map a shared-memory object
     sys_shm_unmap,  // 35 - unmap a shared-memory object
     sys_restrict,   // 36 - derive a handle with fewer rights
+    sys_getrandom,  // 37 - fill a buffer from the kernel CSPRNG
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

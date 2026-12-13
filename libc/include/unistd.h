@@ -3,6 +3,7 @@
 #define UNISTD_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 int fork(void);
 int execve(const char *path, char *const argv[], char *const envp[]);
@@ -113,4 +114,10 @@ int shm_map(int fd, void *vaddr, unsigned int flags);
 int shm_unmap(void *vaddr);
 /* Named cap_restrict: "restrict" is a C keyword (syscall 36). */
 int cap_restrict(int fd, unsigned int mask);
+
+/*
+ * Fill buf with len bytes from the kernel CSPRNG.  Returns the number of
+ * bytes written (len is capped at 4096) or -1 on a bad buffer.
+ */
+int getrandom(void *buf, size_t len);
 #endif

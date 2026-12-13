@@ -21,6 +21,7 @@
 #include <kernel/sched.h>
 #include <kernel/console.h>
 #include <kernel/block.h>
+#include <kernel/random.h>
 #include <string.h>
 
 /**
@@ -126,6 +127,12 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
      */
     console_init();
 
+    /*
+     * Seed the CSPRNG once the clock (TSC), scheduler and PMM exist.  The
+     * entropy hook below reads rdtsc, which is available from reset.
+     */
+    random_init();
+
     boot_info_t info = {
         .memmap = NULL, /* pmm_init() already consumed it above */
         .disk = block_first(),
@@ -153,4 +160,17 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 void arch_idle(void)
 {
     asm volatile("hlt");
+}
+
+/*
+ * Entropy hook for the kernel CSPRNG (kernel/random/random.c): the x86
+ * timestamp counter is cheap and jittery, which is exactly what the
+ * boot-time sampling loop wants.  It is not a hardware TRNG.
+ */
+uint64_t arch_entropy_sample(void)
+{
+    uint32_t lo, hi;
+
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
+    return ((uint64_t)hi << 32) | lo;
 }

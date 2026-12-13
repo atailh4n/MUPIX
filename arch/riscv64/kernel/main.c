@@ -19,6 +19,7 @@
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
+#include <kernel/random.h>
 #include <string.h>
 
 /* Hart that reached riscv64_main; secondary harts are parked in head.S. */
@@ -323,6 +324,13 @@ static void higher_half_main(void)
     timer_init(read_timebase());
     timer_enable();
 
+    /*
+     * Seed the CSPRNG now that rdtime is known to be legal (timer_init
+     * probed it), the scheduler tick is running and the PMM is up.  The
+     * entropy hook below reads rdtime directly for jitter.
+     */
+    random_init();
+
     boot_info_t info = {
         .memmap = NULL, /* pmm_init() already consumed it above */
         .disk = block_first(),
@@ -379,4 +387,17 @@ void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
 
     /* The final root is active: continue in the higher half. */
     enter_higher_half();
+}
+
+/*
+ * Entropy hook for the kernel CSPRNG (kernel/random/random.c): rdtime is
+ * cheap and jittery.  random_init() runs after timer_init() has probed
+ * that the time CSR is actually usable, so this never traps here.
+ */
+uint64_t arch_entropy_sample(void)
+{
+    uint64_t t;
+
+    asm volatile("rdtime %0" : "=r"(t) : : "memory");
+    return t;
 }

@@ -58,6 +58,13 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_madt.c 
 echo "  Building test_fdt..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_fdt.c arch/riscv64/kernel/fdt.c -o "$BUILD_DIR/test_fdt"
 
+# Test 12: kernel CSPRNG (compiles the real kernel/random/random.c).
+# The spinlock header comes from the i386 tree (its irqsave path is a
+# documented no-op in host builds); the arch entropy hook and the kernel
+# symbols random_init() uses are stubbed by the test.
+echo "  Building test_random..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_random.c kernel/random/random.c -o "$BUILD_DIR/test_random"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -88,6 +95,7 @@ run_test "VFS" "$BUILD_DIR/test_vfs"
 run_test "ACPI AML" "$BUILD_DIR/test_acpi_aml"
 run_test "ACPI MADT" "$BUILD_DIR/test_acpi_madt"
 run_test "FDT" "$BUILD_DIR/test_fdt"
+run_test "CSPRNG" "$BUILD_DIR/test_random"
 
 echo ""
 echo "================"

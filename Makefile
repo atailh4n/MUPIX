@@ -103,6 +103,7 @@ KERNEL_OBJS = \
 	kernel/mm/kmalloc.o \
 	kernel/mm/vm.o \
 	kernel/mm/sched.o \
+	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
 	kernel/mm/shmem.o \
@@ -129,6 +130,7 @@ KERNEL_OBJS = \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
 	kernel/mm/sched.o \
+	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
 	kernel/mm/shmem.o \

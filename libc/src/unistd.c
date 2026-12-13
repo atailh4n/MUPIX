@@ -197,3 +197,8 @@ int cap_restrict(int fd, unsigned int mask)
 {
     return syscall(36, (uintptr_t)fd, (uintptr_t)mask, 0);
 }
+
+int getrandom(void *buf, size_t len)
+{
+    return syscall(37, (uintptr_t)buf, (uintptr_t)len, 0);
+}
