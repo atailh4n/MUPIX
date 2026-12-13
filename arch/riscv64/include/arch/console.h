@@ -17,6 +17,6 @@ char arch_console_getc(void);
 /* Convenience printers used by the riscv64 boot code.  They are built
  * only for riscv64, so the i386 kernel image is unaffected. */
 void console_puthex(uint64_t value);
-void console_putdec(uint64_t value);
+void console_putdec64(uint64_t value);
 
 #endif /* __ARCH_RISCV64_CONSOLE_H */

@@ -323,7 +323,7 @@ int virtio_mmio_init(virtio_mmio_t *dev, uint32_t accept_lo,
         return init_legacy(dev, accept_lo);
 
     console_puts("[--] virtio: unsupported mmio version ");
-    console_putdec(dev->version);
+    console_putdec64(dev->version);
     console_puts(" at ");
     console_puthex(dev->phys);
     console_putc('\n');

@@ -42,7 +42,7 @@ static const char *exception_name(uint64_t code)
 static void print_trap(struct trap_frame *f)
 {
     console_puts("[trap] hart ");
-    console_putdec(boot_hartid);
+    console_putdec64(boot_hartid);
     console_puts(", from ");
     /* sstatus.SPP: 1 = trapped from S-mode, 0 = from U-mode. */
     console_puts((f->sstatus & SSTATUS_SPP) ? "S-mode" : "U-mode");
@@ -91,7 +91,7 @@ void trap_handler(struct trap_frame *f)
             return;
         }
         console_puts("[trap] unexpected interrupt ");
-        console_putdec(code);
+        console_putdec64(code);
         console_putc('\n');
         sbi_shutdown();
     }

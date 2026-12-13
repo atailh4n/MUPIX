@@ -210,11 +210,11 @@ static void virtio_blk_print(const virtio_blk_dev_t *dev)
     console_puts("[OK] virtio-blk: ");
     console_puts(dev->block.name);
     console_puts(" ");
-    console_putdec(bytes / (1024 * 1024));
+    console_putdec64(bytes / (1024 * 1024));
     console_puts(" MiB (");
-    console_putdec(dev->capacity);
+    console_putdec64(dev->capacity);
     console_puts(" sectors, ");
-    console_putdec(VIRTIO_BLK_SECTOR_SIZE);
+    console_putdec64(VIRTIO_BLK_SECTOR_SIZE);
     console_puts(" B");
     if (dev->read_only)
         console_puts(", read-only");
@@ -237,7 +237,7 @@ static int virtio_blk_probe(uint64_t phys, int slot)
     if (vdev->device_id != VIRTIO_ID_BLOCK)
     {
         console_puts("[--] virtio: device id ");
-        console_putdec(vdev->device_id);
+        console_putdec64(vdev->device_id);
         console_puts(" at ");
         console_puthex(phys);
         console_puts(" (not block)\n");

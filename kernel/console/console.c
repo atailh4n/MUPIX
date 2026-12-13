@@ -61,6 +61,31 @@ void console_put_hex(uintptr_t value)
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
+/* Unsigned decimal; 32-bit because i386 has no 64-bit division helper. */
+void console_putdec(uint32_t value)
+{
+    char buf[10];
+    int i = 0;
+    uint32_t flags;
+
+    spin_lock_irqsave(&console_lock, &flags);
+    if (value == 0)
+    {
+        console_putc_unlocked('0');
+    }
+    else
+    {
+        while (value > 0)
+        {
+            buf[i++] = (char)('0' + value % 10);
+            value /= 10;
+        }
+        while (i > 0)
+            console_putc_unlocked(buf[--i]);
+    }
+    spin_unlock_irqrestore(&console_lock, flags);
+}
+
 char console_getc(void)
 {
     return arch_console_getc();

@@ -12,17 +12,13 @@
 #include <arch/user.h>
 #include <arch/virtio_blk.h>
 #include <kernel/block.h>
+#include <kernel/boot.h>
 #include <kernel/console.h>
-#include <kernel/fat32.h>
-#include <kernel/fd.h>
-#include <kernel/fs.h>
 #include <kernel/kmalloc.h>
-#include <kernel/object.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
-#include <kernel/vfs.h>
 #include <string.h>
 
 /* Hart that reached riscv64_main; secondary harts are parked in head.S. */
@@ -33,25 +29,6 @@ uint64_t kernel_phys_base;
 
 /* Physical address of the device tree, handed over by OpenSBI. */
 static uint64_t boot_dtb_pa;
-
-/*
- * Boot VFS self-test contract.  The three initrd files are produced by the
- * Makefile (R64_INITRD_* rules); the FAT32 file is written by `make disk`
- * for riscv64 (or by hand with mkfs.fat + mcopy).  Keep the names and
- * contents in sync with those recipes.
- */
-#define SELFTEST_HELLO_FILE   "hello.txt"
-#define SELFTEST_HELLO_TEXT   "Hello from the embedded MUPIXFS on riscv64\n"
-#define SELFTEST_LONG_FILE    "a-rather-long-file-name-from-the-initrd.txt"
-#define SELFTEST_LONG_TEXT    "The long name survives MUPIXFS entry packing.\n"
-#define SELFTEST_PATTERN_FILE "pattern.bin"
-#define SELFTEST_PATTERN_SIZE 40960u
-#define SELFTEST_DISK_FILE    "disk.txt"
-#define SELFTEST_DISK_TEXT    "Hello from FAT32 on virtio-blk\n"
-
-#define SELFTEST_BUF 256
-
-static int disk_mounted;
 
 /* Default QEMU virt timebase, used if /cpus lacks the property. */
 #define DEFAULT_TIMEBASE 10000000ULL
@@ -145,7 +122,7 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
                 parse_reg(r, len, addr_cells, size_cells, 0);
         }
         console_puts("[memmap] /reserved-memory from the DTB: ");
-        console_putdec(memmap.reserved_count - before);
+        console_putdec64(memmap.reserved_count - before);
         console_puts(" region(s)\n");
     }
     else
@@ -226,8 +203,6 @@ static uint64_t read_timebase(void)
 /* Kernel tasks                                                        */
 /* ------------------------------------------------------------------ */
 
-static int idle_printed;
-
 /*
  * First user process (the riscv64 counterpart of i386's init_wrapper):
  * exec /init from the mounted VFS.  task_execve builds the address space,
@@ -245,176 +220,10 @@ static void init_task(void)
     }
 }
 
-/* ------------------------------------------------------------------ */
-/* Boot mounts and VFS self-test                                       */
-/* ------------------------------------------------------------------ */
-
-/*
- * Mount the initrd at "/" and, when a block device is registered, the
- * FAT32 volume at "/disk".  Mirrors kernel/main.c's i386 boot_mounts(),
- * except that no /disk line is printed when there is no disk at all.
- */
-static void boot_mounts(void)
+/* Architecture hook: start the first user process. */
+void arch_start_init(void)
 {
-    block_device_t *disk;
-    int rc;
-
-    vfs_init();
-
-    rc = vfs_mount("/", &mupixfs_fs_type, NULL);
-    if (rc != VFS_OK)
-    {
-        console_puts("[--] vfs: /: not mounted\n");
-        return;
-    }
-    console_puts("[OK] vfs: / (mupixfs)\n");
-
-    disk = block_first();
-    if (!disk)
-        return;
-
-    rc = vfs_mount("/disk", &fat32_fs_type, disk);
-    if (rc == VFS_OK)
-    {
-        console_puts("[OK] vfs: /disk (fat32)\n");
-        disk_mounted = 1;
-    }
-    else
-    {
-        console_puts("[--] vfs: /disk: not FAT32\n");
-    }
-}
-
-/* Read a whole file through the fd layer into @buf; NUL-terminates it. */
-static int selftest_read_file(const char *path, char *buf, size_t cap,
-                              size_t *out_len)
-{
-    size_t total = 0;
-    int fd = fd_open(path, VFS_O_RDONLY);
-
-    if (fd < 0)
-    {
-        console_puts("[--] vfs self-test: cannot open ");
-        console_puts(path);
-        console_putc('\n');
-        return -1;
-    }
-
-    while (total + 1 < cap)
-    {
-        size_t done = 0;
-
-        if (fd_read(fd, buf + total, cap - 1 - total, &done) < 0)
-        {
-            console_puts("[--] vfs self-test: read failed on ");
-            console_puts(path);
-            console_putc('\n');
-            fd_close(fd);
-            return -1;
-        }
-        if (done == 0)
-            break;
-        total += done;
-    }
-
-    fd_close(fd);
-    buf[total] = '\0';
-    *out_len = total;
-    return 0;
-}
-
-static int selftest_compare(const char *path, const char *expect,
-                            size_t expect_len)
-{
-    char buf[SELFTEST_BUF];
-    size_t len = 0;
-
-    if (selftest_read_file(path, buf, sizeof(buf), &len) < 0)
-        return -1;
-
-    if (len != expect_len || memcmp(buf, expect, expect_len) != 0)
-    {
-        console_puts("[--] vfs self-test: content mismatch on ");
-        console_puts(path);
-        console_putc('\n');
-        return -1;
-    }
-    return 0;
-}
-
-static int selftest_stat(const char *path, uint32_t size)
-{
-    struct mupix_stat st;
-
-    if (fd_stat_path(path, &st) < 0 || st.size != size)
-    {
-        console_puts("[--] vfs self-test: bad stat on ");
-        console_puts(path);
-        console_putc('\n');
-        return -1;
-    }
-    return 0;
-}
-
-static int selftest_readdir_root(void)
-{
-    char name[VFS_NAME_MAX + 1];
-    int hello = 0, long_name = 0, pattern = 0;
-    int fd = fd_open("/", VFS_O_RDONLY);
-
-    if (fd < 0)
-    {
-        console_puts("[--] vfs self-test: cannot open /\n");
-        return -1;
-    }
-
-    while (fd_readdir(fd, name, sizeof(name)) == 0)
-    {
-        if (strcmp(name, SELFTEST_HELLO_FILE) == 0)
-            hello = 1;
-        else if (strcmp(name, SELFTEST_LONG_FILE) == 0)
-            long_name = 1;
-        else if (strcmp(name, SELFTEST_PATTERN_FILE) == 0)
-            pattern = 1;
-    }
-    fd_close(fd);
-
-    if (!hello || !long_name || !pattern)
-    {
-        console_puts("[--] vfs self-test: readdir / missing an entry\n");
-        return -1;
-    }
-    return 0;
-}
-
-/*
- * Permanent boot self-check until userland exists (R6).  It exercises the
- * object manager, the fd layer and both filesystems.  A failure is
- * reported and the boot continues: it must never wedge the kernel.
- */
-static void vfs_self_test(void)
-{
-    int ok = 1;
-
-    if (selftest_compare("/" SELFTEST_HELLO_FILE, SELFTEST_HELLO_TEXT,
-                         sizeof(SELFTEST_HELLO_TEXT) - 1) < 0)
-        ok = 0;
-    if (selftest_compare("/" SELFTEST_LONG_FILE, SELFTEST_LONG_TEXT,
-                         sizeof(SELFTEST_LONG_TEXT) - 1) < 0)
-        ok = 0;
-    if (selftest_stat("/" SELFTEST_PATTERN_FILE, SELFTEST_PATTERN_SIZE) < 0)
-        ok = 0;
-    if (selftest_readdir_root() < 0)
-        ok = 0;
-    if (disk_mounted &&
-        selftest_compare("/disk/" SELFTEST_DISK_FILE, SELFTEST_DISK_TEXT,
-                         sizeof(SELFTEST_DISK_TEXT) - 1) < 0)
-        ok = 0;
-
-    if (ok)
-        console_puts("[OK] vfs self-test\n");
-    else
-        console_puts("[--] vfs self-test failed\n");
+    task_create(init_task);
 }
 
 /* ------------------------------------------------------------------ */
@@ -422,9 +231,10 @@ static void vfs_self_test(void)
 /*
  * Runs at the higher half.  Entered from enter_higher_half() below.
  *
- * Boot order mirrors i386 where it makes sense:
- *   trap -> percpu -> PMM -> kmalloc -> virtio -> scheduler ->
- *   object -> initrd -> mounts -> VFS self-test -> timer -> idle.
+ * This function owns architecture bring-up only:
+ *   trap -> percpu -> PMM -> kmalloc -> virtio -> scheduler -> timer,
+ * then it fills boot_info_t and calls the generic kernel_main() (objects,
+ * initrd, mounts, VFS self-test, banner, init task, idle loop).
  */
 static void higher_half_main(void)
 {
@@ -434,7 +244,7 @@ static void higher_half_main(void)
     console_puts("[main] higher half, global at ");
     console_puthex((uint64_t)&boot_hartid);
     console_puts(", sizeof(size_t) = ");
-    console_putdec(sizeof(size_t));
+    console_putdec64(sizeof(size_t));
     console_putc('\n');
 
     trap_init();
@@ -461,15 +271,15 @@ static void higher_half_main(void)
     console_puts(", limit ");
     console_puthex((uint64_t)pmm_max_phys());
     console_puts("\n[PMM] total ");
-    console_putdec(stats.total_frames);
+    console_putdec64(stats.total_frames);
     console_puts(" frames, used ");
-    console_putdec(stats.used_frames);
+    console_putdec64(stats.used_frames);
     console_puts(", free ");
-    console_putdec(stats.free_frames);
+    console_putdec64(stats.free_frames);
     if (stats.unmanaged_bytes)
     {
         console_puts(", unmanaged ");
-        console_putdec(stats.unmanaged_bytes);
+        console_putdec64(stats.unmanaged_bytes);
         console_puts(" bytes");
     }
     console_puts("\n");
@@ -495,44 +305,33 @@ static void higher_half_main(void)
     /* virtio-mmio block devices (polled, no interrupts). */
     virtio_blk_init();
 
+    /*
+     * sched_init() stays here rather than in kernel_main(): on i386 the
+     * scheduler must exist before smp_init() creates the AP idle tasks,
+     * so it cannot be moved after the architecture bring-up on both
+     * arches.  It runs on the boot CPU after per-CPU state exists and
+     * before any task is created.
+     */
     sched_init();
 
-    if (object_init() != OBJ_OK)
-        console_puts("[ERR] object manager init failed\n");
-    else
-        console_puts("[OK] object manager init\n");
-
-    /* The embedded initrd lives in .rodata: a kernel virtual address,
-     * which is exactly what mupixfs_init() requires. */
-    mupixfs_init((void *)embedded_initrd);
-    boot_mounts();
-
-    /* The fd layer resolves descriptors through the current task's
-     * handle table, so the self-test runs after sched_init(). */
-    vfs_self_test();
-
-    /* Real userland: init execs the shell, which runs until shutdown. */
-    task_create(init_task);
-
+    /*
+     * Start the periodic tick before handing over: the generic idle loop
+     * waits for interrupts, and the timer was the last piece of arch
+     * setup.  The boot task is still the idle task, so early ticks are
+     * harmless until kernel_main() creates init.
+     */
     timer_init(read_timebase());
     timer_enable();
 
-    /*
-     * Idle loop.  It runs whenever the user tasks are preempted, blocked
-     * or waiting for console input; shutdown is requested from the shell.
-     */
-    for (;;)
-    {
-        sched_schedule();
+    boot_info_t info = {
+        .memmap = NULL, /* pmm_init() already consumed it above */
+        .disk = block_first(),
+        .initrd = embedded_initrd,
+        .initrd_size = embedded_initrd_len,
+        .timer_running = true,
+    };
 
-        if (!idle_printed)
-        {
-            console_puts("[idle] idle task running\n");
-            idle_printed = 1;
-        }
-
-        asm volatile("wfi");
-    }
+    kernel_main(&info);
 }
 
 /*
@@ -560,7 +359,7 @@ void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
 
     console_init();
     console_puts("MUPIX riscv64 (OpenSBI) hart ");
-    console_putdec(hartid);
+    console_putdec64(hartid);
     console_puts(", DTB at ");
     console_puthex(dtb);
     console_putc('\n');

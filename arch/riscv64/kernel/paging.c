@@ -404,7 +404,7 @@ void paging_init(uint64_t dtb_va)
     console_puts("[paging] mapped RAM ");
     console_puthex(ram_size);
     console_puts(" (direct map), page-table pages ");
-    console_putdec(table_pages);
+    console_putdec64(table_pages);
     console_putc('\n');
 
     /*

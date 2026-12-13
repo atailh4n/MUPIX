@@ -13,12 +13,14 @@
 #include <arch/percpu.h>
 #include <arch/smp.h>
 #include <arch/mmio.h>
+#include <kernel/boot.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/kmalloc.h>
 #include <kernel/vm.h>
 #include <kernel/sched.h>
 #include <kernel/console.h>
+#include <kernel/block.h>
 #include <string.h>
 
 /**
@@ -116,6 +118,22 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     ata_init();
 
+    /*
+     * Boot policy is generic now (kernel/main.c): this file only fills in
+     * what the architecture discovered and hands over.  The console is
+     * brought up here, right before the hand-off, so the i386 VGA clear
+     * still happens at exactly the same point in the boot log.
+     */
+    console_init();
+
+    boot_info_t info = {
+        .memmap = NULL, /* pmm_init() already consumed it above */
+        .disk = block_first(),
+        .initrd = NULL,
+        .initrd_size = 0,
+        .timer_running = true, /* PIT tick (and LAPIC when APIC is on) */
+    };
+
     if ((mb_info->flags & (1 << 3)) && mb_info->mods_count > 0)
     {
         multiboot_module_t *mod =
@@ -125,11 +143,11 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
         if (mod->mod_start >= DIRECT_MAP_LIMIT || mod->mod_end > DIRECT_MAP_LIMIT)
             panic("arch_init: initrd above the direct-map window");
 
-        mupixfs_init(phys_to_virt(mod->mod_start));
+        info.initrd = phys_to_virt(mod->mod_start);
+        info.initrd_size = mod->mod_end - mod->mod_start;
     }
 
-    extern void kmain(void);
-    kmain();
+    kernel_main(&info);
 }
 
 void arch_idle(void)

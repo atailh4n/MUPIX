@@ -1,28 +1,22 @@
+#include <kernel/boot.h>
 #include <kernel/console.h>
-#include <arch/vga.h>
-#include <arch/keyboard.h>
-#include <arch/paging.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <kernel/task.h>
-#include <arch/arch_init.h>
+#include <kernel/fat32.h>
 #include <kernel/fs.h>
-#include <kernel/elf.h>
 #include <kernel/object.h>
 #include <kernel/vfs.h>
-#include <kernel/block.h>
-#include <kernel/fat32.h>
+#include <arch/task.h>
 
 /*
- * Boot mounts: the initrd at "/" and, when the first block device holds
- * a FAT32 volume, that disk at "/disk".  Exactly one line is printed per
- * mount point.  The old standalone FAT32 probe is gone: the VFS mount is
- * now the only place the boot disk is mounted, so it is never mounted
- * twice.
+ * Boot mounts: the initrd at "/" and, when a block device is present, the
+ * FAT32 volume at "/disk".  Exactly one line is printed per mount point.
+ * The VFS mount is the only place the boot disk is mounted, so it is
+ * never mounted twice.
+ *
+ * Returns non-zero when /disk was mounted (the VFS self-test reads the
+ * disk file only in that case).
  */
-static void boot_mounts(void)
+static int boot_mounts(const boot_info_t *info)
 {
-    block_device_t *disk;
     int rc;
 
     vfs_init();
@@ -36,65 +30,28 @@ static void boot_mounts(void)
     {
         console_puts("[--] vfs: /: not mounted\n");
         console_puts("[--] vfs: /disk: no mount point\n");
-        return;
+        return 0;
     }
 
-    disk = block_first();
-    if (!disk)
+    if (!info->disk)
     {
         console_puts("[--] vfs: /disk: no disk\n");
-        return;
+        return 0;
     }
 
-    rc = vfs_mount("/disk", &fat32_fs_type, disk);
+    rc = vfs_mount("/disk", &fat32_fs_type, info->disk);
     if (rc == VFS_OK)
+    {
         console_puts("[OK] vfs: /disk (fat32)\n");
-    else
-        console_puts("[--] vfs: /disk: not FAT32\n");
+        return 1;
+    }
+
+    console_puts("[--] vfs: /disk: not FAT32\n");
+    return 0;
 }
 
-void init_wrapper()
+void kernel_main(const boot_info_t *info)
 {
-    /*
-     * init is a user process: give it a private address space before
-     * loading.  Its first exec replaces and frees this directory.
-     */
-    const phys_addr_t init_dir = paging_create_user_dir();
-    if (init_dir == 0)
-    {
-        console_puts("[ERR]: no memory for init address space"); console_putc('\n');
-        while (1)
-            task_yield();
-    }
-    task_get_current()->page_dir = init_dir;
-    paging_switch(init_dir);
-
-    size_t size;
-    void *elf_data = mupixfs_load_file("init", &size);
-    if (!elf_data)
-    {
-        console_puts("[ERR]: init not found in MUPIXFS"); console_putc('\n');
-        console_put_hex((phys_addr_t)elf_data);
-        while (1)
-            task_yield();
-    }
-
-    void (*entry_point)(void);
-    
-    if (elf_load(elf_data, &entry_point) < 0)
-    {
-        console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
-        while (1)
-            task_yield();
-    }
-
-    enter_user_mode(entry_point);
-}
-
-void kmain(void)
-{
-    console_init();
-
     if (object_init() != OBJ_OK)
     {
         console_puts("[ERR]: object manager init failed"); console_putc('\n');
@@ -104,7 +61,13 @@ void kmain(void)
         console_puts("[OK] object manager init"); console_putc('\n');
     }
 
-    boot_mounts();
+    /* The image is immutable after boot; the VFS adapter reads it directly. */
+    if (info->initrd)
+        mupixfs_init((void *)info->initrd);
+
+    const int disk_mounted = boot_mounts(info);
+
+    vfs_boot_self_test(disk_mounted);
 
     console_puts("Kernel loaded.\n");
     console_puts("[MUPIX - Microkernel, Unified, POSIX]\n");
@@ -121,15 +84,13 @@ void kmain(void)
     console_puts("See the GNU General Public License for more details.\n");
     console_puts("\n");
 
-    // Spawn the init process
-    task_create(init_wrapper);
+    /* Architecture-specific: create or exec the first user process. */
+    arch_start_init();
 
-    while (1)
-    {
-        // The kernel main loop can now just handle system-wide tasks
-        // or just idle.
-        // For now, let's keep it responsive to keyboard for the shell if it was still here,
-        // but shell should be a user process eventually.
-        arch_idle();
-    }
+    /*
+     * Idle loop.  It runs whenever the user tasks are preempted, blocked
+     * or waiting for console input; shutdown is requested from userland.
+     */
+    for (;;)
+        arch_idle_wait();
 }

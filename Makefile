@@ -114,6 +114,7 @@ KERNEL_OBJS = \
 	kernel/fs/fat32_vfs.o \
 	kernel/fs/vfs.o \
 	kernel/fs/fd.o \
+	kernel/fs/boot_selftest.o \
 	kernel/process/elf.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
@@ -122,6 +123,7 @@ else
 # riscv64: generic kernel core plus the object manager, the VFS/fd layer
 # the two filesystems and the riscv64 ELF64 loader.
 KERNEL_OBJS = \
+	kernel/main.o \
 	kernel/panic.o \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
@@ -136,6 +138,7 @@ KERNEL_OBJS = \
 	kernel/fs/fat32_vfs.o \
 	kernel/fs/vfs.o \
 	kernel/fs/fd.o \
+	kernel/fs/boot_selftest.o \
 	arch/riscv64/kernel/elf64.o \
 	libc/src/string.o \
 	libc/src/stdlib.o

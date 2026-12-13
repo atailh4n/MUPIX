@@ -26,6 +26,13 @@ void mupixfs_init(void *mmap_addr);
 void *mupixfs_load_file(const char *name, size_t *size);
 
 /*
+ * Boot VFS self-test (kernel/fs/boot_selftest.c).  @disk_mounted is
+ * non-zero when the FAT32 boot disk is mounted at /disk.  Missing initrd
+ * data files are skipped, not treated as failures.
+ */
+void vfs_boot_self_test(int disk_mounted);
+
+/*
  * VFS adapter: the initrd as a single root directory holding every entry.
  * The adapter lives in mupixfs.c because it reads the same static initrd
  * state (header/entries/base) that the parser owns; a companion file would

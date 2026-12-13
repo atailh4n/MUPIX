@@ -430,3 +430,48 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     return -1;
 }
+
+/*
+ * First user process (the riscv64 counterpart is init_task in its main.c).
+ * init is a user process: give it a private address space before loading.
+ * Its first exec replaces and frees this directory.
+ */
+void init_wrapper(void)
+{
+    const phys_addr_t init_dir = paging_create_user_dir();
+    if (init_dir == 0)
+    {
+        console_puts("[ERR]: no memory for init address space"); console_putc('\n');
+        while (1)
+            task_yield();
+    }
+    task_get_current()->page_dir = init_dir;
+    paging_switch(init_dir);
+
+    size_t size;
+    void *elf_data = mupixfs_load_file("init", &size);
+    if (!elf_data)
+    {
+        console_puts("[ERR]: init not found in MUPIXFS"); console_putc('\n');
+        console_put_hex((phys_addr_t)elf_data);
+        while (1)
+            task_yield();
+    }
+
+    void (*entry_point)(void);
+
+    if (elf_load(elf_data, &entry_point) < 0)
+    {
+        console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
+        while (1)
+            task_yield();
+    }
+
+    enter_user_mode(entry_point);
+}
+
+/* Boot hook called by kernel_main(): spawn init on the i386 kernel. */
+void arch_start_init(void)
+{
+    task_create(init_wrapper);
+}

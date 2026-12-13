@@ -57,7 +57,7 @@ void timer_init(uint64_t timebase_freq)
         time_available = 1;
 
     console_puts("[timer] timebase ");
-    console_putdec(timebase);
+    console_putdec64(timebase);
     console_puts(" Hz, time CSR ");
     if (time_available)
     {
@@ -65,7 +65,7 @@ void timer_init(uint64_t timebase_freq)
     }
     else
         console_puts("unavailable, tick ");
-    console_putdec(TIMER_HZ);
+    console_putdec64(TIMER_HZ);
     console_puts(" Hz\n");
 }
 
@@ -84,7 +84,7 @@ void timer_enable(void)
         for (i = 1; i <= TIMER_STOP_TICKS; i++)
         {
             console_puts("[timer] counted tick ");
-            console_putdec((uint64_t)i);
+            console_putdec64((uint64_t)i);
             console_putc('\n');
         }
         sbi_shutdown();

@@ -24,6 +24,8 @@ void console_putc(char c);
 void console_puts(const char *s);
 /* Prints sizeof(uintptr_t)*2 hex digits: 8 on i386, 16 on riscv64. */
 void console_put_hex(uintptr_t value);
+/* Prints an unsigned 32-bit value in decimal. */
+void console_putdec(uint32_t value);
 char console_getc(void);
 
 /* ---- arch backend (implemented per architecture) ---- */

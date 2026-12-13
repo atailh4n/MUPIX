@@ -46,7 +46,7 @@ void console_puthex(uint64_t value)
         console_putc(buf[--i]);
 }
 
-void console_putdec(uint64_t value)
+void console_putdec64(uint64_t value)
 {
     char buf[20];
     int i = 0;

@@ -19,15 +19,15 @@ void user_task_abort(uint64_t cause, uint64_t sepc, uint64_t stval)
     sched_task_t *cur = sched_get_current();
 
     console_puts("[user] fault cause ");
-    console_putdec(cause);
+    console_putdec64(cause);
     console_puts(" sepc ");
     console_puthex(sepc);
     console_puts(" stval ");
     console_puthex(stval);
     console_puts(" pid ");
-    console_putdec(cur ? cur->pid : 0);
+    console_putdec64(cur ? cur->pid : 0);
     console_puts(" tick ");
-    console_putdec(sched_get_ticks());
+    console_putdec64(sched_get_ticks());
     console_puts(", killing task\n");
 
     sched_exit(-1);
