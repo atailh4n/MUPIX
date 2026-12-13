@@ -1,0 +1,68 @@
+diff --git a/src/fcntl/open.c b/src/fcntl/open.c
+index 4c3c827..5ef100b 100644
+--- a/src/fcntl/open.c
++++ b/src/fcntl/open.c
+@@ -2,6 +2,11 @@
+ #include <stdarg.h>
+ #include "syscall.h"
+ 
++/*
++ * MUPIX port: open() goes through openat(), which translates the Linux
++ * O_* flags into MUPIX VFS flags.  (The generic __sys_open_cp macro would
++ * bypass that translation.)
++ */
+ int open(const char *filename, int flags, ...)
+ {
+ 	mode_t mode = 0;
+@@ -13,9 +18,5 @@ int open(const char *filename, int flags, ...)
+ 		va_end(ap);
+ 	}
+ 
+-	int fd = __sys_open_cp(filename, flags, mode);
+-	if (fd>=0 && (flags & O_CLOEXEC))
+-		__syscall(SYS_fcntl, fd, F_SETFD, FD_CLOEXEC);
+-
+-	return __syscall_ret(fd);
++	return openat(AT_FDCWD, filename, flags, mode);
+ }
+diff --git a/src/fcntl/openat.c b/src/fcntl/openat.c
+index 83a9e0d..53fbc79 100644
+--- a/src/fcntl/openat.c
++++ b/src/fcntl/openat.c
+@@ -2,6 +2,29 @@
+ #include <stdarg.h>
+ #include "syscall.h"
+ 
++/*
++ * MUPIX port: the kernel open flags are the MUPIX VFS_O_* bits, not
++ * Linux's.  O_RDONLY is 0x1 there (bit 0), not 0, and O_CREAT/O_TRUNC/
++ * O_APPEND have different values; only O_CLOEXEC and O_NONBLOCK happen to
++ * match.  Translate here, the one place that issues SYS_openat.
++ */
++static int mupix_flags(int flags)
++{
++	int f = flags & (O_CLOEXEC | O_NONBLOCK);
++
++	if (flags & O_PATH) {
++		f |= 0x1; /* MUPIX VFS_O_RDONLY: there is no O_PATH mode */
++	} else switch (flags & O_ACCMODE) {
++	case O_WRONLY: f |= 0x2; break;
++	case O_RDWR:   f |= 0x3; break;
++	default:       f |= 0x1; break;
++	}
++	if (flags & O_CREAT)  f |= 0x4;
++	if (flags & O_TRUNC)  f |= 0x8;
++	if (flags & O_APPEND) f |= 0x10;
++	return f;
++}
++
+ int openat(int fd, const char *filename, int flags, ...)
+ {
+ 	mode_t mode = 0;
+@@ -13,5 +36,5 @@ int openat(int fd, const char *filename, int flags, ...)
+ 		va_end(ap);
+ 	}
+ 
+-	return syscall_cp(SYS_openat, fd, filename, flags|O_LARGEFILE, mode);
++	return syscall_cp(SYS_openat, fd, filename, mupix_flags(flags), mode);
+ }

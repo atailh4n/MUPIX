@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <sys/utsname.h>
 #include "unistd.h"
 
 extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
@@ -123,6 +124,22 @@ char *getcwd(char *buf, size_t size)
 int fchdir(int fd)
 {
     return syscall(52, (uintptr_t)fd, 0, 0);
+}
+
+/*
+ * openat(dirfd, path, flags, mode): only AT_FDCWD is supported by the
+ * kernel (the VFS cannot name a directory from an fd), which is exactly
+ * what open() does implicitly.  The mode argument is ignored.
+ */
+int openat(int dirfd, const char *path, int flags, int mode)
+{
+    return syscall5(53, (uintptr_t)dirfd, (uintptr_t)path, (uintptr_t)flags,
+                    (uintptr_t)mode, 0);
+}
+
+int uname(struct utsname *buf)
+{
+    return syscall(54, (uintptr_t)buf, 0, 0);
 }
 
 int dmesg(char *buf, int n)

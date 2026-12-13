@@ -87,6 +87,11 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_pipe.c -o "$BUI
 echo "  Building test_shell_parse..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/shell tests/test_shell_parse.c user/shell/parse.c -o "$BUILD_DIR/test_shell_parse"
 
+# Test 17: uname(2) payload layout (header-only kernel/include/kernel/utsname.h).
+# The six 65-byte fields and the truncation rules are pure functions.
+echo "  Building test_utsname..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_utsname.c -o "$BUILD_DIR/test_utsname"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -122,6 +127,7 @@ run_test "errno mappings" "$BUILD_DIR/test_errno"
 run_test "VMA" "$BUILD_DIR/test_vma"
 run_test "pipe ring" "$BUILD_DIR/test_pipe"
 run_test "shell parser" "$BUILD_DIR/test_shell_parse"
+run_test "uname payload" "$BUILD_DIR/test_utsname"
 
 echo ""
 echo "================"

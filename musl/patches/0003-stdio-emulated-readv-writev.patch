@@ -1,0 +1,76 @@
+diff --git a/src/stdio/__stdio_read.c b/src/stdio/__stdio_read.c
+index ea675da..930ba05 100644
+--- a/src/stdio/__stdio_read.c
++++ b/src/stdio/__stdio_read.c
+@@ -9,7 +9,7 @@ size_t __stdio_read(FILE *f, unsigned char *buf, size_t len)
+ 	};
+ 	ssize_t cnt;
+ 
+-	cnt = iov[0].iov_len ? syscall(SYS_readv, f->fd, iov, 2)
++	cnt = iov[0].iov_len ? readv(f->fd, iov, 2)
+ 		: syscall(SYS_read, f->fd, iov[1].iov_base, iov[1].iov_len);
+ 	if (cnt <= 0) {
+ 		f->flags |= cnt ? F_ERR : F_EOF;
+diff --git a/src/stdio/__stdio_write.c b/src/stdio/__stdio_write.c
+index d2d8947..94158cb 100644
+--- a/src/stdio/__stdio_write.c
++++ b/src/stdio/__stdio_write.c
+@@ -12,7 +12,7 @@ size_t __stdio_write(FILE *f, const unsigned char *buf, size_t len)
+ 	int iovcnt = 2;
+ 	ssize_t cnt;
+ 	for (;;) {
+-		cnt = syscall(SYS_writev, f->fd, iov, iovcnt);
++		cnt = writev(f->fd, iov, iovcnt);
+ 		if (cnt == rem) {
+ 			f->wend = f->buf + f->buf_size;
+ 			f->wpos = f->wbase = f->buf;
+diff --git a/src/unistd/readv.c b/src/unistd/readv.c
+index 91e6de8..dbcd9b0 100644
+--- a/src/unistd/readv.c
++++ b/src/unistd/readv.c
+@@ -1,7 +1,16 @@
+ #include <sys/uio.h>
++#include <unistd.h>
+ #include "syscall.h"
+ 
++/*
++ * MUPIX port: there is no readv syscall.  Read the first non-empty
++ * segment only: a short read is legal for readv, and it avoids a second
++ * blocking read (the console returns whatever is available).
++ */
+ ssize_t readv(int fd, const struct iovec *iov, int count)
+ {
+-	return syscall_cp(SYS_readv, fd, iov, count);
++	for (int i = 0; i < count; i++)
++		if (iov[i].iov_len)
++			return read(fd, iov[i].iov_base, iov[i].iov_len);
++	return 0;
+ }
+diff --git a/src/unistd/writev.c b/src/unistd/writev.c
+index 5a46c95..1c82acb 100644
+--- a/src/unistd/writev.c
++++ b/src/unistd/writev.c
+@@ -1,7 +1,22 @@
+ #include <sys/uio.h>
++#include <unistd.h>
+ #include "syscall.h"
+ 
++/*
++ * MUPIX port: there is no writev syscall.  Write the segments in order
++ * and return the byte count, exactly like a short writev would (musl's
++ * stdio loop already handles a partial result).
++ */
+ ssize_t writev(int fd, const struct iovec *iov, int count)
+ {
+-	return syscall_cp(SYS_writev, fd, iov, count);
++	ssize_t total = 0;
++
++	for (int i = 0; i < count; i++) {
++		if (!iov[i].iov_len) continue;
++		ssize_t r = write(fd, iov[i].iov_base, iov[i].iov_len);
++		if (r < 0) return total ? total : r;
++		total += r;
++		if ((size_t)r < iov[i].iov_len) break;
++	}
++	return total;
+ }

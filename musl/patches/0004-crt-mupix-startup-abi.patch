@@ -1,0 +1,27 @@
+diff --git a/arch/riscv64/crt_arch.h b/arch/riscv64/crt_arch.h
+index 6b93fcf..790283d 100644
+--- a/arch/riscv64/crt_arch.h
++++ b/arch/riscv64/crt_arch.h
+@@ -10,10 +10,17 @@ START ":\n"
+ ".option norelax\n\t"
+ "lla gp, __global_pointer$\n"
+ ".option pop\n\t"
+-"mv a0, sp\n"
+-".weak _DYNAMIC\n"
+-".hidden _DYNAMIC\n\t"
+-"lla a1, _DYNAMIC\n\t"
+-"andi sp, sp, -16\n\t"
++/*
++ * MUPIX startup ABI (sdk/ABI.md 2.4): a0 = argc, a1 = argv, a2 = envp,
++ * and sp points at the argv[] array -- there is NO argc word on the
++ * stack, unlike Linux.  _start_c(long *p) reads argc from p[0] and
++ * argv from p+1, so reserve one 16-byte slot, store argc in it and pass
++ * p = &argc (sp is 16-byte aligned at entry, so is the new one).  The
++ * envp array follows argv[] contiguously, which is how __libc_start_main
++ * derives envp = argv + argc + 1.
++ */
++"addi sp, sp, -16\n\t"
++"sd a0, 8(sp)\n\t"
++"addi a0, sp, 8\n\t"
+ "tail " START "_c"
+ );

@@ -259,6 +259,9 @@ R64_INITRD_FILES   = $(R64_INITRD_HELLO) $(R64_INITRD_LONG) $(R64_INITRD_PATTERN
 R64_INITRD_IMG     = $(R64_INITRD_DIR)/mupixfs.img
 R64_INITRD_SRC     = $(BARCH)/embedded_initrd.c
 R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
+# Extra files packed into the riscv64 initrd.  Empty for a normal build;
+# the musl port (musl/build.sh) passes its example binaries here.
+R64_EXTRA_INITRD   ?=
 
 ifeq ($(ARCH),riscv64)
 BUILD_OBJS += $(R64_INITRD_OBJ)
@@ -309,9 +312,9 @@ $(R64_INITRD_PATTERN):
 	@mkdir -p $(dir $@)
 	@LC_ALL=C awk 'BEGIN { for (i = 0; i < 40960; i++) printf "%c", i % 256 }' > $@
 
-$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES) $(BUILD_USER)
+$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES) $(BUILD_USER) $(R64_EXTRA_INITRD)
 	@mkdir -p $(dir $@)
-	$(BUILD_MK) $@ $(R64_INITRD_FILES) $(BUILD_USER)
+	$(BUILD_MK) $@ $(R64_INITRD_FILES) $(BUILD_USER) $(R64_EXTRA_INITRD)
 
 # Embed the image as a const array in a dedicated read-only input section.
 # xxd -i emits the bytes; sed renames the symbols and moves the array into
@@ -574,9 +577,19 @@ sdk-examples: sdk $(BUILD_LIBC)
 		$(SDK_BUILD)/ipc-server.o $(SDK_BUILD)/ipc-client.o
 	@echo "SDK examples built in $(SDK_BUILD)"
 
+# musl port (riscv64 only): fetch, build and run static musl programs.
+# The heavy lifting (and the musl checkout under build/tools) is in
+# musl/build.sh; see musl/README.md.  musl-run boots a kernel built in
+# build/musl-rv64 with an initrd that also carries the musl examples.
+musl:
+	@./musl/build.sh
+
+musl-run: musl
+	@./musl/build.sh --run
+
 # Lint/check target (broken: kept for compatibility)
 check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check sdk sdk-examples
+.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check sdk sdk-examples musl musl-run

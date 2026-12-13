@@ -1,0 +1,56 @@
+diff --git a/src/stat/fstatat.c b/src/stat/fstatat.c
+index 9eed063..c31535b 100644
+--- a/src/stat/fstatat.c
++++ b/src/stat/fstatat.c
+@@ -136,19 +136,41 @@ static int fstatat_kstat(int fd, const char *restrict path, struct stat *restric
+ }
+ #endif
+ 
++/*
++ * MUPIX port: the kernel has no Linux struct stat.  Its stat/fstat fill a
++ * 20-byte mupix_stat (kernel/include/kernel/fd.h) which is translated
++ * into musl's struct stat here.  Only AT_FDCWD (and absolute paths) are
++ * resolved, because the VFS cannot name a directory from an fd.
++ */
++struct mupix_stat {
++	uint32_t ino, type, size, mode, nlink;
++};
++
+ int __fstatat(int fd, const char *restrict path, struct stat *restrict st, int flag)
+ {
++	struct mupix_stat ms;
+ 	int ret;
+-#ifdef SYS_fstatat
+-	if (sizeof((struct kstat){0}.st_atime_sec) < sizeof(time_t)) {
+-		ret = fstatat_statx(fd, path, st, flag);
+-		if (ret!=-ENOSYS) return __syscall_ret(ret);
+-	}
+-	ret = fstatat_kstat(fd, path, st, flag);
+-#else
+-	ret = fstatat_statx(fd, path, st, flag);
+-#endif
+-	return __syscall_ret(ret);
++
++	if (flag == AT_EMPTY_PATH && fd >= 0 && !*path)
++		ret = __syscall(SYS_fstat, fd, &ms);
++	else if ((fd == AT_FDCWD || *path == '/') &&
++	         (flag == 0 || flag == AT_SYMLINK_NOFOLLOW))
++		ret = __syscall(SYS_stat, path, &ms);
++	else
++		return __syscall_ret(-EBADF);
++
++	if (ret) return __syscall_ret(ret);
++
++	*st = (struct stat){
++		.st_dev = 1,
++		.st_ino = ms.ino,
++		.st_mode = (ms.type ? S_IFDIR : S_IFREG) | (ms.mode & 07777),
++		.st_nlink = ms.nlink,
++		.st_size = ms.size,
++		.st_blksize = 4096,
++		.st_blocks = (ms.size + 511) / 512,
++	};
++	return 0;
+ }
+ 
+ weak_alias(__fstatat, fstatat);

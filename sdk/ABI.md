@@ -186,6 +186,10 @@ Thread-local storage is not part of the kernel ABI yet; the two ports differ:
   restores the user value before `sret`. A program may therefore keep TLS
   state in `tp` and it survives traps and preemption (a user-managed
   thread pointer; there is no `__tls_get_addr` support in the kernel).
+  The user linker script (`user/user64.ld`) emits a `PT_TLS` segment for
+  `.tdata`/`.tbss` inside the data `PT_LOAD`; the kernel does not
+  interpret it, but a libc finds it through `AT_PHDR` and sets `tp`
+  itself (musl does exactly that, see `musl/README.md`).
 * **i386**: there is no thread pointer and no TLS. `set_thread_area` with
   per-process LDTs is future work; `errno` is a plain global until then.
 
@@ -257,6 +261,8 @@ libc keeps its `< 0` tests.
 | 50 | `chdir` | `chdir` | path | `0` | `-errno` |
 | 51 | `getcwd` | `getcwd` | buf, size | `0` | `-errno` |
 | 52 | `fchdir` | `fchdir` | fd | — | `-ENOTSUP` |
+| 53 | `openat` | `openat` | dirfd, path, flags, mode | fd | `-errno` |
+| 54 | `uname` | `uname` | `struct mupix_utsname *` | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -416,6 +422,22 @@ success (the libc wrapper returns `buf`). A NULL or invalid buffer is
 `-EBADF`, a regular file `-ENOTDIR`) and then returns `-ENOTSUP`: the VFS
 keeps no path in an inode and the filesystems have no parent links, so an
 open directory's path cannot be reconstructed. Use `chdir(path)`.
+
+**53 `openat(dirfd, path, flags, mode)`** is `open(path, flags)` with an
+explicit directory descriptor. Only `AT_FDCWD` (`-100`) is accepted, and it
+means exactly what `open` does: a relative path resolves against the
+caller's working directory. Any other `dirfd` is `-EBADF` (same reason as
+`fchdir`: an fd cannot be turned back into a path). `flags` are the `O_*`
+bits of section 10.3, `mode` is ignored (FAT32 has no permission bits),
+and the result is the new fd or a negative errno. Added for the musl port,
+which routes `open()` through `openat()`.
+
+**54 `uname(buf)`** fills the caller's `struct mupix_utsname` (section
+11.3) with static values: `sysname` "MUPIX", `nodename` "mupix",
+`release` "0.8", `version` "MUPIX kernel 0.8", `machine` the architecture
+name (`i386` or `riscv64`) and an empty `domainname`. The whole 390-byte
+struct is written (padding is zero) and the buffer must be writable;
+otherwise `-EFAULT`. Added for the musl port, whose `uname()` uses it.
 
 ---
 
@@ -901,6 +923,36 @@ Fixed 64-bit fields on both architectures (`libc/include/unistd.h`):
 `d_reclen` is a multiple of 8; `d_off` is an opaque cookie (the next entry
 index); `d_type` is always `DT_UNKNOWN` (0) for now.
 
+### 11.3 `struct mupix_utsname` (uname result)
+
+Defined in `kernel/include/kernel/utsname.h` and mirrored in
+`libc/include/sys/utsname.h` (as `struct utsname`):
+
+```c
+struct mupix_utsname {
+    char sysname[65];
+    char nodename[65];
+    char release[65];
+    char version[65];
+    char machine[65];
+    char domainname[65];
+};
+```
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `sysname` | 0 | 65 |
+| `nodename` | 65 | 65 |
+| `release` | 130 | 65 |
+| `version` | 195 | 65 |
+| `machine` | 260 | 65 |
+| `domainname` | 325 | 65 |
+| **total** | | **390** (alignment 1) |
+
+Every field is NUL-terminated and the rest of the field is zero. This is
+the layout Linux libcs expect, so a libc's `uname()` needs no translation.
+It is asserted at compile time in `tests/test_utsname.c`.
+
 Other kernel structures (task descriptors, inodes, object headers) are
 internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and
 may change at any time.
@@ -911,7 +963,7 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..52 and their argument order; number 0 is invalid;
+* Syscall numbers 1..54 and their argument order; number 0 is invalid;
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).

@@ -22,6 +22,11 @@ PHDRS
     text   PT_LOAD FILEHDR PHDRS FLAGS(5);
     rodata PT_LOAD FLAGS(4);
     data   PT_LOAD FLAGS(6);
+    /* Initialized thread-local storage.  The kernel does not interpret
+     * this segment (tp is user-owned, sdk/ABI.md 2.4.2): it is inside the
+     * data PT_LOAD, so a libc finds it through AT_PHDR and copies it into
+     * the TLS block it sets up. */
+    tls    PT_TLS FLAGS(4);
 }
 
 SECTIONS
@@ -31,6 +36,9 @@ SECTIONS
     .text : ALIGN(4K)
     {
         *(.text*)
+        /* crti/crtn prologue/epilogue fragments of .init/.fini. */
+        *(.init)
+        *(.fini)
     } :text
 
     .rodata : ALIGN(4K)
@@ -44,6 +52,22 @@ SECTIONS
         __global_pointer$ = . + 0x800;
         *(.data*)
         *(.sdata*)
+        /*
+         * Constructor/destructor tables.  A C runtime (musl) runs them
+         * from __libc_start_main and exit(), and refers to the four
+         * boundaries through gp-relative (hidden) relocations, so they
+         * must live next to __global_pointer$ and be defined here: lld
+         * does not synthesize them for a custom linker script.
+         */
+        PROVIDE_HIDDEN(__preinit_array_start = .);
+        KEEP(*(.preinit_array*))
+        PROVIDE_HIDDEN(__preinit_array_end = .);
+        PROVIDE_HIDDEN(__init_array_start = .);
+        KEEP(*(.init_array*))
+        PROVIDE_HIDDEN(__init_array_end = .);
+        PROVIDE_HIDDEN(__fini_array_start = .);
+        KEEP(*(.fini_array*))
+        PROVIDE_HIDDEN(__fini_array_end = .);
     } :data
 
     .bss : ALIGN(4K)
@@ -52,6 +76,21 @@ SECTIONS
         *(.bss*)
         *(.sbss*)
     } :data
+
+    /*
+     * Thread-local storage.  .tdata is initialized (file-backed), .tbss
+     * occupies no file space: both are part of the data PT_LOAD above
+     * (the loader zero-fills the .tbss tail) and together form PT_TLS.
+     */
+    .tdata : ALIGN(8)
+    {
+        *(.tdata*)
+    } :data :tls
+
+    .tbss : ALIGN(8)
+    {
+        *(.tbss*)
+    } :data :tls
 
     /DISCARD/ : {
         *(.comment)

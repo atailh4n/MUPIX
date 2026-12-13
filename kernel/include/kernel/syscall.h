@@ -128,6 +128,24 @@
 #define SYS_CHDIR           50
 #define SYS_GETCWD          51
 #define SYS_FCHDIR          52
+/*
+ * musl port support (task C1):
+ *   53 openat(dirfd, path, flags, mode) -> fd or -errno
+ *   54 uname(struct mupix_utsname *)    -> 0 or -errno
+ *
+ * openat accepts AT_FDCWD (-100) only: the path resolves against the
+ * caller's working directory exactly like open().  Any other dirfd is
+ * -EBADF (the VFS keeps no path per inode, see fchdir).  The mode argument
+ * is ignored (FAT32 has no permission bits), and flags are the MUPIX O_*
+ * bits of open().
+ *
+ * uname fills the six 65-byte fields of kernel/utsname.h.
+ */
+#define SYS_OPENAT          53
+#define SYS_UNAME           54
+
+/* openat(2) dirfd: resolve against the working directory. */
+#define AT_FDCWD (-100)
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

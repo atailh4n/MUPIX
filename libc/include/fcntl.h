@@ -32,6 +32,15 @@
 int open(const char *path, int flags);
 
 /*
+ * openat(2): the same as open() with an explicit directory descriptor.
+ * Only AT_FDCWD is accepted by the kernel (any other dirfd is EBADF); the
+ * mode argument is ignored.  Relative paths resolve against the working
+ * directory, exactly like open().
+ */
+#define AT_FDCWD (-100)
+int openat(int dirfd, const char *path, int flags, int mode);
+
+/*
  * fcntl(fd, cmd, arg):
  *   F_DUPFD / F_DUPFD_CLOEXEC  new descriptor >= arg
  *   F_GETFD / F_SETFD          FD_CLOEXEC bit

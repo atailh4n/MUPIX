@@ -21,6 +21,7 @@
 #include <kernel/syscall.h>
 #include <kernel/task.h>
 #include <kernel/user_vm.h>
+#include <kernel/utsname.h>
 #include <kernel/vfs.h>
 
 // Maximum string length to copy from userspace
@@ -731,6 +732,51 @@ static intptr_t sys_fchdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 }
 
 /*
+ * openat(dirfd, path, flags, mode) - the path-based open with an explicit
+ * directory descriptor.
+ *
+ * Only AT_FDCWD is meaningful: the VFS resolves relative paths against
+ * the caller's cwd and keeps no path per inode, so a real directory fd
+ * cannot be turned back into a path (fchdir has the same limit).  Any
+ * other dirfd is -EBADF.  mode is ignored, like mkdir's.
+ */
+static intptr_t sys_openat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    if ((int)a0 != AT_FDCWD)
+        return -EBADF;
+
+    return sys_open(a1, a2, 0, 0, 0, 0);
+}
+
+/*
+ * uname(struct mupix_utsname *) - system identification.
+ *
+ * The struct is six 65-byte fields (kernel/utsname.h), all zero-filled
+ * before the strings are copied, so no kernel stack bytes reach the user
+ * buffer through the padding.
+ */
+static intptr_t sys_uname(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    struct mupix_utsname u;
+
+    if (!a0)
+        return -EFAULT;
+    if (!paging_user_range_ok(a0, sizeof(u), true))
+        return -EFAULT;
+
+    mupix_utsname_build(&u);
+    if (copy_to_user((void *)a0, &u, sizeof(u)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+/*
  * Credentials: the task carries only an effective uid/gid (see sched.h).
  * setuid/setgid follow the simplified rule in sched_task_setuid/gid:
  * root may set anything, anyone else may only re-set their own value, so
@@ -1160,6 +1206,8 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_chdir,      // 50 - change working directory
     sys_getcwd,     // 51 - read working directory
     sys_fchdir,     // 52 - change working directory from an fd (unsupported)
+    sys_openat,     // 53 - open with an explicit directory fd (AT_FDCWD)
+    sys_uname,      // 54 - system identification
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

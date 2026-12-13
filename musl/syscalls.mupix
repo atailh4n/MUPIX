@@ -1,0 +1,322 @@
+# musl -> MUPIX syscall mapping for the riscv64 port.
+#
+# One entry per line:
+#
+#   NAME    NUMBER     map the Linux name musl uses (SYS_NAME) to a MUPIX
+#                      syscall number (kernel/include/kernel/syscall.h)
+#   NAME    STUB       define SYS_NAME as 0: the MUPIX kernel has no such
+#                      call, answers number 0 with a diagnostic line and
+#                      -ENOSYS, and musl takes its ENOSYS fallback (or the
+#                      call simply fails with ENOSYS)
+#
+# Any name that is not listed stays UNDEFINED, which lets musl's
+# `#ifdef SYS_...` alternatives compile (e.g. no SYS_open means open()
+# goes through openat).  Do not add an entry unless the MUPIX call has the
+# same argument shape: the kernel ABI is positional.
+#
+# The generator (build.sh) turns this into musl's obj/include/bits/syscall.h.
+
+# =====================================================================
+# Mapped: the MUPIX syscall has the same argument shape.
+# =====================================================================
+
+# --- process lifetime -------------------------------------------------
+exit                    5       # MUPIX exit
+exit_group              5       # MUPIX exit (one thread group per process)
+fork                    4       # MUPIX fork
+execve                  6       # MUPIX execve
+getpid                  7       # MUPIX getpid
+gettid                  7       # MUPIX getpid (single-threaded: tid == pid)
+set_tid_address         7       # MUPIX getpid; returns a tid, but the
+                                # clear_child_tid pointer is NOT stored
+sched_yield             3       # MUPIX yield
+
+# --- I/O --------------------------------------------------------------
+read                    14      # MUPIX readfd
+write                   15      # MUPIX writefd
+close                   16      # MUPIX closefd
+openat                  53      # MUPIX openat (added for this port)
+lseek                   42      # MUPIX lseek
+fstat                   43      # MUPIX fstat  (struct translated in musl)
+stat                    20      # MUPIX stat   (struct translated in musl)
+getdents64              48      # MUPIX getdents64
+fcntl                   49      # MUPIX fcntl
+dup                     44      # MUPIX dup
+dup3                    46      # MUPIX dup3
+pipe2                   47      # MUPIX pipe2
+unlink                  21      # MUPIX unlink
+mkdir                   22      # MUPIX mkdir (mode ignored)
+chdir                   50      # MUPIX chdir
+getcwd                  51      # MUPIX getcwd
+fchdir                  52      # MUPIX fchdir (always -ENOTSUP)
+
+# --- memory -----------------------------------------------------------
+brk                     38      # MUPIX brk
+mmap                    39      # MUPIX mmap (anonymous private only)
+munmap                  40      # MUPIX munmap
+mprotect                41      # MUPIX mprotect
+
+# --- credentials / system info ---------------------------------------
+getuid                  23      # MUPIX getuid
+geteuid                 23      # MUPIX getuid (no real/effective split)
+getgid                  24      # MUPIX getgid
+getegid                 24      # MUPIX getgid
+setuid                  25      # MUPIX setuid
+setgid                  26      # MUPIX setgid
+uname                   54      # MUPIX uname (added for this port)
+getrandom               37      # MUPIX getrandom
+
+# =====================================================================
+# Stubbed: no MUPIX equivalent.  musl gets -ENOSYS and degrades where it
+# can (see the notes) or the feature is simply unavailable in this port.
+# =====================================================================
+accept                  STUB
+accept4                 STUB
+access                  STUB
+acct                    STUB
+add_key                 STUB
+adjtimex                STUB
+arch_prctl              STUB
+bind                    STUB
+cachectl                STUB
+cacheflush              STUB
+capget                  STUB
+capset                  STUB
+chmod                   STUB
+chown                   STUB
+chroot                  STUB
+clock_adjtime           STUB
+clock_adjtime64         STUB
+clock_getres            STUB
+clock_gettime           STUB    # time(), timers and sleep() fail with ENOSYS
+clock_nanosleep         STUB
+clock_settime           STUB
+clone                   STUB    # no threads in this port
+connect                 STUB
+copy_file_range         STUB
+delete_module           STUB
+epoll_create            STUB
+epoll_create1           STUB
+epoll_ctl               STUB
+epoll_pwait             STUB
+epoll_pwait2            STUB
+epoll_wait              STUB
+eventfd                 STUB
+eventfd2                STUB
+execveat                STUB
+faccessat               STUB
+faccessat2              STUB
+fadvise                 STUB
+fallocate               STUB
+fanotify_init           STUB
+fanotify_mark           STUB
+fchmod                  STUB
+fchmodat                STUB
+fchmodat2               STUB
+fchown                  STUB
+fchownat                STUB
+fdatasync               STUB
+fgetxattr               STUB
+finit_module            STUB
+flistxattr              STUB
+flock                   STUB
+fremovexattr            STUB
+fsetxattr               STUB
+fstatfs                 STUB
+fsync                   STUB
+ftruncate               STUB
+futex                   STUB    # never contended in a single-threaded process: __wait spins
+futimesat               STUB
+get_robust_list         STUB
+getcpu                  STUB
+getgroups               STUB
+getitimer               STUB
+getpeername             STUB
+getpgid                 STUB
+getppid                 STUB
+getpriority             STUB
+getresgid               STUB
+getresuid               STUB
+getrlimit               STUB
+getrusage               STUB
+getsid                  STUB
+getsockname             STUB
+getsockopt              STUB
+gettimeofday            STUB
+getxattr                STUB
+init_module             STUB
+inotify_add_watch       STUB
+inotify_init1           STUB
+inotify_rm_watch        STUB
+ioctl                   STUB    # no tty ioctls: stdio falls back to unbuffered stdout
+kcmp                    STUB
+kexec_load              STUB
+keyctl                  STUB
+kill                    STUB
+lchown                  STUB
+lgetxattr               STUB
+link                    STUB
+linkat                  STUB
+listen                  STUB
+listxattr               STUB
+llistxattr              STUB
+lremovexattr            STUB
+lsetxattr               STUB
+lstat                   STUB
+madvise                 STUB    # mallocng page purge becomes a no-op
+membarrier              STUB
+memfd_create            STUB
+mincore                 STUB
+mkdirat                 STUB
+mknod                   STUB
+mknodat                 STUB
+mlock                   STUB
+mlock2                  STUB
+mlockall                STUB
+mount                   STUB
+mq_getsetattr           STUB
+mq_notify               STUB
+mq_open                 STUB
+mq_timedreceive         STUB
+mq_timedsend            STUB
+mq_unlink               STUB
+mremap                  STUB    # mallocng falls back to copy
+msgctl                  STUB
+msgget                  STUB
+msgrcv                  STUB
+msgsnd                  STUB
+msync                   STUB
+munlock                 STUB
+munlockall              STUB
+name_to_handle_at       STUB
+nanosleep               STUB
+newfstatat              STUB    # see 0002-stat-mupix-stat-struct.patch
+open_by_handle_at       STUB
+pause                   STUB
+perf_event_open         STUB
+personality             STUB
+pivot_root              STUB
+poll                    STUB
+ppoll                   STUB
+prctl                   STUB
+pread64                 STUB
+preadv                  STUB
+preadv2                 STUB
+prlimit64               STUB
+process_madvise         STUB
+process_vm_readv        STUB
+process_vm_writev       STUB
+pselect6                STUB
+ptrace                  STUB
+pwrite64                STUB
+pwritev                 STUB
+pwritev2                STUB
+quotactl                STUB
+readahead               STUB
+readlink                STUB
+readlinkat              STUB
+readv                   STUB    # readv/writev are emulated over read/write in the patches
+reboot                  STUB
+recvfrom                STUB
+recvmmsg                STUB
+recvmsg                 STUB
+remap_file_pages        STUB
+removexattr             STUB
+rename                  STUB
+renameat                STUB
+renameat2               STUB
+request_key             STUB
+rmdir                   STUB
+rseq                    STUB
+rt_sigaction            STUB    # no signals in this port
+rt_sigpending           STUB
+rt_sigprocmask          STUB
+rt_sigqueueinfo         STUB
+rt_sigreturn            STUB
+rt_sigsuspend           STUB
+rt_sigtimedwait         STUB
+sched_get_priority_max  STUB
+sched_get_priority_min  STUB
+sched_getaffinity       STUB
+sched_getparam          STUB
+sched_getscheduler      STUB
+sched_rr_get_interval   STUB
+sched_setaffinity       STUB
+sched_setparam          STUB
+sched_setscheduler      STUB
+seccomp                 STUB
+select                  STUB
+semctl                  STUB
+semget                  STUB
+semop                   STUB
+semtimedop              STUB
+sendfile                STUB
+sendmmsg                STUB
+sendmsg                 STUB
+sendto                  STUB
+set_robust_list         STUB
+setdomainname           STUB
+setfsgid                STUB
+setfsuid                STUB
+setgroups               STUB
+sethostname             STUB
+setitimer               STUB
+setns                   STUB
+setpgid                 STUB
+setpriority             STUB
+setregid                STUB
+setresgid               STUB
+setresuid               STUB
+setreuid                STUB
+setrlimit               STUB
+setsid                  STUB
+setsockopt              STUB
+setxattr                STUB
+shmat                   STUB
+shmctl                  STUB
+shmdt                   STUB
+shmget                  STUB
+shutdown                STUB
+sigaltstack             STUB
+signalfd4               STUB
+socket                  STUB
+socketcall              STUB
+socketpair              STUB
+splice                  STUB
+statfs                  STUB
+statx                   STUB    # __fstatat uses the MUPIX stat path instead
+swapoff                 STUB
+swapon                  STUB
+symlink                 STUB
+symlinkat               STUB
+sync                    STUB
+sync_file_range         STUB
+syncfs                  STUB
+sysinfo                 STUB
+syslog                  STUB
+tee                     STUB
+tgkill                  STUB
+timer_create            STUB
+timer_delete            STUB
+timer_getoverrun        STUB
+timer_gettime           STUB
+timer_settime           STUB
+timerfd_create          STUB
+timerfd_gettime64       STUB
+timerfd_settime64       STUB
+times                   STUB
+tkill                   STUB
+truncate                STUB
+umask                   STUB
+umount2                 STUB
+unlinkat                STUB
+unshare                 STUB
+userfaultfd             STUB
+utimensat               STUB
+utimes                  STUB
+vfork                   STUB
+vhangup                 STUB
+vmsplice                STUB
+wait4                   STUB    # MUPIX wait(int *status) has a different shape
+waitid                  STUB
+writev                  STUB    # (see musl/patches/0003)
