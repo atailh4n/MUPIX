@@ -41,6 +41,8 @@ void sched_init(void)
 
     kernel_task->pid = next_pid++;
     kernel_task->parent_pid = 0;
+    kernel_task->uid = 0; /* kernel tasks run as root */
+    kernel_task->gid = 0;
     kernel_task->state = TASK_RUNNING;
     kernel_task->priority = 1;
     kernel_task->time_slice = 10;

@@ -119,3 +119,23 @@ void meminfo(void)
 {
     syscall(18, 0, 0, 0);
 }
+
+int getuid(void)
+{
+    return syscall(23, 0, 0, 0);
+}
+
+int getgid(void)
+{
+    return syscall(24, 0, 0, 0);
+}
+
+int setuid(int uid)
+{
+    return syscall(25, (uint32_t)uid, 0, 0);
+}
+
+int setgid(int gid)
+{
+    return syscall(26, (uint32_t)gid, 0, 0);
+}

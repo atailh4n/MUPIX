@@ -70,6 +70,16 @@ typedef struct sched_task
      */
     struct object_handle_table *objects;
 
+    /*
+     * Effective credentials.  Kernel tasks (the boot task and every
+     * task_create() task) are root, uid 0 / gid 0.  fork copies the
+     * parent's values and exec keeps them; there is no real/effective
+     * split yet and no supplementary group list (exactly one gid).
+     * setuid binaries and a user database are later work.
+     */
+    uint32_t uid;
+    uint32_t gid;
+
     uint32_t parent_pid;
     int      exit_status;
     int      has_exited;
@@ -115,6 +125,50 @@ void sched_tick(void);
  * @return: Pointer to the current task's descriptor
  */
 sched_task_t *sched_get_current(void);
+
+/*
+ * Simplified POSIX setuid/setgid rules (there is no real/effective split
+ * yet, so only the effective id exists).  There is no capability model,
+ * so BOTH operations are gated on the effective uid being 0, exactly like
+ * POSIX gating setgid on euid 0 (CAP_SETGID) rather than on the current
+ * gid:
+ *
+ *   - a task whose uid is 0 (root) may set any uid or gid;
+ *   - any other task may only re-set its own current value (a no-op),
+ *     which also means a task that dropped from 0 can never regain 0;
+ *   - anything else is refused.
+ *
+ * Because the gate is the uid, a task dropping privileges must call
+ * setgid() FIRST and setuid() last; after setuid() every setgid() except
+ * the no-op is refused (a task must not be able to widen its gid after
+ * losing root).
+ *
+ * Returns 0 on success and -1 on refusal.  The syscall layer and the
+ * host tests use these same helpers, so the rule lives in one place.
+ */
+static inline int sched_task_setuid(sched_task_t *task, uint32_t uid)
+{
+    if (!task)
+        return -1;
+    if (task->uid == 0)
+    {
+        task->uid = uid;
+        return 0;
+    }
+    return (uid == task->uid) ? 0 : -1;
+}
+
+static inline int sched_task_setgid(sched_task_t *task, uint32_t gid)
+{
+    if (!task)
+        return -1;
+    if (task->uid == 0)
+    {
+        task->gid = gid;
+        return 0;
+    }
+    return (gid == task->gid) ? 0 : -1;
+}
 
 /**
  * sched_exit - Terminate the current task

@@ -56,4 +56,13 @@ int mkdir(const char *path);
 int dmesg(char *buf, int n);
 void ps(void);
 void meminfo(void);
+/*
+ * Effective credentials.  setuid/setgid are the simplified kernel rule:
+ * root may set anything, a non-root task may only re-set its own value
+ * (so dropping root is irreversible).  They return 0 or -1.
+ */
+int getuid(void);
+int getgid(void);
+int setuid(int uid);
+int setgid(int gid);
 #endif

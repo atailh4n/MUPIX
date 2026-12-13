@@ -81,6 +81,9 @@ static vfs_inode_t *mupixfs_vfs_inode(vfs_super_t *sb, uint32_t ino,
     inode->ino = ino;
     inode->type = type;
     inode->size = size;
+    /* The initrd is root-owned and read-only: dirs 0555, files 0444. */
+    inode->uid = 0;
+    inode->gid = 0;
     inode->mode = (type == VFS_DIR) ? 0555u : 0444u;
     inode->nlink = 1;
     inode->refcount = 1;

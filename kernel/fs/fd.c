@@ -65,6 +65,7 @@ int fd_open(const char *path, uint32_t flags)
     vfs_file_t *file = NULL;
     object_header_t *object;
     vfs_file_body_t *body;
+    object_security_t security;
     uint32_t access = 0;
     handle_t handle;
     int rc;
@@ -80,8 +81,18 @@ int fd_open(const char *path, uint32_t flags)
     if (rc != VFS_OK)
         return -1;
 
+    /*
+     * The handle is private to the opener: it is owned by the current
+     * uid and grants OBJECT_ACCESS_ALL, while the actual I/O access is
+     * bounded by the fd access mask computed below.  The object manager
+     * still computes the grant once, at insert time.
+     */
+    current = task_get_current();
+    security.owner_id = current ? current->uid : 0;
+    security.mode = OBJECT_ACCESS_ALL;
+
     object = object_create(&vfs_file_object_type, sizeof(vfs_file_body_t),
-                           NULL);
+                           &security);
     if (!object)
     {
         vfs_close(file);
@@ -100,8 +111,7 @@ int fd_open(const char *path, uint32_t flags)
     if (file->flags & VFS_O_WRONLY)
         access |= OBJECT_ACCESS_WRITE;
 
-    current = task_get_current();
-    rc = object_insert_handle(object, access, current ? current->pid : 0,
+    rc = object_insert_handle(object, access, current ? current->uid : 0,
                               table, &handle, NULL);
     if (rc != OBJ_OK)
     {

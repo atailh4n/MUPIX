@@ -41,7 +41,9 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fat32.c kernel/
 
 # Test 8: VFS core (compiles the real kernel/fs/vfs.c against a RAM FS)
 echo "  Building test_vfs..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_vfs.c kernel/fs/vfs.c -o "$BUILD_DIR/test_vfs"
+# vfs.c includes kernel/sched.h (for the current task's uid/gid), which pulls
+# arch/idt.h; the test provides a sched_get_current() stub.
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_vfs.c kernel/fs/vfs.c -o "$BUILD_DIR/test_vfs"
 
 echo ""
 echo "Running tests..."

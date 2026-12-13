@@ -16,8 +16,20 @@
  * twice.
  */
 
+#define FAT32_ATTR_READ_ONLY 0x01u
 #define FAT32_ATTR_DIRECTORY 0x10u
 #define FAT32_ATTR_ARCHIVE   0x20u
+
+/*
+ * Permission policy for a mounted FAT32 volume (no on-disk ownership):
+ * every inode belongs to root (uid 0 / gid 0).  Directories are 0755 and
+ * files 0644, so anyone may read/traverse but only root may write or
+ * create.  The FAT read-only attribute clears the file write bits
+ * (0444).  A uid=/gid=/umask= mount option is future work.
+ */
+#define FAT32_VFS_DIR_MODE  0755u
+#define FAT32_VFS_FILE_MODE 0644u
+#define FAT32_VFS_RO_MODE   0444u
 
 /* Per-inode private state. */
 typedef struct fat32_vfs_inode_data {
@@ -121,7 +133,14 @@ static vfs_inode_t *fat32_vfs_make_inode(vfs_super_t *sb,
     inode->type = (entry->attributes & FAT32_ATTR_DIRECTORY) ? VFS_DIR
                                                              : VFS_FILE;
     inode->size = entry->size;
-    inode->mode = (inode->type == VFS_DIR) ? 0777u : 0666u;
+    inode->uid = 0;
+    inode->gid = 0;
+    if (inode->type == VFS_DIR)
+        inode->mode = FAT32_VFS_DIR_MODE;
+    else if (entry->attributes & FAT32_ATTR_READ_ONLY)
+        inode->mode = FAT32_VFS_RO_MODE;
+    else
+        inode->mode = FAT32_VFS_FILE_MODE;
     inode->nlink = 1;
     inode->refcount = 1;
     inode->sb = sb;

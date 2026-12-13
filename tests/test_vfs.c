@@ -9,6 +9,7 @@
  */
 
 #include <kernel/vfs.h>
+#include <kernel/sched.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -76,6 +77,23 @@ void kfree(void *ptr)
 }
 
 /* ------------------------------------------------------------------ */
+/* Scheduler stub                                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * vfs.c reads the current task's effective uid/gid for permission
+ * checks.  The kernel provides sched_get_current(); this host test
+ * provides the same symbol backed by one mutable task, so a test can
+ * change credentials with the very helpers the setuid syscall uses.
+ */
+static sched_task_t test_task;
+
+sched_task_t *sched_get_current(void)
+{
+    return &test_task;
+}
+
+/* ------------------------------------------------------------------ */
 /* A tiny RAM filesystem                                              */
 /* ------------------------------------------------------------------ */
 
@@ -89,6 +107,10 @@ typedef struct ram_node {
     char data[RAM_DATA_MAX];
     uint32_t size;
     uint32_t id;
+    /* Ownership and mode the inode is built with (permission tests). */
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t mode;
     struct ram_node *children[RAM_MAX_CHILDREN];
     int nchildren;
 } ram_node_t;
@@ -108,6 +130,9 @@ static ram_node_t *node_init(ram_node_t *node, const char *name, bool is_dir)
     node->name = name;
     node->is_dir = is_dir;
     node->id = next_node_id++;
+    node->uid = 0;
+    node->gid = 0;
+    node->mode = is_dir ? 0555u : 0666u;
     return node;
 }
 
@@ -201,7 +226,9 @@ static vfs_inode_t *ram_make_inode(vfs_super_t *sb, ram_node_t *node)
     inode->ino = next_inode_ino++;
     inode->type = node->is_dir ? VFS_DIR : VFS_FILE;
     inode->size = node->is_dir ? 0 : node->size;
-    inode->mode = node->is_dir ? 0555u : 0666u;
+    inode->mode = node->mode;
+    inode->uid = node->uid;
+    inode->gid = node->gid;
     inode->nlink = 1;
     inode->refcount = 1;
     inode->sb = sb;
@@ -544,6 +571,47 @@ static ram_node_t *build_tree_b(ram_node_t *n)
     return root;
 }
 
+/* 9 nodes: a tree with explicit owners and modes for the DAC tests. */
+static ram_node_t *build_tree_perm(ram_node_t *n)
+{
+    ram_node_t *root = node_init(&n[0], "/", true);
+    ram_node_t *f640 = node_file(&n[1], "f640", "owned", false);
+    ram_node_t *d700 = node_init(&n[2], "d700", true);
+    ram_node_t *inside = node_file(&n[3], "inside", "in700", false);
+    ram_node_t *d644 = node_init(&n[4], "d644", true);
+    ram_node_t *inside2 = node_file(&n[5], "inside2", "in644", false);
+    ram_node_t *d500 = node_init(&n[6], "d500", true);
+    ram_node_t *target = node_file(&n[7], "target", "t", false);
+    ram_node_t *d400 = node_init(&n[8], "d400", true);
+
+    root->mode = 0755;
+
+    f640->uid = f640->gid = 1000;
+    f640->mode = 0640;
+
+    d700->uid = d700->gid = 1000;
+    d700->mode = 0700;
+
+    d644->uid = d644->gid = 1000;
+    d644->mode = 0644;
+
+    d500->uid = d500->gid = 1000;
+    d500->mode = 0500;
+
+    d400->uid = d400->gid = 1000;
+    d400->mode = 0400;
+
+    node_add(root, f640);
+    node_add(root, d700);
+    node_add(root, d644);
+    node_add(root, d500);
+    node_add(root, d400);
+    node_add(d700, inside);
+    node_add(d644, inside2);
+    node_add(d500, target);
+    return root;
+}
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -554,6 +622,9 @@ static void test_begin(void)
     mount_a_root = NULL;
     mount_b_root = NULL;
     ram_dynamic_cleanup();
+    /* Every test starts as root; permission tests change this. */
+    test_task.uid = 0;
+    test_task.gid = 0;
 }
 
 static bool same_inode(const char *a, const char *b)
@@ -1081,6 +1152,188 @@ static void test_read_only_vfs(void)
     expect_balance("allocator balanced");
 }
 
+/* 11. Owner/group/other matrix on a 0640 file owned by 1000/1000. */
+static void test_permissions(void)
+{
+    ram_node_t n[9];
+    vfs_file_t *file = NULL;
+
+    printf("\n=== Test: permission matrix ===\n");
+    test_begin();
+    mount_a_root = build_tree_perm(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+
+    test_task.uid = 1000;
+    test_task.gid = 1000;
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
+                   "owner may read");
+    vfs_close(file);
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDWR, &file), VFS_OK,
+                   "owner may write");
+    vfs_close(file);
+
+    test_task.uid = 2000; /* same group, group bits are r-- */
+    test_task.gid = 1000;
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
+                   "group may read");
+    vfs_close(file);
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_WRONLY, &file), VFS_ERR_ACCESS,
+                   "group may not write");
+
+    test_task.uid = 2000; /* neither owner nor group: other bits are --- */
+    test_task.gid = 2000;
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
+                   "other is denied");
+
+    test_task.uid = 0; /* root bypasses DAC */
+    test_task.gid = 0;
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDWR, &file), VFS_OK,
+                   "root bypasses DAC");
+    vfs_close(file);
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 12. Directory search permission on every traversed component. */
+static void test_permission_traversal(void)
+{
+    ram_node_t n[9];
+    vfs_inode_t *inode = NULL;
+
+    printf("\n=== Test: directory traversal ===\n");
+    test_begin();
+    mount_a_root = build_tree_perm(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+
+    test_task.uid = 1000;
+    test_task.gid = 1000;
+    TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_OK,
+                   "owner traverses a 0700 directory");
+    vfs_inode_dereference(inode);
+
+    test_task.uid = 2000;
+    test_task.gid = 2000;
+    TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_ERR_ACCESS,
+                   "another uid is denied 0700 traversal");
+
+    test_task.uid = 1000;
+    test_task.gid = 1000;
+    TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_ERR_ACCESS,
+                   "0644 denies traversal (no x) even for read");
+
+    test_task.uid = 0;
+    test_task.gid = 0;
+    TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_OK,
+                   "root traverses a 0644 directory");
+    vfs_inode_dereference(inode);
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 13. create/unlink/mkdir require write AND search on the parent. */
+static void test_permission_mutation(void)
+{
+    ram_node_t n[9];
+
+    printf("\n=== Test: namespace mutation needs w+x ===\n");
+    test_begin();
+    mount_a_root = build_tree_perm(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+
+    test_task.uid = 1000;
+    test_task.gid = 1000;
+
+    /* d500 is r-x for its owner: write is missing. */
+    TEST_ASSERT_EQ(vfs_create("/d500/new", 0666, NULL), VFS_ERR_ACCESS,
+                   "create needs write on the parent");
+    TEST_ASSERT_EQ(vfs_unlink("/d500/target"), VFS_ERR_ACCESS,
+                   "unlink needs write on the parent");
+
+    /* d400 is r-- for its owner: search is missing. */
+    TEST_ASSERT_EQ(vfs_mkdir("/d400/newdir", 0777), VFS_ERR_ACCESS,
+                   "mkdir needs search on the parent");
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 14. A read-only filesystem still reports READ_ONLY; DAC reports ACCESS. */
+static void test_permission_vs_read_only(void)
+{
+    ram_node_t a[10];
+    ram_node_t n[9];
+
+    printf("\n=== Test: READ_ONLY vs ACCESS ===\n");
+    test_begin();
+    mount_a_root = build_tree_a(a);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_ro, NULL), VFS_OK,
+                   "mount a read-only filesystem");
+    test_task.uid = 0;
+    TEST_ASSERT_EQ(vfs_create("/x", 0666, NULL), VFS_ERR_READ_ONLY,
+                   "root on a read-only fs gets READ_ONLY");
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+
+    test_begin();
+    mount_a_root = build_tree_perm(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK,
+                   "mount a writable filesystem");
+    test_task.uid = 1000;
+    test_task.gid = 1000;
+    TEST_ASSERT_EQ(vfs_create("/d500/x", 0666, NULL), VFS_ERR_ACCESS,
+                   "a permission failure is ACCESS");
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 15. setuid/setgid rules, and the check reads the current task. */
+static void test_credentials(void)
+{
+    ram_node_t n[9];
+    vfs_file_t *file = NULL;
+
+    printf("\n=== Test: credential changes ===\n");
+    test_begin();
+    mount_a_root = build_tree_perm(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+
+    /*
+     * Safe drop order: setgid() first while still root, setuid() last.
+     * Both operations are gated on euid 0, not on the current gid.
+     */
+    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 1000), 0,
+                   "root may setgid(1000)");
+    TEST_ASSERT_EQ(test_task.gid, 1000, "gid is now 1000");
+    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
+                   "root may setuid(1000)");
+    TEST_ASSERT_EQ(test_task.uid, 1000, "uid is now 1000");
+
+    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 0), -1,
+                   "a non-root task cannot regain gid 0");
+    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 2000), -1,
+                   "a non-root task cannot widen its gid");
+    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 1000), 0,
+                   "re-setting the own gid is a no-op");
+    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 0), -1,
+                   "a dropped task cannot regain root");
+    TEST_ASSERT_EQ(test_task.uid, 1000, "uid stays 1000");
+    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
+                   "re-setting the own uid is a no-op");
+
+    /* The VFS check reads the current task's credentials. */
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
+                   "uid 1000 may read the 0640 file");
+    vfs_close(file);
+    test_task.uid = 2000;
+    test_task.gid = 2000;
+    TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
+                   "the same open is denied for uid 2000");
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
 /* ------------------------------------------------------------------ */
 /* Main                                                               */
 /* ------------------------------------------------------------------ */
@@ -1100,6 +1353,11 @@ int main(void)
     test_errors();
     test_writable_vfs();
     test_read_only_vfs();
+    test_permissions();
+    test_permission_traversal();
+    test_permission_mutation();
+    test_permission_vs_read_only();
+    test_credentials();
 
     printf("\n==============\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

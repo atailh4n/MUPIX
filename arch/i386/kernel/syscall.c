@@ -615,6 +615,50 @@ static void sys_mkdir(struct regs *r)
     r->eax = fd_mkdir_path(path);
 }
 
+/*
+ * Credentials: the task carries only an effective uid/gid (see sched.h).
+ * setuid/setgid follow the simplified rule in sched_task_setuid/gid:
+ * root may set anything, anyone else may only re-set their own value, so
+ * dropping from 0 is irreversible.
+ */
+static void sys_getuid(struct regs *r)
+{
+    const task_t *current = task_get_current();
+
+    r->eax = current ? (int)current->uid : 0;
+}
+
+static void sys_getgid(struct regs *r)
+{
+    const task_t *current = task_get_current();
+
+    r->eax = current ? (int)current->gid : 0;
+}
+
+static void sys_setuid(struct regs *r)
+{
+    task_t *current = task_get_current();
+
+    if (!current)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = sched_task_setuid(current, (uint32_t)r->ebx);
+}
+
+static void sys_setgid(struct regs *r)
+{
+    task_t *current = task_get_current();
+
+    if (!current)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = sched_task_setgid(current, (uint32_t)r->ebx);
+}
+
 static void sys_ps(struct regs *r)
 {
     (void)r;
@@ -703,6 +747,10 @@ static syscall_ptr syscall_table[] = {
     sys_stat,    // 20 - stat a path
     sys_unlink,  // 21 - remove a file
     sys_mkdir,   // 22 - create a directory
+    sys_getuid,  // 23 - effective user id
+    sys_getgid,  // 24 - effective group id
+    sys_setuid,  // 25 - set effective user id
+    sys_setgid,  // 26 - set effective group id
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_ptr))

@@ -47,8 +47,13 @@
  * ".." at a mount root returns to the mount point's parent, not to the
  * mounted filesystem's internal parent.
  *
- * Permissions: mode is stored on every inode but NOT enforced.  Tasks
- * carry no uid/gid yet; access checks arrive with process credentials.
+ * Permissions: every inode carries a Unix mode plus an owner uid/gid,
+ * and the VFS enforces the classic owner/group/other permission bits
+ * against the current task's effective uid/gid (vfs_permission()).  The
+ * numeric order is the Unix one: read = 4, write = 2, execute = 1.  Root
+ * (uid 0) bypasses the check.  There is no supplementary group list, so
+ * exactly one gid is consulted.  Filesystem-specific ownership policy
+ * (FAT32/MUPIXFS are root-owned) lives in the adapters.
  */
 
 /* Limits. */
@@ -72,6 +77,18 @@
 #define VFS_ERR_READ_ONLY (-12) /* write attempted on a read-only filesystem */
 #define VFS_ERR_NOT_EMPTY (-13) /* directory has entries (future rmdir) */
 #define VFS_ERR_NO_SPACE (-14)  /* the filesystem is out of space */
+#define VFS_ERR_ACCESS  (-15)   /* permission denied (DAC), distinct from READ_ONLY */
+
+/*
+ * Permission mask bits for vfs_permission(), in the Unix rwx order so a
+ * mode's owner/group/other triple can be compared directly:
+ *   VFS_MAY_READ  4
+ *   VFS_MAY_WRITE 2
+ *   VFS_MAY_EXEC  1
+ */
+#define VFS_MAY_READ  4u
+#define VFS_MAY_WRITE 2u
+#define VFS_MAY_EXEC  1u
 
 /*
  * Open flags.  Bits 0-1 select the access mode: exactly one of the three
@@ -177,7 +194,9 @@ typedef struct vfs_inode {
     uint32_t ino;
     vfs_node_type_t type;
     uint32_t size;
-    uint32_t mode;
+    uint32_t mode;      /* Unix permission bits (rwxrwxrwx) */
+    uint32_t uid;       /* owner; set by the filesystem when it builds the inode */
+    uint32_t gid;       /* owner group */
     uint32_t nlink;
     uint32_t refcount;
     struct vfs_super *sb;
@@ -249,6 +268,17 @@ int vfs_umount(const char *path);
  * The caller must release the result with vfs_inode_dereference().
  */
 int vfs_lookup(const char *path, vfs_inode_t **out);
+
+/**
+ * vfs_permission - Check @mask (VFS_MAY_*) against @inode for the caller
+ *
+ * Uses the current task's effective uid/gid.  Root (uid 0) is allowed
+ * everything.  Otherwise the owner bits apply when inode->uid matches,
+ * else the group bits when inode->gid matches, else the other bits.
+ * Returns VFS_OK or VFS_ERR_ACCESS (VFS_ERR_INVALID for a NULL inode or
+ * an unknown mask bit).
+ */
+int vfs_permission(vfs_inode_t *inode, uint32_t mask);
 
 /** vfs_open - Resolve @path and open it.  A directory opens as a file. */
 int vfs_open(const char *path, uint32_t flags, vfs_file_t **out);

@@ -1,6 +1,7 @@
 #include <kernel/vfs.h>
 
 #include <kernel/kmalloc.h>
+#include <kernel/sched.h>
 #include <string.h>
 
 /**
@@ -342,6 +343,46 @@ int vfs_umount(const char *path)
 }
 
 /* ------------------------------------------------------------------ */
+/* Permissions                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Classic Unix discretionary access control against the current task's
+ * effective credentials.  Root bypasses the check; there is exactly one
+ * gid (no supplementary groups).  The mask uses the rwx bit order, so the
+ * mode's owner/group/other triple can be compared directly.
+ */
+int vfs_permission(vfs_inode_t *inode, uint32_t mask)
+{
+    sched_task_t *task;
+    uint32_t uid, gid, bits;
+
+    if (!inode)
+        return VFS_ERR_INVALID;
+    if ((mask & ~(VFS_MAY_READ | VFS_MAY_WRITE | VFS_MAY_EXEC)) != 0)
+        return VFS_ERR_INVALID;
+
+    task = sched_get_current();
+    uid = task ? task->uid : 0;
+    gid = task ? task->gid : 0;
+
+    /* Root bypasses DAC entirely (documented policy, not a bug). */
+    if (uid == 0)
+        return VFS_OK;
+
+    if (inode->uid == uid)
+        bits = (inode->mode >> 6) & 7u;
+    else if (inode->gid == gid)
+        bits = (inode->mode >> 3) & 7u;
+    else
+        bits = inode->mode & 7u;
+
+    if ((mask & ~bits) != 0)
+        return VFS_ERR_ACCESS;
+    return VFS_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Lookup                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -386,6 +427,24 @@ int vfs_lookup(const char *path, vfs_inode_t **out)
         strcpy(accum + used, comps[i].name);
 
         /*
+         * Every component is reached by searching its containing
+         * directory, so that directory needs execute permission.  The
+         * final component is not searched here: its own operation (open,
+         * create, ...) applies the permission it needs.
+         */
+        if (current->type != VFS_DIR)
+        {
+            vfs_inode_dereference(current);
+            return VFS_ERR_NOT_DIR;
+        }
+        rc = vfs_permission(current, VFS_MAY_EXEC);
+        if (rc != VFS_OK)
+        {
+            vfs_inode_dereference(current);
+            return rc;
+        }
+
+        /*
          * A mounted filesystem at this accumulated path takes over
          * before the parent filesystem is asked for the component: a
          * mount point need not exist as an entry yet.
@@ -399,11 +458,6 @@ int vfs_lookup(const char *path, vfs_inode_t **out)
             continue;
         }
 
-        if (current->type != VFS_DIR)
-        {
-            vfs_inode_dereference(current);
-            return VFS_ERR_NOT_DIR;
-        }
         if (!current->ops || !current->ops->lookup)
         {
             vfs_inode_dereference(current);
@@ -448,6 +502,32 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out)
         rc = vfs_create(path, 0666u, &inode);
     if (rc != VFS_OK)
         return rc;
+
+    /*
+     * DAC on the final inode: read for a readable open (a directory
+     * opened this way is a readdir handle, which needs read), write for
+     * a writable one.  This is checked before the read-only test so a
+     * permission failure (VFS_ERR_ACCESS) stays distinct from
+     * VFS_ERR_READ_ONLY.
+     */
+    if (access & VFS_O_RDONLY)
+    {
+        rc = vfs_permission(inode, VFS_MAY_READ);
+        if (rc != VFS_OK)
+        {
+            vfs_inode_dereference(inode);
+            return rc;
+        }
+    }
+    if (access & VFS_O_WRONLY)
+    {
+        rc = vfs_permission(inode, VFS_MAY_WRITE);
+        if (rc != VFS_OK)
+        {
+            vfs_inode_dereference(inode);
+            return rc;
+        }
+    }
 
     if (flags & VFS_O_TRUNC)
     {
@@ -520,6 +600,14 @@ int vfs_create(const char *path, uint32_t mode, vfs_inode_t **out)
     if (rc != VFS_OK)
         return rc;
 
+    /* Creating a name modifies the directory: write and search it. */
+    rc = vfs_permission(parent, VFS_MAY_WRITE | VFS_MAY_EXEC);
+    if (rc != VFS_OK)
+    {
+        vfs_inode_dereference(parent);
+        return rc;
+    }
+
     if (!parent->ops || !parent->ops->create)
     {
         vfs_inode_dereference(parent);
@@ -551,6 +639,14 @@ int vfs_mkdir(const char *path, uint32_t mode)
     if (rc != VFS_OK)
         return rc;
 
+    /* Creating a directory modifies the parent: write and search it. */
+    rc = vfs_permission(parent, VFS_MAY_WRITE | VFS_MAY_EXEC);
+    if (rc != VFS_OK)
+    {
+        vfs_inode_dereference(parent);
+        return rc;
+    }
+
     if (!parent->ops || !parent->ops->mkdir)
     {
         vfs_inode_dereference(parent);
@@ -576,6 +672,14 @@ int vfs_unlink(const char *path)
     if (rc != VFS_OK)
         return rc;
 
+    /* Removing a name modifies the directory: write and search it. */
+    rc = vfs_permission(parent, VFS_MAY_WRITE | VFS_MAY_EXEC);
+    if (rc != VFS_OK)
+    {
+        vfs_inode_dereference(parent);
+        return rc;
+    }
+
     if (!parent->ops || !parent->ops->unlink)
     {
         vfs_inode_dereference(parent);
@@ -589,10 +693,18 @@ int vfs_unlink(const char *path)
 
 int vfs_truncate(vfs_inode_t *inode)
 {
+    int rc;
+
     if (!inode)
         return VFS_ERR_INVALID;
     if (inode->type == VFS_DIR)
         return VFS_ERR_IS_DIR;
+
+    /* Truncating modifies the file contents: write permission. */
+    rc = vfs_permission(inode, VFS_MAY_WRITE);
+    if (rc != VFS_OK)
+        return rc;
+
     if (!inode->ops || !inode->ops->truncate)
         return VFS_ERR_READ_ONLY;
     return inode->ops->truncate(inode);

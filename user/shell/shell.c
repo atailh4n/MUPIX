@@ -292,7 +292,11 @@ int main(int argc, char *argv[])
             printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, exit\n");
             printf("          ls [path], cat <path>\n");
             printf("          mkdir <path>, rm <path>, touch <path>\n");
-            printf("          echo <text> [> <path>]\n");
+            printf("          echo <text> [> <path>], id\n");
+        }
+        else if (strcmp(cmd, "id") == 0)
+        {
+            printf("uid=%d gid=%d\n", getuid(), getgid());
         }
         else if (strcmp(cmd, "ls") == 0 || memcmp(cmd, "ls ", 3) == 0)
         {

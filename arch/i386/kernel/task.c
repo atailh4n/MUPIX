@@ -82,6 +82,8 @@ void task_create(void (*entry)(void))
 
     uint8_t *stack_mem = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
     new_task->pid = sched_alloc_pid();
+    new_task->uid = 0; /* kernel tasks run as root */
+    new_task->gid = 0;
     new_task->stack_base = (uint32_t)stack_mem;
     new_task->kernel_stack_top = (uint32_t)stack_mem + TASK_KERNEL_STACK_SIZE;
     new_task->time_slice = 10;
@@ -267,6 +269,14 @@ int task_fork(struct regs *parent_regs)
     child->run_time = 0;
     child->state = TASK_READY;
     child->entry = NULL; // User task, not kernel thread
+
+    /*
+     * Credentials are inherited by fork and kept across exec; only
+     * setuid/setgid change them.  The descriptor was zeroed above, so
+     * copy them explicitly (a kernel parent is root).
+     */
+    child->uid = parent->uid;
+    child->gid = parent->gid;
 
     /*
      * The child gets a private copy of the parent's user pages.  A parent
