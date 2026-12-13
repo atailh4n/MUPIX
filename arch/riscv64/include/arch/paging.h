@@ -1,6 +1,8 @@
 #ifndef __ARCH_RISCV64_PAGING_H
 #define __ARCH_RISCV64_PAGING_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <kernel/types.h>
 
@@ -142,5 +144,17 @@ void paging_destroy_dir(phys_addr_t dir_phys);
  * target address space first (paging_switch).
  */
 void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags);
+
+/*
+ * paging_user_range_ok - Validate a user-supplied buffer
+ *
+ * The Sv39 equivalent of the i386 check: walks the active user root page
+ * by page and requires a present U=1 leaf for the whole range, readable
+ * for a copy-from-user and writable for a copy-to-user.  The range must
+ * stay below USER_TOP (the lower canonical half), checked with the
+ * subtraction form so a wrapped addr + len can never pass.  len == 0 is
+ * trivially valid.  No allocation, no side effects.
+ */
+bool paging_user_range_ok(uintptr_t addr, size_t len, bool write);
 
 #endif /* __ARCH_RISCV64_PAGING_H */

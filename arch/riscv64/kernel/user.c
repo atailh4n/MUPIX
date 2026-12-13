@@ -9,6 +9,7 @@
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
+#include <kernel/syscall.h>
 #include <kernel/task.h>
 
 /*
@@ -91,81 +92,16 @@ void user_fault_task(void)
 }
 
 /*
- * Temporary ecall dispatcher (R6a).  R6b replaces this with the generic
- * syscall layer; the numbers match the i386 table where possible (see
- * arch/user.h).
+ * Called by the trap glue before the generic dispatcher runs an ecall.
+ *
+ * The hello demo finishes through the generic exit syscall, which never
+ * returns, so the idle loop's completion flag has to be recorded here.
+ * The fault demo is signalled by user_task_abort() below.
  */
-void user_syscall(struct trap_frame *f)
+void user_note_syscall(uint32_t number)
 {
-    switch (f->a7)
-    {
-    case SYS_WRITE:
-    {
-        const uint64_t fd = f->a0;
-        const char *buf = (const char *)f->a1;
-        const uint64_t len = f->a2;
-        char tmp[128];
-        uint64_t total = 0;
-
-        if ((fd != 1 && fd != 2) || (uint64_t)buf >= USER_TOP ||
-            len > USER_TOP - (uint64_t)buf)
-        {
-            f->a0 = (uint64_t)-1;
-            break;
-        }
-
-        /*
-         * S-mode may only touch U=1 pages with sstatus.SUM set.  Copy in
-         * bounded chunks, then print with SUM cleared again.
-         */
-        while (total < len)
-        {
-            uint64_t chunk = len - total;
-            uintptr_t old;
-
-            if (chunk > sizeof(tmp))
-                chunk = sizeof(tmp);
-
-            old = arch_user_access_begin();
-            for (uint64_t i = 0; i < chunk; i++)
-                tmp[i] = buf[total + i];
-            arch_user_access_end(old);
-
-            for (uint64_t i = 0; i < chunk; i++)
-                console_putc(tmp[i]);
-            total += chunk;
-        }
-
-        f->a0 = total;
-        break;
-    }
-
-    case SYS_GETPID:
-        f->a0 = sched_get_current() ? sched_get_current()->pid : 0;
-        break;
-
-    case SYS_EXIT:
-    {
-        const int status = (int)f->a0;
-
-        console_puts("[user] exit(");
-        console_putdec((uint64_t)(uint32_t)status);
-        console_puts(") at tick ");
-        console_putdec(sched_get_ticks());
-        console_putc('\n');
-
+    if (number == SYS_EXIT)
         user_demo_done = 1;
-        sched_exit(status);
-        break; /* unreachable */
-    }
-
-    default:
-        f->a0 = (uint64_t)-1;
-        break;
-    }
-
-    /* ecall is 4 bytes on RV64GC (no compressed ecall encoding). */
-    f->sepc += 4;
 }
 
 void user_task_abort(uint64_t cause, uint64_t sepc, uint64_t stval)

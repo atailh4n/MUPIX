@@ -1,0 +1,779 @@
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#include <arch/paging.h>
+#include <arch/user.h>
+
+#include <kernel/config.h>
+#include <kernel/console.h>
+#include <kernel/fd.h>
+#include <kernel/kmsg.h>
+#include <kernel/panic.h>
+#include <kernel/pmm.h>
+#include <kernel/sched.h>
+#include <kernel/syscall.h>
+#include <kernel/task.h>
+#include <kernel/vfs.h>
+
+// Maximum string length to copy from userspace
+#define MAX_USER_STRING 1024
+
+/*
+ * Every user pointer is validated through paging_user_range_ok(), the
+ * single authoritative per-arch check (arch/<arch>/kernel/paging.c).  It
+ * walks the active address space and requires present + user pages for the
+ * whole range, writable ones for copy_to_user().
+ *
+ * An empty range (n == 0) is trivially valid: nothing is accessed.
+ */
+
+/**
+ * copy_from_user - Copy data from userspace to kernel space
+ * @dest: Kernel destination address
+ * @src: User source address
+ * @n: Number of bytes to copy
+ *
+ * Returns: 0 on success, -1 on failure (invalid user address).  Nothing
+ * is copied when the range is rejected.
+ */
+int copy_from_user(void *dest, const void *src, size_t n)
+{
+    if (n == 0)
+        return 0;
+
+    if (!paging_user_range_ok((uintptr_t)src, n, false))
+        return -1;
+
+    const uintptr_t old = arch_user_access_begin();
+    memcpy(dest, src, n);
+    arch_user_access_end(old);
+    return 0;
+}
+
+/**
+ * copy_to_user - Copy data from kernel space to userspace
+ * @dest: User destination address
+ * @src: Kernel source address
+ * @n: Number of bytes to copy
+ *
+ * Returns: 0 on success, -1 on failure.  Nothing is copied when the
+ * range is rejected.
+ */
+int copy_to_user(void *dest, const void *src, size_t n)
+{
+    if (n == 0)
+        return 0;
+
+    if (!paging_user_range_ok((uintptr_t)dest, n, true))
+        return -1;
+
+    const uintptr_t old = arch_user_access_begin();
+    memcpy(dest, src, n);
+    arch_user_access_end(old);
+    return 0;
+}
+
+/**
+ * strncpy_from_user - Copy string from userspace to kernel space
+ * @dest: Kernel destination buffer
+ * @src: Userspace source string
+ * @n: Maximum bytes to copy (including null terminator)
+ *
+ * Validates page by page while walking: a string may end before n, so
+ * checking the whole n range up front would reject valid strings that
+ * end at the edge of a mapping.  Always null-terminates on truncation.
+ *
+ * Returns: Number of bytes copied (including null) on success, -1 on failure
+ */
+int strncpy_from_user(char *dest, const char *src, size_t n)
+{
+    if (n == 0)
+        return -1;
+
+    const uintptr_t base = (uintptr_t)src;
+    uintptr_t checked_page = ~(uintptr_t)0;
+    int result = (int)n;
+
+    /*
+     * One access window for the whole walk.  Page validation only reads
+     * page tables (kernel memory), so it does not need the window itself;
+     * the byte loads from @src do.
+     */
+    const uintptr_t old = arch_user_access_begin();
+
+    for (size_t i = 0; i < n; i++)
+    {
+        /*
+         * Cannot wrap: the first byte at or above the user limit is
+         * rejected, so base + i is checked before it could overflow.
+         */
+        const uintptr_t addr = base + (uintptr_t)i;
+        const uintptr_t page = addr & ~(uintptr_t)0xFFF;
+
+        if (page != checked_page)
+        {
+            if (!paging_user_range_ok(addr, 1, false))
+            {
+                result = -1;
+                goto out;
+            }
+            checked_page = page;
+        }
+
+        dest[i] = src[i];
+
+        if (dest[i] == '\0')
+        {
+            result = (int)(i + 1);
+            goto out;
+        }
+    }
+
+    // Buffer full without finding null terminator
+    dest[n - 1] = '\0';
+    result = (int)n;
+
+out:
+    arch_user_access_end(old);
+    return result;
+}
+
+/* ------------------------------------------------------------------ */
+/* Syscall implementations                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * sys_print - Write a string to the console
+ * Args: a0 = string pointer (a1/a2 were the old color/newline hints and
+ * are ignored, as before)
+ */
+static intptr_t sys_print(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char buf[MAX_USER_STRING];
+
+    // Copy string from userspace with bounds checking
+    const int len = strncpy_from_user(buf, (const char *)a0, MAX_USER_STRING);
+    if (len < 0)
+    {
+        console_puts("sys_print: Invalid user string"); console_putc('\n');
+        return -1;
+    }
+    console_puts(buf);
+    return 0;
+}
+
+/** sys_clear - Clear the screen (platform hook) */
+static intptr_t sys_clear(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    arch_syscall_clear_console();
+    return 0;
+}
+
+/** sys_yield - Yield CPU to next process */
+static intptr_t sys_yield(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    task_yield();
+    return 0;
+}
+
+/**
+ * sys_fork - Create a new process
+ *
+ * The arch glue publishes the parent's saved user registers in
+ * task->user_regs for the duration of the syscall; task_fork() copies that
+ * frame into the child (see arch/i386/kernel/task.c).  Architectures
+ * without a fork implementation return -1.
+ */
+static intptr_t sys_fork(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const task_t *current = task_get_current();
+    const int ret = task_fork(current ? current->user_regs : NULL);
+    if (ret < 0)
+    {
+        console_puts("sys_fork: Failed"); console_putc('\n');
+        return -1;
+    }
+    return ret;
+}
+
+/** sys_execve - Execute a new program (a0 = path, a1 = argv, a2 = envp) */
+static intptr_t sys_execve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    char path_buf[256];
+
+    // Copy path from userspace
+    if (strncpy_from_user(path_buf, (const char *)a0, sizeof(path_buf)) < 0)
+    {
+        console_puts("sys_execve: Invalid path"); console_putc('\n');
+        return -1;
+    }
+
+    /*
+     * argv/envp are passed through unvalidated on purpose: task_execve()
+     * does not dereference them today (see the documentation there).
+     * Whoever starts consuming them must validate them first.
+     */
+    return task_execve(path_buf, (char *const *)a1, (char *const *)a2);
+}
+
+/** sys_exit - Terminate current process (a0 = exit status) */
+static intptr_t sys_exit(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const int status = (int)a0;
+    console_puts("Process exiting with status: "); console_putc('\n');
+    console_put_hex((uintptr_t)status);
+    task_exit(status);
+    // task_exit should never return
+    panic("sys_exit returned");
+    return -1;
+}
+
+/** sys_getpid - Get current process ID */
+static intptr_t sys_getpid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const task_t *current = task_get_current();
+    return current ? (intptr_t)current->pid : 0; // Kernel task has PID 0
+}
+
+/** sys_sleep - Sleep for n ticks (a0 = ticks) */
+static intptr_t sys_sleep(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    sched_sleep((uint32_t)a0);
+    return 0;
+}
+
+/** sys_reboot - Reboot the system */
+static intptr_t sys_reboot(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    console_puts("System rebooting..."); console_putc('\n');
+    arch_syscall_reboot();
+    return 0;
+}
+
+/**
+ * sys_shutdown - Power the system off
+ *
+ * Returns -1 when the platform cannot shut down, so the shell can report
+ * it instead of hanging.
+ */
+static intptr_t sys_shutdown(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    console_puts("System shutting down..."); console_putc('\n');
+    arch_syscall_shutdown();
+
+    /* Only reached when the platform has no usable shutdown path. */
+    return -1;
+}
+
+/**
+ * sys_wait - Wait for a child process to exit
+ * Args: a0 = pointer to status (or NULL)
+ * Returns: PID of exited child, or -1 if no child
+ */
+static intptr_t sys_wait(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    int kstatus = 0;
+    int pid;
+
+    /*
+     * Validate the status pointer BEFORE reaping: a bad pointer must not
+     * lose the child's exit status (or the child itself).
+     */
+    if (a0 != 0 && !paging_user_range_ok(a0, sizeof(int), true))
+        return -1;
+
+    do
+    {
+        pid = sched_wait_child(&kstatus);
+    } while (pid == -2);
+
+    if (pid >= 0 && a0 != 0)
+    {
+        if (copy_to_user((void *)a0, &kstatus, sizeof(int)) < 0)
+            return -1;
+    }
+
+    return pid;
+}
+
+/**
+ * sys_dmesg - Read the kernel log ring buffer
+ * Args: a0 = user buffer, a1 = capacity
+ * Returns: number of bytes copied (including terminator) or -1 on error
+ */
+static intptr_t sys_dmesg(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char *ubuf = (char *)a0;
+    int cap = (int)a1;
+
+#if !CONFIG_KMSG
+    (void)ubuf; (void)cap;
+    return -1;
+#else
+    if (!ubuf || cap <= 1)
+        return -1;
+
+    static char kbuf[KMSG_CAPACITY + 1];
+
+    /* Never hand kmsg_read() more than kbuf can hold. */
+    size_t want = (size_t)cap;
+    if (want > KMSG_CAPACITY)
+        want = KMSG_CAPACITY;
+
+    const size_t n = kmsg_read(kbuf, want, NULL);
+    kbuf[n] = '\0'; // kmsg_read() skips this when n == cap
+
+    /* Validate the range actually delivered, not the huge requested cap. */
+    if (!paging_user_range_ok(a0, n + 1, true))
+        return -1;
+
+    if (copy_to_user(ubuf, kbuf, n + 1) < 0)
+        return -1;
+
+    return (intptr_t)n;
+#endif
+}
+
+/**
+ * sys_read - Read one key
+ * Args: a0 = destination buffer, a1 = size (must be >= 1)
+ * Returns: 1 on success, -1 on error (including no input source)
+ */
+static intptr_t sys_read(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char *buf = (char *)a0;
+    const int max = (int)a1;
+
+    if (!buf || max <= 0)
+        return -1;
+
+    /* Reject a bad destination before consuming a key. */
+    if (!paging_user_range_ok(a0, 1, true))
+        return -1;
+
+    char c = 0;
+    for (;;)
+    {
+        const int got = arch_syscall_getchar();
+        if (got < 0)
+            return -1; // no input source on this platform
+        if (got > 0)
+        {
+            c = (char)got;
+            break;
+        }
+        task_yield();
+    }
+
+    /* No raw dereference: the range is validated again at store time. */
+    if (copy_to_user(buf, &c, 1) < 0)
+        return -1;
+    return 1;
+}
+
+/*
+ * File descriptors are object handles in the current process's handle
+ * table.  A handle value is (generation << 16) | slot, so descriptors are
+ * NOT sequential and are only meaningful to the process that owns them:
+ * userspace must test fd < 0 and pass the value back unchanged.  After
+ * 32767 reuses of one slot the int cast turns negative; widening the
+ * encoding is a later extension.
+ *
+ * This layer only validates/copies user arguments and forwards to fd_*
+ * (kernel/fs/fd.c), which owns descriptor lifetime and VFS access.
+ */
+static intptr_t sys_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char path[256];
+    uint32_t flags = (uint32_t)a1;
+
+    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
+        return -1;
+
+    /* No flags means read-only, the only mode the read-only VFS needs. */
+    if (flags == 0)
+        flags = VFS_O_RDONLY;
+
+    return fd_open(path, flags);
+}
+
+static intptr_t sys_readfd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    const int fd = (int)a0;
+    void *buf = (void *)a1;
+    const int len = (int)a2;
+    size_t done = 0;
+
+    if (fd <= 0 || !buf || len <= 0)
+        return -1;
+
+    /*
+     * Validate the whole destination once; fd_read() then fills it
+     * directly (the kernel can write user pages in ring 0).
+     */
+    if (!paging_user_range_ok(a1, (uint32_t)len, true))
+        return -1;
+
+    if (fd_read(fd, buf, (size_t)len, &done) < 0)
+        return -1;
+
+    return (intptr_t)done;
+}
+
+static intptr_t sys_writefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    const int fd = (int)a0;
+    const char *buf = (const char *)a1;
+    const int len = (int)a2;
+    char tmp[256];
+    size_t done = 0;
+
+    if (!buf || len <= 0)
+        return -1;
+
+    /* fds 1 and 2 stay the console special cases: write raw bytes. */
+    if (fd == 1 || fd == 2)
+    {
+        int total = 0;
+
+        /* Validate the whole readable range once, then stream it in
+         * bounded chunks through tmp; the full length is written. */
+        if (!paging_user_range_ok(a1, (uint32_t)len, false))
+            return -1;
+
+        while (total < len)
+        {
+            int chunk = len - total;
+
+            if (chunk > (int)sizeof(tmp))
+                chunk = (int)sizeof(tmp);
+
+            if (copy_from_user(tmp, buf + total, (size_t)chunk) < 0)
+                return total > 0 ? total : -1;
+
+            for (int i = 0; i < chunk; i++)
+                console_putc(tmp[i]);
+            total += chunk;
+        }
+
+        return total;
+    }
+
+    if (fd <= 0 || !paging_user_range_ok(a1, (uint32_t)len, false))
+        return -1;
+
+    if (fd_write(fd, buf, (size_t)len, &done) < 0)
+        return -1;
+
+    return (intptr_t)done;
+}
+
+static intptr_t sys_closefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return fd_close((int)a0);
+}
+
+/**
+ * sys_readdir - Read one directory entry
+ * Args: a0 = fd, a1 = name buffer, a2 = capacity
+ * Returns: 0 on success, -1 at the end of the directory or on error
+ */
+static intptr_t sys_readdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    const int fd = (int)a0;
+    char *uname = (char *)a1;
+    int cap = (int)a2;
+    char name[VFS_NAME_MAX + 1];
+    size_t len;
+
+    if (fd <= 0 || !uname || cap <= 0)
+        return -1;
+    if ((uint32_t)cap > sizeof(name))
+        cap = (int)sizeof(name);
+
+    /* Validate before consuming an entry so a bad pointer cannot skip one. */
+    if (!paging_user_range_ok(a1, (uint32_t)cap, true))
+        return -1;
+
+    if (fd_readdir(fd, name, (size_t)cap) < 0)
+        return -1;
+
+    len = strlen(name) + 1;
+    if (copy_to_user(uname, name, len) < 0)
+        return -1;
+    return 0;
+}
+
+/**
+ * sys_stat - Stat a path
+ * Args: a0 = path, a1 = struct mupix_stat *
+ * Returns: 0 on success, -1 on error
+ */
+static intptr_t sys_stat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char path[256];
+    struct mupix_stat st;
+
+    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
+        return -1;
+    if (!paging_user_range_ok(a1, sizeof(st), true))
+        return -1;
+    if (fd_stat_path(path, &st) < 0)
+        return -1;
+    if (copy_to_user((void *)a1, &st, sizeof(st)) < 0)
+        return -1;
+    return 0;
+}
+
+static intptr_t sys_unlink(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char path[256];
+
+    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
+        return -1;
+    return fd_unlink_path(path);
+}
+
+/*
+ * mkdir(path): the mode argument is not part of this ABI yet.  FAT32 has
+ * no permission bits, so there is nothing to forward; a1 is ignored.
+ */
+static intptr_t sys_mkdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char path[256];
+
+    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
+        return -1;
+    return fd_mkdir_path(path);
+}
+
+/*
+ * Credentials: the task carries only an effective uid/gid (see sched.h).
+ * setuid/setgid follow the simplified rule in sched_task_setuid/gid:
+ * root may set anything, anyone else may only re-set their own value, so
+ * dropping from 0 is irreversible.
+ */
+static intptr_t sys_getuid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const task_t *current = task_get_current();
+    return current ? (intptr_t)current->uid : 0;
+}
+
+static intptr_t sys_getgid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const task_t *current = task_get_current();
+    return current ? (intptr_t)current->gid : 0;
+}
+
+static intptr_t sys_setuid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    task_t *current = task_get_current();
+    if (!current)
+        return -1;
+    return sched_task_setuid(current, (uint32_t)a0);
+}
+
+static intptr_t sys_setgid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    task_t *current = task_get_current();
+    if (!current)
+        return -1;
+    return sched_task_setgid(current, (uint32_t)a0);
+}
+
+static intptr_t sys_ps(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                       uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    sched_dump();
+    return 0;
+}
+
+static void meminfo_put_dec(uint32_t value)
+{
+    char buf[10];
+    int i = 0;
+
+    if (value == 0)
+    {
+        console_putc('0');
+        return;
+    }
+
+    while (value > 0 && i < (int)sizeof(buf))
+    {
+        buf[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0)
+        console_putc(buf[--i]);
+}
+
+static intptr_t sys_meminfo(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const pmm_stats_t stats = pmm_get_stats();
+
+    console_puts("Physical memory limit: ");
+    console_put_hex((uintptr_t)pmm_max_phys());
+    console_puts("\n");
+
+    console_puts("Total frames: ");
+    meminfo_put_dec((uint32_t)stats.total_frames);
+    console_puts("\n");
+
+    console_puts("Used frames:  ");
+    meminfo_put_dec((uint32_t)stats.used_frames);
+    console_puts("\n");
+
+    console_puts("Free frames:  ");
+    meminfo_put_dec((uint32_t)stats.free_frames);
+    console_puts(" (");
+    meminfo_put_dec((uint32_t)((stats.free_frames * PMM_FRAME_SIZE) / 1024));
+    console_puts(" KiB)\n");
+
+    /* Only mention the unmanaged tail when there actually is one. */
+    if (stats.unmanaged_bytes > 0)
+    {
+        console_puts("Unmanaged:    ");
+        meminfo_put_dec((uint32_t)(stats.unmanaged_bytes / 1024));
+        console_puts(" KiB (above the direct map)\n");
+    }
+
+    return 0;
+}
+
+// Syscall table - index = syscall number
+static const syscall_fn_t syscall_table[] = {
+    NULL,           // 0  - invalid
+    sys_print,      // 1  - print string
+    sys_clear,      // 2  - clear screen
+    sys_yield,      // 3  - yield CPU
+    sys_fork,       // 4  - fork process
+    sys_exit,       // 5  - exit process
+    sys_execve,     // 6  - exec new program
+    sys_getpid,     // 7  - get process ID
+    sys_sleep,      // 8  - sleep for ticks
+    sys_reboot,     // 9  - reboot system
+    sys_wait,       // 10 - wait for child process
+    sys_read,       // 11 - read userspace
+    sys_dmesg,      // 12 - read kernel log ring buffer
+    sys_open,       // 13 - open file
+    sys_readfd,     // 14 - read file descriptor
+    sys_writefd,    // 15 - write file descriptor
+    sys_closefd,    // 16 - close file descriptor
+    sys_ps,         // 17 - process listing
+    sys_meminfo,    // 18 - memory information
+    sys_readdir,    // 19 - read a directory entry
+    sys_stat,       // 20 - stat a path
+    sys_unlink,     // 21 - remove a file
+    sys_mkdir,      // 22 - create a directory
+    sys_getuid,     // 23 - effective user id
+    sys_getgid,     // 24 - effective group id
+    sys_setuid,     // 25 - set effective user id
+    sys_setgid,     // 26 - set effective group id
+    sys_shutdown,   // 27 - power off
+};
+
+#define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))
+
+/**
+ * syscall_dispatch - Main syscall entry point (arch independent)
+ * @number: syscall number
+ * @args:   six machine-word arguments
+ */
+intptr_t syscall_dispatch(uint32_t number, uintptr_t args[6])
+{
+    // Validate syscall number
+    if (number >= NUM_SYSCALLS || syscall_table[number] == NULL)
+    {
+        console_puts("[ERROR] Unknown syscall: ");
+        console_put_hex((uintptr_t)number);
+        console_puts(" called from process ");
+
+        const task_t *current = task_get_current();
+        if (current)
+            console_put_hex((uintptr_t)current->pid);
+
+        console_putc('\n');
+        return -1;
+    }
+
+    // Call the syscall implementation
+    return syscall_table[number](args[0], args[1], args[2],
+                                 args[3], args[4], args[5]);
+}

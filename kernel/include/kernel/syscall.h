@@ -1,0 +1,100 @@
+#ifndef KERNEL_SYSCALL_H
+#define KERNEL_SYSCALL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * Generic syscall layer.
+ *
+ * The numbers and the user-visible ABI are fixed: a syscall number selects
+ * a handler and up to six machine-word arguments are passed positionally.
+ * Each architecture only translates its trap frame into this convention:
+ *
+ *   i386   : number in eax, args in ebx/ecx/edx/esi/edi/ebp, result in eax
+ *   riscv64: number in a7,  args in a0..a5,                 result in a0
+ *
+ * Nothing below the arch glue knows about registers or trap frames.
+ */
+
+/*
+ * Syscall numbers.  These are ABI: do not renumber an entry, only append.
+ * 0 is reserved as the invalid number.
+ */
+#define SYS_INVALID  0
+#define SYS_PRINT    1
+#define SYS_CLEAR    2
+#define SYS_YIELD    3
+#define SYS_FORK     4
+#define SYS_EXIT     5
+#define SYS_EXECVE   6
+#define SYS_GETPID   7
+#define SYS_SLEEP    8
+#define SYS_REBOOT   9
+#define SYS_WAIT     10
+#define SYS_READ     11
+#define SYS_DMESG    12
+#define SYS_OPEN     13
+#define SYS_READFD   14
+#define SYS_WRITEFD  15
+#define SYS_CLOSEFD  16
+#define SYS_PS       17
+#define SYS_MEMINFO  18
+#define SYS_READDIR  19
+#define SYS_STAT     20
+#define SYS_UNLINK   21
+#define SYS_MKDIR    22
+#define SYS_GETUID   23
+#define SYS_GETGID   24
+#define SYS_SETUID   25
+#define SYS_SETGID   26
+#define SYS_SHUTDOWN 27
+
+/** Syscall handler: six machine-word arguments, machine-word result. */
+typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                 uintptr_t a3, uintptr_t a4, uintptr_t a5);
+
+/**
+ * syscall_dispatch - Run syscall @number with @args
+ *
+ * Validates @number against the table (an unknown number prints one line
+ * and returns -1) and calls the handler.  The arch trap glue advances the
+ * saved program counter; this function never touches a trap frame.
+ */
+intptr_t syscall_dispatch(uint32_t number, uintptr_t args[6]);
+
+/*
+ * User-space copy helpers.  Every pointer is validated against the active
+ * address space before anything is accessed; on architectures where
+ * supervisor code needs an explicit window to touch user pages (riscv64
+ * sstatus.SUM) the arch user-access hooks bracket the access.
+ */
+int copy_from_user(void *dest, const void *src, size_t n);
+int copy_to_user(void *dest, const void *src, size_t n);
+int strncpy_from_user(char *dest, const char *src, size_t n);
+
+/*
+ * Arch hooks for operations that are genuinely platform-specific.  They
+ * are implemented per architecture (arch/<arch>/kernel/syscall.c); the
+ * generic layer only decides when to call them.
+ */
+
+/** Clear the console (VGA on i386; a no-op where the console cannot clear). */
+void arch_syscall_clear_console(void);
+
+/** Reset the machine.  Does not return on a working platform. */
+void arch_syscall_reboot(void);
+
+/** Power the machine off.  Returns only if the platform cannot do it. */
+void arch_syscall_shutdown(void);
+
+/**
+ * Read one console character.
+ *
+ * Returns the character (> 0), 0 when no input is pending, or -1 when the
+ * platform has no input source at all (the read syscall then fails instead
+ * of spinning forever).
+ */
+int arch_syscall_getchar(void);
+
+#endif /* KERNEL_SYSCALL_H */

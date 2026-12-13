@@ -1,8 +1,8 @@
 /*
  * First riscv64 userland artifact (R6a).
  *
- * Runs at USER_CODE_VA (0x10000) in U-mode and uses the temporary
- * ecall ABI from arch/user.h:
+ * Runs at USER_CODE_VA (0x10000) in U-mode and uses the generic syscall
+ * ABI (number in a7, arguments in a0..a2, result in a0):
  *   a7 = 15  write(fd, buf, len)
  *   a7 =  7  getpid()
  *   a7 =  5  exit(status)

@@ -86,6 +86,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/timer.o \
 	arch/riscv64/kernel/trap.o \
 	arch/riscv64/kernel/trap_entry.o \
+	arch/riscv64/kernel/syscall.o \
 	arch/riscv64/drivers/virtio_mmio.o \
 	arch/riscv64/drivers/virtio_blk.o
 endif
@@ -103,6 +104,7 @@ KERNEL_OBJS = \
 	kernel/object/object.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
+	kernel/syscall/syscall.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
@@ -124,6 +126,7 @@ KERNEL_OBJS = \
 	kernel/object/object.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
+	kernel/syscall/syscall.o \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
 	kernel/fs/fat32_vfs.o \

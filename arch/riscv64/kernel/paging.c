@@ -641,3 +641,50 @@ void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
     l0[L0_INDEX(vaddr)] = make_pte(paddr, flags | PTE_V | PTE_U | PTE_A | PTE_D);
     tlb_flush();
 }
+
+/*
+ * Validate a user-supplied range against the active Sv39 root.  Mirrors
+ * the i386 check (arch/i386/kernel/paging.c): the whole range must be in
+ * the lower canonical half, every page must be a present U=1 leaf, and a
+ * write needs W (R is required for any access; W implies R on RISC-V).
+ * Non-leaf entries must not be 2 MiB or 1 GiB user leaves: user mappings
+ * are created 4 KiB at a time by map_user_page().
+ */
+bool paging_user_range_ok(uintptr_t addr, size_t len, bool write)
+{
+    if (len == 0)
+        return true;
+
+    if (addr >= USER_TOP || len > (size_t)(USER_TOP - addr))
+        return false;
+
+    uint64_t *l2 = this_cpu()->page_dir;
+    if (!l2)
+        return false;
+
+    const uintptr_t last = addr + len - 1;
+
+    for (uintptr_t page = addr & ~(uintptr_t)0xFFF;; page += 0x1000)
+    {
+        const uint64_t e2 = l2[L2_INDEX(page)];
+        if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
+            return false;
+
+        const uint64_t e1 = table_at(PTE_PA(e2))[L1_INDEX(page)];
+        if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+            return false;
+
+        const uint64_t e0 = table_at(PTE_PA(e1))[L0_INDEX(page)];
+        if (!(e0 & PTE_V) || !(e0 & PTE_U))
+            return false;
+        if (!(e0 & PTE_R))
+            return false;
+        if (write && !(e0 & PTE_W))
+            return false;
+
+        if (page >= (last & ~(uintptr_t)0xFFF))
+            break;
+    }
+
+    return true;
+}

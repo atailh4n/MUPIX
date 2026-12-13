@@ -90,6 +90,26 @@ task_t *task_get_current(void)
 }
 
 /*
+ * fork()/execve() need a user-frame clone and an ELF64 loader, which the
+ * riscv64 bring-up does not have yet (R6c).  The generic syscall table
+ * still references both, so they fail cleanly instead of breaking the
+ * link.  The demo user programs only use write/getpid/exit.
+ */
+int task_fork(struct regs *parent_regs)
+{
+    (void)parent_regs;
+    return -1;
+}
+
+int task_execve(const char *path, char *const argv[], char *const envp[])
+{
+    (void)path;
+    (void)argv;
+    (void)envp;
+    return -1;
+}
+
+/*
  * task_handle_table - Current task's object handle table, created on demand
  *
  * A task gets exactly one table for its lifetime; exec keeps it and only

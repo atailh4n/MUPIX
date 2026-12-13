@@ -5,6 +5,7 @@
 #include <arch/timer.h>
 #include <arch/user.h>
 #include <kernel/panic.h>
+#include <kernel/syscall.h>
 
 extern void trap_entry(void);
 extern uint64_t boot_hartid;
@@ -98,9 +99,27 @@ void trap_handler(struct trap_frame *f)
         switch (code)
         {
         case EXC_ECALL_U:
-            /* Temporary R6a dispatcher; R6b replaces it. */
-            user_syscall(f);
+        {
+            /*
+             * Syscall ABI: number in a7, arguments in a0..a5, result in
+             * a0.  The generic dispatcher owns the table and the
+             * implementations; this glue only moves the frame.
+             */
+            uintptr_t args[6] = {
+                (uintptr_t)f->a0, (uintptr_t)f->a1, (uintptr_t)f->a2,
+                (uintptr_t)f->a3, (uintptr_t)f->a4, (uintptr_t)f->a5,
+            };
+
+            /* The demo completion signal lives with the demo (exit never
+             * returns, so it cannot be recorded after the dispatch). */
+            user_note_syscall((uint32_t)f->a7);
+
+            f->a0 = (uint64_t)syscall_dispatch((uint32_t)f->a7, args);
+
+            /* ecall is 4 bytes on RV64GC (no compressed ecall encoding). */
+            f->sepc += 4;
             return;
+        }
 
         case EXC_INSTRUCTION_PAGE_FAULT:
         case EXC_LOAD_PAGE_FAULT:

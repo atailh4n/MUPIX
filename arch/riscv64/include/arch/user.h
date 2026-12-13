@@ -6,11 +6,12 @@
 #include <arch/trap.h>
 
 /*
- * Minimal riscv64 userland support (R6a).
+ * Minimal riscv64 userland support.
  *
- * This is the first user-mode bring-up: one hand-written user program per
- * address space, a tiny temporary ecall dispatcher and the SUM-based user
- * copy.  ELF64 loading, fork/exec and the generic syscall layer are R6b/R6c.
+ * First user-mode bring-up: one hand-written user program per address
+ * space, the SUM-based user copy and the demo tasks.  Syscalls go through
+ * the generic dispatcher (kernel/syscall/syscall.c); ELF64 loading,
+ * fork/exec and real userland are R6c.
  */
 
 /*
@@ -25,27 +26,13 @@
 #define USER_STACK_TOP (USER_STACK_VA + 0x1000ULL)
 
 /*
- * Temporary syscall numbers.  They match the i386 table where the
- * operation exists there, so R6b can replace this dispatcher without
- * renumbering the user ABI:
- *   a7 = 15  write(fd, buf, len)  (i386 sys_writefd)
- *   a7 =  5  exit(status)        (i386 sys_exit)
- *   a7 =  7  getpid()            (i386 sys_getpid)
- * Arguments are a0..a2, the result returns in a0.
- */
-#define SYS_WRITE  15
-#define SYS_EXIT   5
-#define SYS_GETPID 7
-
-/*
  * SUM handling.  S-mode may only touch U=1 pages while sstatus.SUM is
  * set, so every copy from a user buffer brackets the access with these.
  * Both return/restore the previous state; interrupts are disabled inside
  * the trap handler, so nothing else can change sstatus in between.
  *
- * NOTE for R6b: the generic copy_from_user/copy_to_user must use these on
- * riscv64 (in addition to validating the range against the user address
- * space).
+ * The generic copy_from_user/copy_to_user/strncpy_from_user call these
+ * (in addition to validating the range against the user address space).
  */
 static inline uintptr_t arch_user_access_begin(void)
 {
@@ -87,12 +74,11 @@ extern volatile int user_demo_done;
 extern volatile int user_fault_done;
 
 /*
- * Temporary ecall dispatcher, called from trap_handler for scause 8
- * (ecall from U-mode).  Returns with f->sepc advanced, except for exit
- * which terminates the task and schedules away.
+ * Called by the trap glue before the generic dispatcher runs an ecall.
+ * Records the demo completion signal for syscalls that never return
+ * (exit); keeps the demo bookkeeping in this file.
  */
-struct trap_frame;
-void user_syscall(struct trap_frame *f);
+void user_note_syscall(uint32_t number);
 
 /*
  * Terminate the current user task from a trap it cannot recover from.
