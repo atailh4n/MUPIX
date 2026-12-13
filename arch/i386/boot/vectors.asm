@@ -29,6 +29,8 @@ common_interrupt_handler:
     mov ax, 0x10        ; Kernel data segment
     mov ds, ax
     mov es, ax
+    mov ax, 0x38        ; Per-CPU data segment (restored by pop fs)
+    mov fs, ax
 
     push esp            ; Pass struct regs* r as parameter
     extern interrupt_handler

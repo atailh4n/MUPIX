@@ -38,11 +38,14 @@ ARCH_OBJS = \
 	arch/i386/boot/vectors.o \
 	arch/i386/boot/syscall_entry.o \
 	arch/i386/boot/switch.o \
+	arch/i386/boot/ap_trampoline.o \
 	arch/i386/kernel/arch_init.o \
+	arch/i386/kernel/percpu.o \
 	arch/i386/kernel/gdt.o \
 	arch/i386/kernel/idt.o \
 	arch/i386/kernel/paging.o \
 	arch/i386/kernel/mmio.o \
+	arch/i386/kernel/smp.o \
 	arch/i386/kernel/syscall.o \
 	arch/i386/kernel/task.o \
 	arch/i386/acpi/acpi.o \

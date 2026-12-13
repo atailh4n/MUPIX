@@ -17,4 +17,13 @@ void apic_init(void);
 /** apic_enabled - true when interrupts are delivered through the APIC. */
 bool apic_enabled(void);
 
+struct madt_info;
+
+/**
+ * apic_madt_info - Parsed MADT information, or NULL when the APIC path is
+ * not active.  Valid after apic_init(); the data is a plain copy, so it
+ * does not keep any ACPI table mapped.
+ */
+const struct madt_info *apic_madt_info(void);
+
 #endif // ARCH_APIC_H

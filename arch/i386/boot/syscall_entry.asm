@@ -17,7 +17,9 @@ isr_syscall:
     mov ax, 0x10    ; Kernel data segment
     mov ds, ax
     mov es, ax
+    mov ax, 0x38    ; Per-CPU data segment (user fs restored by pop fs)
     mov fs, ax
+    mov ax, 0x10
     mov gs, ax
 
     push esp        ; Pass pointer to registers to syscall_handler

@@ -34,6 +34,11 @@ struct acpi_info
     uint16_t smi_cmd;
     uint8_t acpi_enable;
 
+    /* ACPI power-management timer: a fixed 3.579545 MHz free counter. */
+    bool pm_timer_supported;
+    uint16_t pm_timer_port;
+    bool pm_timer_32bit;
+
     bool reset_supported;
     uint8_t reset_space;      /* ACPI_GAS_* */
     uint8_t reset_bit_width;
@@ -54,6 +59,15 @@ int acpi_init(void);
 
 /** acpi_get_info - Descriptor filled by acpi_init(); never NULL. */
 const struct acpi_info *acpi_get_info(void);
+
+/**
+ * acpi_pm_timer_read - Current ACPI PM timer value, or 0 when absent.
+ *
+ * The counter runs at exactly 3.579545 MHz (ACPI spec), so it is a
+ * reliable, interrupt-independent time source for short delays.  It is
+ * masked to 24 bits unless the FADT advertises a 32-bit counter.
+ */
+uint32_t acpi_pm_timer_read(void);
 
 /**
  * acpi_find_table - Locate an enumerated table by 4-byte signature.

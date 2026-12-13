@@ -47,10 +47,20 @@ struct tss_entry {
     uint16_t iomap_base;
 } __attribute__((packed));
 
+struct cpu;
+
 void gdt_init();
-void gdt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
+void gdt_set_gate(struct gdt_entry *gdt, int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
 void tss_set_stack(uint32_t stack);
 void ldt_init();
 void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
+
+/*
+ * Per-CPU GDT/TSS support.  gdt_build_cpu() fills a CPU's descriptor
+ * (called on the BSP before an AP starts); gdt_load_cpu() loads it, sets
+ * %fs to the per-CPU selector and installs the TSS on the executing CPU.
+ */
+void gdt_build_cpu(struct cpu *c);
+void gdt_load_cpu(struct cpu *c);
 
 #endif

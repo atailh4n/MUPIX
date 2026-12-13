@@ -118,9 +118,12 @@ gdt_flush:
     mov ax, 0x10
     mov ds, ax
     mov es, ax
-    mov fs, ax
     mov gs, ax
     mov ss, ax
+    ; %fs carries the per-CPU data selector (GDT entry 7).  Each CPU's
+    ; GDT maps it to its own struct cpu, so 0x38 is the same everywhere.
+    mov ax, 0x38
+    mov fs, ax
     jmp 0x08:.flush
 .flush:
     ret

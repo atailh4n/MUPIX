@@ -8,6 +8,8 @@
 #include <arch/ata.h>
 #include <arch/acpi.h>
 #include <arch/apic.h>
+#include <arch/percpu.h>
+#include <arch/smp.h>
 #include <arch/mmio.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -37,6 +39,9 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     multiboot_info_t *mb_info = (multiboot_info_t *)phys_to_virt(mb_info_phys);
 
+    /* Per-CPU descriptors must exist before the BSP GDT is built. */
+    percpu_init();
+
     gdt_init();
     idt_init();
 
@@ -53,6 +58,19 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     if (!memmap_built)
         panic("arch_init: Failed to build memory map");
 
+    /*
+     * Reserve the AP trampoline page (0x8000) before pmm_init() carves
+     * its early frame pool: the PMM allocates from the lowest frames
+     * first, so a later pmm_mark_used() could not undo an allocation
+     * that already handed this page out.
+     */
+    if (memmap.reserved_count >= PMM_MAX_RESERVED)
+        panic("arch_init: no room to reserve the AP trampoline page");
+
+    reserved[memmap.reserved_count].start = AP_TRAMPOLINE_ADDR;
+    reserved[memmap.reserved_count].end = AP_TRAMPOLINE_ADDR + PMM_FRAME_SIZE;
+    memmap.reserved_count++;
+
     pmm_init(&memmap);
 
     paging_init(&memmap);
@@ -68,6 +86,8 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     acpi_init();
 
     apic_init();
+
+    smp_init();
 
     kmalloc_init(KMALLOC_DEFAULT_SIZE);
 

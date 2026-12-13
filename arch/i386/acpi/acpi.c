@@ -344,6 +344,20 @@ static void acpi_parse_fadt(uint32_t phys, uint32_t *dsdt_out)
         acpi_info.smi_cmd = (uint16_t)smi;
     acpi_info.acpi_enable = fadt_u8(f, len, 52);
 
+    /*
+     * PM timer: legacy PM_TMR_BLK is a 32-bit I/O port at offset 76
+     * (the GAS version is X_PM_TMR_BLK at 172, only in newer tables).
+     * FLAGS bit 8 (TMR_VAL_EXT) says the counter is 32-bit wide.
+     */
+    const uint32_t pmt = fadt_u32(f, len, 76);
+    if (pmt != 0 && pmt <= 0xFFFF)
+    {
+        acpi_info.pm_timer_port = (uint16_t)pmt;
+        acpi_info.pm_timer_supported = true;
+        acpi_info.pm_timer_32bit =
+            (fadt_u32(f, len, 112) & (1u << 8)) != 0;
+    }
+
     /* Reset register: a 12-byte GAS at 116, value at 128. */
     if (len >= 129)
     {
@@ -525,6 +539,15 @@ int acpi_init(void)
 const struct acpi_info *acpi_get_info(void)
 {
     return &acpi_info;
+}
+
+uint32_t acpi_pm_timer_read(void)
+{
+    if (!acpi_info.pm_timer_supported)
+        return 0;
+
+    const uint32_t v = inl(acpi_info.pm_timer_port);
+    return acpi_info.pm_timer_32bit ? v : (v & 0xFFFFFFu);
 }
 
 void *acpi_find_table(const char signature[4])

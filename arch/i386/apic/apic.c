@@ -19,10 +19,16 @@
  */
 
 static bool apic_active;
+static struct madt_info apic_madt;
 
 bool apic_enabled(void)
 {
     return apic_active;
+}
+
+const struct madt_info *apic_madt_info(void)
+{
+    return apic_active ? &apic_madt : 0;
 }
 
 static void apic_put_dec(uint32_t value)
@@ -83,6 +89,9 @@ void apic_init(void)
         apic_fallback("no IOAPIC in MADT");
         return;
     }
+
+    /* Kept for smp_init(): the MADT pointer itself is temporary. */
+    apic_madt = info;
 
     /*
      * Switch with interrupts off: no handler may observe a half-routed

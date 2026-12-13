@@ -31,6 +31,33 @@
  */
 int lapic_init(uint32_t madt_base);
 
+/**
+ * lapic_init_ap - Enable and mask the executing AP's local APIC
+ *
+ * The LAPIC page is already mapped by the BSP (every CPU sees its own
+ * LAPIC at the same physical address), so this only configures this
+ * CPU's registers: TPR 0, every LVT masked (the timer stays masked in
+ * 7b), SVR enable.  Returns 0 on success, -1 when the BSP never mapped
+ * the page.
+ */
+int lapic_init_ap(void);
+
+/**
+ * lapic_send_init - Send an INIT IPI to @apic_id (delivery mode 5)
+ *
+ * Waits for the delivery-status bit to clear, with a bounded spin.
+ * Returns 0 when the IPI was accepted, -1 on timeout/no LAPIC.
+ */
+int lapic_send_init(uint32_t apic_id);
+
+/**
+ * lapic_send_sipi - Send a STARTUP IPI (delivery mode 6) with @vector
+ *
+ * The AP starts at CS:IP = (@vector << 8):0.  Same bounded wait as
+ * lapic_send_init().
+ */
+int lapic_send_sipi(uint32_t apic_id, uint8_t vector);
+
 /** lapic_disable - Clear the LAPIC software-enable bit (fall back to PIC). */
 void lapic_disable(void);
 
