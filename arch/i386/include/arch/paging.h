@@ -93,6 +93,29 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
 bool paging_user_range_ok(uint32_t addr, size_t len, bool write);
 
 /**
+ * paging_user_range_free - Check that a user range is entirely unmapped
+ * @addr: user virtual address (page aligned by the caller)
+ * @len: number of bytes
+ *
+ * Like paging_user_range_ok() but requires the opposite: the whole range
+ * must stay below KERNEL_VIRT_BASE and every page must have no present
+ * PTE.  Used by shm_map() before installing shared pages.
+ */
+bool paging_user_range_free(uint32_t addr, size_t len);
+
+/**
+ * paging_user_unmap_range - Clear user PTEs for [vaddr, vaddr+len)
+ * @dir_phys: address space, or 0 for the kernel directory
+ * @vaddr: page-aligned start
+ * @len: number of bytes
+ *
+ * Clears present leaf PTEs (never the page-table frames) and invalidates
+ * the TLB for the pages when @dir_phys is the active directory.  Used by
+ * shm_unmap() and by task_release_mappings() before a directory is freed.
+ */
+void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len);
+
+/**
  * paging_kernel_dir_phys - Physical address of the kernel page directory
  */
 phys_addr_t paging_kernel_dir_phys(void);

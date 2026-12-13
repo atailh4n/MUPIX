@@ -8,6 +8,7 @@
 #include <kernel/fs.h>
 #include <kernel/object.h>
 #include <kernel/elf.h>
+#include <kernel/shmem.h>
 #include <arch/vga.h>
 #include <stdlib.h>
 #include <kernel/console.h>
@@ -424,6 +425,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     }
 
     /* The old image is unreachable now; release it (0 = kernel dir: no-op). */
+    task_release_mappings(current, old_dir);
     paging_destroy_dir(old_dir);
 
     enter_user_mode(entry_point);

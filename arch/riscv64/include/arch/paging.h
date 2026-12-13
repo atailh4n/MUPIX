@@ -72,6 +72,9 @@ void paging_map_mmio(uint64_t phys, uint64_t len);
 /* Physical address of the active root table. */
 uint64_t paging_root_pa(void);
 
+/* Physical address of the active root table for this CPU (0 for none). */
+phys_addr_t paging_current_dir_phys(void);
+
 /* Number of 4 KiB pages the allocator handed out for page tables. */
 uint64_t paging_table_pages(void);
 
@@ -166,5 +169,24 @@ void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags);
  * trivially valid.  No allocation, no side effects.
  */
 bool paging_user_range_ok(uintptr_t addr, size_t len, bool write);
+
+/*
+ * paging_user_range_free - Check that a user range is entirely unmapped
+ *
+ * The Sv39 counterpart of the i386 check: the whole range must stay below
+ * USER_TOP and every page must have no present leaf PTE.  Used by
+ * shm_map() before installing shared pages.
+ */
+bool paging_user_range_free(uintptr_t addr, size_t len);
+
+/*
+ * paging_user_unmap_range - Clear user PTEs for [vaddr, vaddr+len)
+ * @dir_phys: Sv39 root, or 0 for the kernel root
+ *
+ * Clears present leaf PTEs (never the page-table frames) and flushes the
+ * TLB.  Used by shm_unmap() and by task_release_mappings() before a
+ * directory is freed.
+ */
+void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len);
 
 #endif /* __ARCH_RISCV64_PAGING_H */

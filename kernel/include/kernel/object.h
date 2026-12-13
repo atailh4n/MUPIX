@@ -279,6 +279,24 @@ int object_handle_insert_granted(object_handle_table_t *table,
                                  handle_t *out_handle);
 
 /**
+ * object_handle_restrict - Derive a handle with fewer rights
+ * @table:       table holding @handle
+ * @handle:      capability to restrict
+ * @mask:        bits to keep; new_granted = old_granted & mask
+ * @out_handle:  receives the new handle on success
+ *
+ * @mask can only remove rights: any bit the handle does not already hold
+ * is silently ignored (an addition is impossible).  The original handle
+ * is unchanged; the new slot references the same object with the reduced
+ * grant, so transferring it over IPC transfers the restriction too.
+ *
+ * Returns OBJ_OK, OBJ_ERR_HANDLE (invalid/stale source) or
+ * OBJ_ERR_NO_MEMORY (table full).
+ */
+int object_handle_restrict(object_handle_table_t *table, handle_t handle,
+                           uint32_t mask, handle_t *out_handle);
+
+/**
  * object_close - Close a handle
  *
  * Clears the slot, bumps its generation and drops the handle's reference.

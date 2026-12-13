@@ -409,6 +409,34 @@ int object_handle_insert_granted(object_handle_table_t *table,
                                       out_handle);
 }
 
+int object_handle_restrict(object_handle_table_t *table, handle_t handle,
+                           uint32_t mask, handle_t *out_handle)
+{
+    object_handle_slot_t *slot = handle_resolve(table, handle);
+    object_header_t *object;
+    uint32_t granted;
+    int status;
+
+    if (!slot || !out_handle)
+        return OBJ_ERR_HANDLE;
+
+    /*
+     * A mask can only REMOVE rights: new_granted is a subset of the
+     * handle's grant, and mask bits the handle never had are silently
+     * ignored (granted & mask).  The original handle is untouched; the
+     * caller gets an independent handle with the reduced grant.
+     */
+    object = slot->object;
+    granted = slot->granted_access & mask;
+
+    object_reference(object);
+    status = object_handle_table_insert(table, object, granted, out_handle);
+    if (status != OBJ_OK)
+        object_dereference(object);
+
+    return status;
+}
+
 int object_close(object_handle_table_t *table, handle_t handle)
 {
     object_handle_slot_t *slot = handle_resolve(table, handle);

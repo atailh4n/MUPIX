@@ -431,6 +431,11 @@ uint64_t paging_root_pa(void)
     return root_pa;
 }
 
+phys_addr_t paging_current_dir_phys(void)
+{
+    return this_cpu()->page_dir_phys;
+}
+
 uint64_t paging_table_pages(void)
 {
     return table_pages;
@@ -776,4 +781,79 @@ bool paging_user_range_ok(uintptr_t addr, size_t len, bool write)
     }
 
     return true;
+}
+
+bool paging_user_range_free(uintptr_t addr, size_t len)
+{
+    if (len == 0)
+        return true;
+
+    if (addr >= USER_TOP || len > (size_t)(USER_TOP - addr))
+        return false;
+
+    uint64_t *l2 = this_cpu()->page_dir;
+    if (!l2)
+        return false;
+
+    const uintptr_t last = addr + len - 1;
+
+    for (uintptr_t page = addr & ~(uintptr_t)0xFFF;; page += 0x1000)
+    {
+        const uint64_t e2 = l2[L2_INDEX(page)];
+
+        if (e2 & PTE_V)
+        {
+            if (e2 & (PTE_R | PTE_W | PTE_X))
+                return false; /* 1 GiB user leaf */
+
+            const uint64_t e1 = table_at(PTE_PA(e2))[L1_INDEX(page)];
+
+            if (e1 & PTE_V)
+            {
+                if (e1 & (PTE_R | PTE_W | PTE_X))
+                    return false; /* 2 MiB user leaf */
+
+                const uint64_t e0 =
+                    table_at(PTE_PA(e1))[L0_INDEX(page)];
+
+                if (e0 & PTE_V)
+                    return false;
+            }
+        }
+
+        if (page >= (last & ~(uintptr_t)0xFFF))
+            break;
+    }
+
+    return true;
+}
+
+void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len)
+{
+    if (len == 0)
+        return;
+
+    uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t end = vaddr + len;
+
+    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    {
+        const uint64_t e2 = l2[L2_INDEX(page)];
+
+        if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l1 = table_at(PTE_PA(e2));
+        const uint64_t e1 = l1[L1_INDEX(page)];
+
+        if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l0 = table_at(PTE_PA(e1));
+
+        if (l0[L0_INDEX(page)] & PTE_V)
+            l0[L0_INDEX(page)] = 0;
+    }
+
+    tlb_flush();
 }

@@ -10,9 +10,11 @@
 #include <kernel/fd.h>
 #include <kernel/ipc.h>
 #include <kernel/kmsg.h>
+#include <kernel/object.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
+#include <kernel/shmem.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
 #include <kernel/vfs.h>
@@ -776,6 +778,55 @@ static intptr_t sys_reply(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return ipc_reply(a0, a1, a2, a3);
 }
 
+/*
+ * IPC-3 syscalls.
+ *
+ *   33 shm_create(size)          -> handle or -1
+ *   34 shm_map(fd, vaddr, flags) -> 0 or -1
+ *   35 shm_unmap(vaddr)          -> 0 or -1
+ *   36 restrict(fd, mask)        -> new handle or -1
+ *
+ * All fit in the three-argument user wrapper.  On i386: eax = number,
+ * ebx/ecx/edx = a0..a2.  On riscv64: a7 = number, a0..a2.
+ */
+static intptr_t sys_shm_create(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                               uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return shm_create((size_t)a0);
+}
+
+static intptr_t sys_shm_map(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return shm_map((int)a0, a1, (uint32_t)a2);
+}
+
+static intptr_t sys_shm_unmap(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return shm_unmap(a0);
+}
+
+static intptr_t sys_restrict(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    object_handle_table_t *table = task_handle_table();
+    handle_t handle;
+
+    if (!table)
+        return -1;
+    if (object_handle_restrict(table, (handle_t)a0, (uint32_t)a1,
+                               &handle) != OBJ_OK)
+        return -1;
+
+    return (intptr_t)handle;
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {
     NULL,           // 0  - invalid
@@ -811,6 +862,10 @@ static const syscall_fn_t syscall_table[] = {
     sys_recv,       // 30 - receive four words + a capability
     sys_call,       // 31 - send four words and wait for a reply
     sys_reply,      // 32 - reply to the pending call
+    sys_shm_create, // 33 - create a shared-memory object
+    sys_shm_map,    // 34 - map a shared-memory object
+    sys_shm_unmap,  // 35 - unmap a shared-memory object
+    sys_restrict,   // 36 - derive a handle with fewer rights
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

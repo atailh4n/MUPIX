@@ -39,7 +39,9 @@
  *  receiver table) the message is NOT delivered and the sender gets -1.
  *  Rights reduction and multiple capabilities per message are later work.
  *
- * Out of scope here: shared memory, timeouts, rights reduction.
+ * Out of scope here: timeouts and automatic rights reduction while
+ * transferring (a handle can be restricted first with the restrict
+ * syscall, IPC-3).
  */
 
 /**

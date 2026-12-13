@@ -2,6 +2,7 @@
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
+#include <kernel/shmem.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/spinlock.h>
@@ -613,7 +614,12 @@ int sched_wait_child(int *status)
              * zombie switched away for good, so its page directory is
              * not in any CR3 and its kernel stack is unused.  Freeing is
              * safe here, on any CPU.
+             *
+             * Shared-memory mappings must be released BEFORE the
+             * directory: their PTEs point at frames owned by the shm
+             * object, and destroy_dir would pmm_free those frames.
              */
+            task_release_mappings(victim, victim->page_dir);
             paging_destroy_dir(victim->page_dir);
             kfree((void *)(uintptr_t)victim->stack_base);
             kfree(victim->user_regs);

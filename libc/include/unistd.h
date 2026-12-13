@@ -87,4 +87,30 @@ int recv(int ep, uintptr_t buf[4], int *cap_out);
 int call(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
          uintptr_t out[4]);
 int reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
+
+/*
+ * IPC-3: shared memory and rights restriction.
+ *
+ *   shm_create(size)   new 1 MiB-max shared object, returns a handle
+ *   shm_map(fd, va, f) f must be page aligned and unmapped; f bit 0 = write
+ *   shm_unmap(va)      drop this task's mapping at va
+ *   restrict(fd, mask) new handle whose rights are old & mask
+ *
+ * restrict can only remove rights (mask bits the handle lacks are
+ * ignored); the original handle keeps its rights.  A restricted handle
+ * sent over IPC arrives restricted.  Access bits match the kernel's:
+ */
+#define ACCESS_READ    (1u << 0)
+#define ACCESS_WRITE   (1u << 1)
+#define ACCESS_EXECUTE (1u << 2)
+#define ACCESS_DELETE  (1u << 3)
+#define ACCESS_ALL     (ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE | ACCESS_DELETE)
+
+#define SHM_WRITABLE 1u
+
+int shm_create(unsigned int size);
+int shm_map(int fd, void *vaddr, unsigned int flags);
+int shm_unmap(void *vaddr);
+/* Named cap_restrict: "restrict" is a C keyword (syscall 36). */
+int cap_restrict(int fd, unsigned int mask);
 #endif

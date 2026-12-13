@@ -177,3 +177,23 @@ int reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
 {
     return syscall5(32, m0, m1, m2, m3, 0);
 }
+
+int shm_create(unsigned int size)
+{
+    return syscall(33, (uintptr_t)size, 0, 0);
+}
+
+int shm_map(int fd, void *vaddr, unsigned int flags)
+{
+    return syscall(34, (uintptr_t)fd, (uintptr_t)vaddr, (uintptr_t)flags);
+}
+
+int shm_unmap(void *vaddr)
+{
+    return syscall(35, (uintptr_t)vaddr, 0, 0);
+}
+
+int cap_restrict(int fd, unsigned int mask)
+{
+    return syscall(36, (uintptr_t)fd, (uintptr_t)mask, 0);
+}

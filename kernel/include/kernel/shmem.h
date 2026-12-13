@@ -1,0 +1,82 @@
+#ifndef KERNEL_SHMEM_H
+#define KERNEL_SHMEM_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <kernel/types.h>
+
+/**
+ * Shared-memory objects and their per-task mappings (kernel/mm/shmem.c).
+ *
+ * A shm object owns one contiguous physical run of zeroed frames.  User
+ * mappings are tracked per task so the frames stay alive while mapped:
+ * every mapping holds one object reference, released only by shm_unmap()
+ * or by task_release_mappings() at exec/reap.  The frames themselves are
+ * freed by the object's destroy callback, i.e. when the last handle AND
+ * the last mapping are gone.
+ */
+
+struct sched_task;
+
+/* Largest object shm_create() accepts (1 MiB = 256 frames). */
+#define SHM_MAX_SIZE (1024u * 1024u)
+
+/* shm_map() flags: bit 0 makes the mapping writable. */
+#define SHM_MAP_WRITABLE 1u
+
+/*
+ * One mapping of a shm object in one task's address space.  Nodes are
+ * owned by the task and only touched by it (map/unmap) or after it has
+ * stopped running (release at reap/exec), so no lock is needed.
+ */
+typedef struct task_mapping
+{
+    struct object_header *object; /* referenced shm object */
+    uintptr_t vaddr;              /* page-aligned user base */
+    uint32_t pages;
+    uint8_t writable;
+    struct task_mapping *next;
+} task_mapping_t;
+
+/**
+ * shm_create - Allocate a shared-memory object and install a handle
+ * @size: bytes, rounded up to a page; 0 or more than SHM_MAX_SIZE fails
+ *
+ * The handle grants READ|WRITE.  Returns the fd (handle) or -1.
+ */
+int shm_create(size_t size);
+
+/**
+ * shm_map - Map @fd's frames at @vaddr in the current address space
+ * @flags: SHM_MAP_WRITABLE for a writable mapping
+ *
+ * @vaddr must be page aligned and every page must be unmapped.  Mapping
+ * READ needs OBJECT_ACCESS_READ; a writable mapping needs WRITE too.
+ * Takes one reference on the object, recorded in the task's mapping list.
+ * Returns 0 or -1.
+ */
+int shm_map(int fd, uintptr_t vaddr, uint32_t flags);
+
+/**
+ * shm_unmap - Remove this task's mapping at @vaddr
+ *
+ * Clears the PTEs, drops the mapping's object reference and frees the
+ * node.  The frames are not freed here; the object's destroy callback
+ * frees them once nothing references it.  Returns 0 or -1 if this task
+ * has no mapping at @vaddr (a second unmap fails).
+ */
+int shm_unmap(uintptr_t vaddr);
+
+/**
+ * task_release_mappings - Drop every mapping of @task before its
+ *                          address space @dir_phys is destroyed
+ *
+ * Must run BEFORE paging_destroy_dir(): otherwise the directory teardown
+ * would pmm_free the shm frames through their still-present user PTEs and
+ * corrupt the shared object.  Clears the PTEs in @dir_phys (which need not
+ * be the active directory), dereferences each object and frees the nodes.
+ * Called from exec (old directory) and from the reaper (zombie directory).
+ */
+void task_release_mappings(struct sched_task *task, phys_addr_t dir_phys);
+
+#endif /* KERNEL_SHMEM_H */

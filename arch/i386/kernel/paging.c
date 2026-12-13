@@ -128,6 +128,75 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write)
     return true;
 }
 
+bool paging_user_range_free(uint32_t addr, size_t len)
+{
+    if (len == 0)
+        return true;
+
+    if (addr >= KERNEL_VIRT_BASE || len > (size_t)(KERNEL_VIRT_BASE - addr))
+        return false;
+
+    const uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
+        return false;
+
+    const uint32_t last = addr + (uint32_t)len - 1;
+
+    for (uint32_t page = addr & ~0xFFFu;; page += 0x1000)
+    {
+        const uint32_t pde = dir[page >> 22];
+
+        if (pde & PAGING_PAGE_PRESENT)
+        {
+            const uint32_t *pt =
+                (const uint32_t *)phys_to_virt(pde & ~0xFFFu);
+
+            if (pt[(page >> 12) & 0x3FF] & PAGING_PAGE_PRESENT)
+                return false;
+        }
+
+        if (page >= (last & ~0xFFFu))
+            break;
+    }
+
+    return true;
+}
+
+void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
+{
+    if (len == 0)
+        return;
+
+    uint32_t *dir = (dir_phys == 0) ? paging_current_dir()
+                                   : (uint32_t *)phys_to_virt(dir_phys);
+    if (dir == NULL)
+        return;
+
+    const bool active = (dir == paging_current_dir());
+    const uint32_t end = vaddr + (uint32_t)len;
+
+    for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
+    {
+        const uint32_t pde = dir[page >> 22];
+
+        if (!(pde & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        const uint32_t index = (page >> 12) & 0x3FF;
+
+        if (!(pt[index] & PAGING_PAGE_PRESENT))
+            continue;
+
+        pt[index] = 0;
+
+        if (active)
+        {
+            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+        }
+    }
+}
+
 void paging_init(const boot_memmap_t *memmap)
 {
     const phys_addr_t dir_phys = pmm_alloc();

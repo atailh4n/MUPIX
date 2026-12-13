@@ -64,6 +64,17 @@
 #define SYS_RECV            30
 #define SYS_CALL            31
 #define SYS_REPLY           32
+/*
+ * IPC-3 (kernel/mm/shmem.c, kernel/object/object.c):
+ *   33 shm_create(size)           -> handle
+ *   34 shm_map(fd, vaddr, flags)   -> 0/-1
+ *   35 shm_unmap(vaddr)           -> 0/-1
+ *   36 restrict(fd, mask)         -> new handle
+ */
+#define SYS_SHM_CREATE      33
+#define SYS_SHM_MAP         34
+#define SYS_SHM_UNMAP       35
+#define SYS_RESTRICT        36
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

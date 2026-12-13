@@ -6,6 +6,7 @@
 #include <kernel/object.h>
 #include <kernel/pmm.h>
 #include <kernel/fd.h>
+#include <kernel/shmem.h>
 #include <kernel/syscall.h>
 #include <kernel/vfs.h>
 #include <arch/elf64.h>
@@ -376,6 +377,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     kfree(image);
 
     /* The old image is unreachable now (0 = kernel dir: no-op). */
+    task_release_mappings(current, old_dir);
     paging_destroy_dir(old_dir);
 
     /* Never returns: the frame is placed on the kernel stack and sret'd. */

@@ -11,6 +11,7 @@
  */
 struct regs;
 struct object_header;
+struct task_mapping;
 
 /**
  * Scheduler Subsystem - Round Robin Task Scheduling
@@ -106,6 +107,14 @@ typedef struct sched_task
      * duplicated on fork, kept across exec and destroyed at reap.
      */
     struct object_handle_table *objects;
+
+    /*
+     * Shared-memory mappings of this task (kernel/mm/shmem.c).  Each node
+     * references the shm object, keeping its frames alive while mapped.
+     * Not inherited by fork (mappings belong to one address space) and
+     * released at exec/reap before the directory is destroyed.
+     */
+    struct task_mapping *mappings;
 
     /*
      * Effective credentials.  Kernel tasks (the boot task and every
