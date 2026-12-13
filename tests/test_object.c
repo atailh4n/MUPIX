@@ -603,6 +603,54 @@ static void test_duplicate_full(void)
     object_handle_table_destroy(&src);
 }
 
+/* 12. Capability transfer primitives: lookup exposes the grant, and
+ *     insert_granted installs it without an owner/mode check. */
+static void test_handle_granted(void)
+{
+    object_handle_table_t src;
+    object_handle_table_t dst;
+    object_header_t *object;
+    object_header_t *found = NULL;
+    uint32_t granted = 0;
+    uint32_t copied = 0;
+    handle_t h = OBJECT_HANDLE_INVALID;
+    handle_t h2 = OBJECT_HANDLE_INVALID;
+
+    printf("\n=== Test: handle lookup / insert_granted ===\n");
+    destroy_count = 0;
+    object_handle_table_init(&src);
+    object_handle_table_init(&dst);
+
+    object = make_named("granted", &counting_type, 0, NULL);
+    TEST_ASSERT(object != NULL, "object created");
+    TEST_ASSERT_EQ(object_open(object_root(), "granted", OBJECT_ACCESS_READ, 1,
+                               &src, &h, &granted), OBJ_OK, "open source handle");
+
+    TEST_ASSERT_EQ(object_handle_lookup(&src, h, &found, &copied), OBJ_OK,
+                   "lookup succeeds");
+    TEST_ASSERT(found == object, "lookup returned the object");
+    TEST_ASSERT_EQ(copied, granted, "lookup returned the granted access");
+    TEST_ASSERT_EQ(object_handle_lookup(&src, OBJECT_HANDLE_INVALID, &found,
+                                        &copied),
+                   OBJ_ERR_HANDLE, "lookup of the invalid handle fails");
+
+    object_reference(object);
+    TEST_ASSERT_EQ(object_handle_insert_granted(&dst, object, granted, &h2),
+                   OBJ_OK, "insert_granted succeeds");
+    object_dereference(object); /* the two handles keep it alive now */
+    TEST_ASSERT(object_from_handle(&dst, h2, granted) == object,
+                "transferred handle resolves");
+    TEST_ASSERT_EQ(dst.slots[OBJECT_HANDLE_INDEX(h2)].granted_access, granted,
+                   "transferred handle kept the same grant");
+
+    TEST_ASSERT_EQ(object_close(&dst, h2), OBJ_OK, "close transferred handle");
+    TEST_ASSERT_EQ(object_close(&src, h), OBJ_OK, "close source handle");
+    TEST_ASSERT_EQ(destroy_count, 1, "destroyed after the last close");
+
+    object_handle_table_destroy(&src);
+    object_handle_table_destroy(&dst);
+}
+
 /* ------------------------------------------------------------------ */
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
@@ -629,6 +677,7 @@ int main(void)
     test_paths();
     test_duplicate();
     test_duplicate_full();
+    test_handle_granted();
 
     /*
      * 10. Directory destroy frees its name entries: leave one named object

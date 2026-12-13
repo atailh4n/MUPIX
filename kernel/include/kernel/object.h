@@ -248,6 +248,37 @@ object_header_t *object_from_handle(object_handle_table_t *table,
                                     handle_t handle, uint32_t access);
 
 /**
+ * object_handle_lookup - Resolve a handle to its object AND granted access
+ * @out_object: receives the borrowed object (no reference is added)
+ * @out_granted: receives the access mask computed when the handle was made
+ *
+ * Used by capability transfer: the sender's granted access is copied to
+ * the receiver unchanged.  Returns OBJ_OK or OBJ_ERR_HANDLE.
+ */
+int object_handle_lookup(object_handle_table_t *table, handle_t handle,
+                         object_header_t **out_object, uint32_t *out_granted);
+
+/**
+ * object_handle_insert_granted - Install a handle with an existing grant
+ * @object:         object to install (the caller owns one reference)
+ * @granted_access: access mask the capability already carries
+ * @out_handle:     receives the new handle on success
+ *
+ * This is capability transfer, not opening: the object was already
+ * reachable by the sender under @granted_access, so no owner/mode check is
+ * performed here -- repeating it would only be able to REDUCE the grant.
+ * The receiver gets exactly the sender's mask (no amplification, and no
+ * reduction in this stage either).  On success the table takes ownership of
+ * ONE reference on @object; on failure the caller keeps its reference.
+ *
+ * Returns OBJ_OK or OBJ_ERR_INVALID / OBJ_ERR_NO_MEMORY.
+ */
+int object_handle_insert_granted(object_handle_table_t *table,
+                                 object_header_t *object,
+                                 uint32_t granted_access,
+                                 handle_t *out_handle);
+
+/**
  * object_close - Close a handle
  *
  * Clears the slot, bumps its generation and drops the handle's reference.

@@ -230,6 +230,67 @@ sched_task_t *sched_wq_pop(wait_queue_t *wq)
     return t;
 }
 
+void sched_wq_append(wait_queue_t *wq, sched_task_t *t)
+{
+    uint32_t flags;
+
+    if (!wq || !t)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    wq_append(wq, t);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+int sched_wq_remove_wake(wait_queue_t *wq, sched_task_t *t, int status)
+{
+    uint32_t flags;
+
+    if (!wq || !t)
+        return -1;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    if (t->wait_queue != wq)
+    {
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+        return -1;
+    }
+
+    wq_remove(wq, t);
+    t->ipc_status = (uint32_t)status;
+    if (t->state == TASK_BLOCKED)
+        t->state = TASK_READY;
+    if (t->state == TASK_READY && t->on_cpu == 0)
+        enqueue_on(pick_cpu(), t);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return 0;
+}
+
+int sched_wq_abort(sched_task_t *t, int status)
+{
+    uint32_t flags;
+
+    if (!t)
+        return -1;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    const int queued = t->wait_queue != NULL;
+    if (queued)
+        wq_remove(t->wait_queue, t);
+
+    t->ipc_status = (uint32_t)status;
+    if (t->state == TASK_BLOCKED)
+        t->state = TASK_READY;
+    if (t->state == TASK_READY && t->on_cpu == 0)
+        enqueue_on(pick_cpu(), t);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return queued ? 0 : -1;
+}
+
 void sched_wake(sched_task_t *t, int status)
 {
     uint32_t flags;
@@ -608,6 +669,23 @@ void sched_exit(int status)
 {
     struct cpu *c = this_cpu();
     sched_task_t *cur = c->current;
+
+    /*
+     * Never leave a caller of a pending call blocked forever: this task
+     * was its server.  sched_wq_abort removes it from the reply queue and
+     * wakes it with an error.  The endpoint reference taken when the call
+     * was received is dropped afterwards.
+     */
+    if (cur->ipc_reply_to)
+    {
+        sched_wq_abort(cur->ipc_reply_to, -1);
+        cur->ipc_reply_to = NULL;
+    }
+    if (cur->ipc_reply_object)
+    {
+        object_dereference(cur->ipc_reply_object);
+        cur->ipc_reply_object = NULL;
+    }
 
     uint32_t flags;
     spin_lock_irqsave(&sched_state_lock, &flags);

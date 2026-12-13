@@ -731,9 +731,17 @@ static intptr_t sys_meminfo(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 }
 
 /*
- * IPC-1 syscalls.  send takes the endpoint and four message words:
- * a0 = fd, a1..a4 = words (i386 ebx, ecx, edx, esi, edi).  recv takes
- * a0 = fd, a1 = user buffer of four machine words.
+ * IPC syscalls.
+ *
+ *   28 endpoint_create()
+ *   29 send(ep, m0, m1, m2, m3, cap)
+ *   30 recv(ep, buf, cap_out)
+ *   31 call(ep, m0, m1, m2, m3, out_buf)
+ *   32 reply(m0, m1, m2, m3)
+ *
+ * On i386: eax = number, ebx/ecx/edx/esi/edi/ebp = a0..a5.  send/call use
+ * all six (ebp carries the last argument); recv uses three; reply four.
+ * On riscv64: a7 = number, a0..a5 = arguments.
  */
 static intptr_t sys_endpoint_create(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                                     uintptr_t a3, uintptr_t a4, uintptr_t a5)
@@ -745,15 +753,27 @@ static intptr_t sys_endpoint_create(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 static intptr_t sys_send(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
-    (void)a5;
-    return ipc_send((int)a0, a1, a2, a3, a4);
+    return ipc_send((int)a0, a1, a2, a3, a4, a5);
 }
 
 static intptr_t sys_recv(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
-    (void)a2; (void)a3; (void)a4; (void)a5;
-    return ipc_recv((int)a0, (uintptr_t *)a1);
+    (void)a3; (void)a4; (void)a5;
+    return ipc_recv((int)a0, (uintptr_t *)a1, (int *)a2);
+}
+
+static intptr_t sys_call(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    return ipc_call((int)a0, a1, a2, a3, a4, (uintptr_t *)a5);
+}
+
+static intptr_t sys_reply(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a4; (void)a5;
+    return ipc_reply(a0, a1, a2, a3);
 }
 
 // Syscall table - index = syscall number
@@ -787,8 +807,10 @@ static const syscall_fn_t syscall_table[] = {
     sys_setgid,     // 26 - set effective group id
     sys_shutdown,   // 27 - power off
     sys_endpoint_create, // 28 - create an IPC endpoint
-    sys_send,       // 29 - send four words to an endpoint
-    sys_recv,       // 30 - receive four words from an endpoint
+    sys_send,       // 29 - send four words + a capability
+    sys_recv,       // 30 - receive four words + a capability
+    sys_call,       // 31 - send four words and wait for a reply
+    sys_reply,      // 32 - reply to the pending call
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

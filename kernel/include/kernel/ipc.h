@@ -6,22 +6,40 @@
 /**
  * Synchronous message IPC over endpoint objects.
  *
- * An endpoint is an object (kernel/object.h) with a send wait queue and a
- * receive wait queue.  A message is four machine words (uintptr_t) passed
- * through registers; the words are staged in kernel task descriptors, so
- * the kernel never copies between two user address spaces.
+ * An endpoint is an object (kernel/object.h) with a send wait queue, a
+ * receive wait queue and a reply wait queue.  A message is four machine
+ * words (uintptr_t) passed through registers; the words are staged in
+ * kernel task descriptors, so the kernel never copies between two user
+ * address spaces.
  *
  * RIGHTS: the handle access mask is the capability:
  *   send  requires OBJECT_ACCESS_WRITE
  *   recv  requires OBJECT_ACCESS_READ
+ *   call  requires OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE
+ *   reply needs no handle (it answers the call recorded in the task)
  *
  * A send completes when the message has been handed to a receiver's
  * kernel-side staging buffer (ipc_msg), before that receiver copies it to
  * its own user buffer.  A blocked sender stays blocked until a receiver
  * takes its message.
  *
- * This is IPC-1: no call/reply, no capability transfer, no shared memory,
- * no timeouts.
+ * CALL/REPLY (IPC-2)
+ *  call() delivers like send(), then waits for a reply.  The receiver that
+ *  takes the message becomes the caller's server: its TCB records the
+ *  caller in ipc_reply_to, and it may not recv() again until it replies
+ *  (recv returns -1), so the caller cannot be lost.  reply() copies four
+ *  words into the caller and wakes it.  If the server exits while it owes
+ *  a reply, the caller is woken with an error.
+ *
+ * CAPABILITY TRANSFER (IPC-2)
+ *  send() can carry one handle from the sender's table.  At handoff the
+ *  object and the sender's granted access are copied into the receiver's
+ *  table as a new handle, delivered through recv()'s cap_out.  The sender's
+ *  handle is unchanged.  If the transfer fails (invalid handle, full
+ *  receiver table) the message is NOT delivered and the sender gets -1.
+ *  Rights reduction and multiple capabilities per message are later work.
+ *
+ * Out of scope here: shared memory, timeouts, rights reduction.
  */
 
 /**
@@ -34,22 +52,49 @@
 int ipc_endpoint_create(void);
 
 /**
- * ipc_send - Send four words to endpoint @fd
+ * ipc_send - Send four words plus an optional capability to endpoint @fd
  *
- * If a receiver is waiting, the words go straight into its staging
- * buffer and it is woken.  Otherwise the sender stages the words itself
- * and blocks until a receiver takes them.  Returns 0 or -1 (bad handle,
- * or the endpoint was destroyed while blocked).
+ * @cap is a handle in the sender's table, or (uintptr_t)-1 for none.  If a
+ * receiver is waiting, the words go straight into its staging buffer, the
+ * capability is installed in its table and it is woken.  Otherwise the
+ * sender stages everything and blocks until a receiver takes it.  Returns
+ * 0, or -1 (bad handle, capability transfer failed, or the endpoint was
+ * destroyed while blocked).
  */
-int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
+int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+             uintptr_t cap);
 
 /**
  * ipc_recv - Receive four words from endpoint @fd into @user_buf[4]
  *
- * @user_buf must be a writable user buffer of four machine words; it is
- * validated in the caller's context before blocking.  Returns 0 or -1
- * (bad handle/buffer, or the endpoint was destroyed while blocked).
+ * @user_buf must be a writable user buffer of four machine words and
+ * @cap_out a writable user int; both are validated in the caller's context
+ * before blocking.  *cap_out receives the transferred handle or -1.
+ *
+ * A task that owes a reply (ipc_reply_to set) may not recv: it returns -1
+ * until it replies.  Returns 0 or -1 (bad handle/buffer, or the endpoint
+ * was destroyed while blocked).
  */
-int ipc_recv(int fd, uintptr_t *user_buf);
+int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out);
+
+/**
+ * ipc_call - Send four words to @fd and wait for the server's reply
+ *
+ * @out_buf must be a writable user buffer of four machine words; it is
+ * validated before anything is sent.  Delivers like ipc_send() (no
+ * capability transfer) and blocks until the receiver replies.  On success
+ * the reply words are copied to @out_buf and 0 is returned; -1 means the
+ * server exited without replying (or the endpoint was destroyed).
+ */
+int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+             uintptr_t *out_buf);
+
+/**
+ * ipc_reply - Answer the call this task received
+ *
+ * Copies four words into the caller and wakes it.  Returns 0, or -1 when
+ * this task owes no reply.
+ */
+int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
 
 #endif /* KERNEL_IPC_H */

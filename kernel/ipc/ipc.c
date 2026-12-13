@@ -9,10 +9,10 @@
 #include <arch/user.h>
 
 /*
- * Endpoint objects and synchronous message IPC (IPC-1).
+ * Endpoint objects and synchronous message IPC.
  *
  * LOCKING
- *  One spinlock per endpoint protects its two wait queues and the
+ *  One spinlock per endpoint protects its wait queues and the
  *  check/act decision ("is a peer waiting?").  The wait-queue lists
  *  themselves are protected by sched_state_lock (see sched.h), so the
  *  order is always
@@ -24,11 +24,29 @@
  *  lock, and only then switches (sched_block_finish).  A lock held across
  *  a switch would deadlock this CPU against the next task.
  *
+ *  reply() takes the endpoint lock of the endpoint it received the call
+ *  on.  That endpoint is kept referenced in ipc_reply_object for as long
+ *  as the reply is owed, so the lock and the reply queue cannot disappear.
+ *
  * MESSAGE COPY
  *  Words are staged in the sender's or receiver's task descriptor
  *  (ipc_msg), which is kernel memory in every address space.  Only the
  *  final copy to the receiver's user buffer touches user memory, in the
  *  receiver's own context (SUM bracketed on riscv64).
+ *
+ * CALL/REPLY
+ *  A caller is an ordinary sender whose message is flagged ipc_call.  A
+ *  receiver that takes it records the caller in ipc_reply_to (and moves
+ *  the caller from the sender queue to the reply queue) instead of waking
+ *  it.  reply() copies the words into the caller's ipc_msg and wakes it.
+ *  The caller's call() then copies ipc_msg to out_buf.
+ *
+ * CAPABILITY TRANSFER
+ *  send() carries one handle.  At handoff the sender's slot is resolved to
+ *  its object and granted access, one reference is taken, and a handle
+ *  with the SAME grant is inserted in the receiver's table.  The receiver
+ *  picks the handle up from its TCB when recv resumes.  A failed transfer
+ *  aborts the delivery: the sender is returned/woken with -1.
  */
 
 typedef struct endpoint_body
@@ -36,6 +54,7 @@ typedef struct endpoint_body
     spinlock_t lock;
     wait_queue_t senders;
     wait_queue_t receivers;
+    wait_queue_t reply_waiters; /* callers waiting for our reply */
 } endpoint_body_t;
 
 static void endpoint_destroy(object_header_t *object);
@@ -66,6 +85,8 @@ static void endpoint_destroy(object_header_t *object)
         sched_wake(t, -1);
     while ((t = sched_wq_pop(&ep->receivers)) != NULL)
         sched_wake(t, -1);
+    while ((t = sched_wq_pop(&ep->reply_waiters)) != NULL)
+        sched_wake(t, -1);
 
     spin_unlock_irqrestore(&ep->lock, flags);
 }
@@ -95,6 +116,7 @@ int ipc_endpoint_create(void)
     ep->lock = (spinlock_t)SPINLOCK_INIT;
     ep->senders = (wait_queue_t)WAIT_QUEUE_INIT;
     ep->receivers = (wait_queue_t)WAIT_QUEUE_INIT;
+    ep->reply_waiters = (wait_queue_t)WAIT_QUEUE_INIT;
 
     if (object_insert_handle(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE,
                              current->uid, table, &handle, NULL) != OBJ_OK)
@@ -106,8 +128,8 @@ int ipc_endpoint_create(void)
     return (int)handle;
 }
 
-/* Resolve @fd to an endpoint body, requiring @access on the handle. */
-static endpoint_body_t *endpoint_from_fd(int fd, uint32_t access)
+/* Resolve @fd to an endpoint object, requiring @access on the handle. */
+static object_header_t *endpoint_object_from_fd(int fd, uint32_t access)
 {
     object_handle_table_t *table;
     object_header_t *object;
@@ -123,7 +145,7 @@ static endpoint_body_t *endpoint_from_fd(int fd, uint32_t access)
     if (!object || object->type != &endpoint_object_type)
         return NULL;
 
-    return object_body(object);
+    return object;
 }
 
 /* Copy the staged message to the receiver's validated user buffer. */
@@ -138,14 +160,233 @@ static int ipc_copy_out(const sched_task_t *self, uintptr_t *user_buf)
     return 0;
 }
 
-int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
+/* Store the transferred handle in the receiver's validated user int. */
+static void ipc_copy_cap_out(int *cap_out, int value)
 {
-    endpoint_body_t *ep = endpoint_from_fd(fd, OBJECT_ACCESS_WRITE);
+    const uintptr_t old = arch_user_access_begin();
+
+    *cap_out = value;
+
+    arch_user_access_end(old);
+}
+
+/* A cap argument of -1 (any width) means "no capability". */
+static int ipc_cap_none(uintptr_t cap)
+{
+    return (uint32_t)cap == 0xFFFFFFFFu;
+}
+
+/*
+ * Transfer one capability from @from to @to.
+ *
+ * The sender's granted access is copied verbatim: no amplification, and no
+ * reduction in this stage.  On success *out_handle is the new handle and
+ * the receiver table owns one reference; on failure nothing is inserted
+ * and *out_handle is left alone.
+ */
+static int ipc_cap_transfer(object_handle_table_t *from,
+                            object_handle_table_t *to,
+                            uintptr_t cap, int *out_handle)
+{
+    object_header_t *object;
+    uint32_t granted;
+    handle_t handle;
+
+    if (ipc_cap_none(cap))
+    {
+        *out_handle = -1;
+        return 0;
+    }
+
+    if (!from || !to)
+        return -1;
+
+    if (object_handle_lookup(from, (handle_t)cap, &object, &granted) != OBJ_OK)
+        return -1;
+
+    /* insert_granted takes ownership of one reference on success. */
+    object_reference(object);
+    if (object_handle_insert_granted(to, object, granted, &handle) != OBJ_OK)
+    {
+        object_dereference(object);
+        return -1;
+    }
+
+    *out_handle = (int)handle;
+    return 0;
+}
+
+int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+             uintptr_t cap)
+{
+    object_header_t *ep_obj = endpoint_object_from_fd(fd, OBJECT_ACCESS_WRITE);
+    endpoint_body_t *ep = ep_obj ? object_body(ep_obj) : NULL;
     sched_task_t *self = sched_get_current();
     sched_task_t *receiver;
     uint32_t flags;
+    int cap_handle;
 
     if (!ep || !self)
+        return -1;
+
+    spin_lock_irqsave(&ep->lock, &flags);
+
+    receiver = sched_wq_pop(&ep->receivers);
+    if (receiver)
+    {
+        /* Capability first: a failed transfer must not deliver anything. */
+        if (ipc_cap_transfer(self->objects, receiver->objects, cap,
+                             &cap_handle) < 0)
+        {
+            /*
+             * Nothing was delivered: put the receiver back so it keeps
+             * waiting for the next message (it was only popped to try the
+             * transfer).  FIFO position is not part of the contract.
+             */
+            sched_wq_append(&ep->receivers, receiver);
+            spin_unlock_irqrestore(&ep->lock, flags);
+            return -1;
+        }
+
+        receiver->ipc_msg[0] = m0;
+        receiver->ipc_msg[1] = m1;
+        receiver->ipc_msg[2] = m2;
+        receiver->ipc_msg[3] = m3;
+        receiver->ipc_cap_handle = cap_handle;
+        receiver->ipc_call = 0;
+        sched_wake(receiver, 0);
+        spin_unlock_irqrestore(&ep->lock, flags);
+        return 0; /* handed off: the receiver may not have copied it yet */
+    }
+
+    /* No receiver: stage in our own descriptor and block as a sender. */
+    self->ipc_msg[0] = m0;
+    self->ipc_msg[1] = m1;
+    self->ipc_msg[2] = m2;
+    self->ipc_msg[3] = m3;
+    self->ipc_cap = cap;
+    self->ipc_call = 0;
+
+    sched_block_prepare(&ep->senders);
+    spin_unlock_irqrestore(&ep->lock, flags);
+
+    return sched_block_finish();
+}
+
+int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
+{
+    sched_task_t *self = sched_get_current();
+    object_header_t *ep_obj;
+    endpoint_body_t *ep;
+    sched_task_t *sender;
+    uint32_t flags;
+    int status;
+    int cap_handle;
+
+    if (!self || !user_buf || !cap_out)
+        return -1;
+
+    /*
+     * We owe a reply: taking another message could strand the caller we
+     * already have.  Refuse until reply() clears ipc_reply_to.
+     */
+    if (self->ipc_reply_to)
+        return -1;
+
+    ep_obj = endpoint_object_from_fd(fd, OBJECT_ACCESS_READ);
+    ep = ep_obj ? object_body(ep_obj) : NULL;
+    if (!ep)
+        return -1;
+
+    /* Validate once, in the receiver's own context, before blocking. */
+    if (!paging_user_range_ok((uintptr_t)user_buf, sizeof(uintptr_t) * 4, true))
+        return -1;
+    if (!paging_user_range_ok((uintptr_t)cap_out, sizeof(int), true))
+        return -1;
+
+    spin_lock_irqsave(&ep->lock, &flags);
+
+    for (;;)
+    {
+        sender = sched_wq_pop(&ep->senders);
+        if (!sender)
+            break;
+
+        /* Transfer the capability before committing the message. */
+        if (ipc_cap_transfer(sender->objects, self->objects, sender->ipc_cap,
+                             &cap_handle) < 0)
+        {
+            sched_wake(sender, -1);
+            continue;
+        }
+
+        for (int i = 0; i < 4; i++)
+            self->ipc_msg[i] = sender->ipc_msg[i];
+        self->ipc_cap_handle = cap_handle;
+
+        if (sender->ipc_call)
+        {
+            /*
+             * A call: keep the caller blocked (not woken) and record it as
+             * our outstanding reply.  The endpoint reference keeps the
+             * reply queue alive until we answer.
+             */
+            self->ipc_reply_to = sender;
+            self->ipc_reply_object = ep_obj;
+            object_reference(ep_obj);
+            sched_wq_append(&ep->reply_waiters, sender);
+        }
+        else
+        {
+            sched_wake(sender, 0);
+        }
+
+        spin_unlock_irqrestore(&ep->lock, flags);
+
+        ipc_copy_out(self, user_buf);
+        ipc_copy_cap_out(cap_out, self->ipc_cap_handle);
+        return 0;
+    }
+
+    /*
+     * Nobody to take from: block as a receiver.  The sender that wakes us
+     * fills self->ipc_msg (and the capability) before sched_wake(), so
+     * after resume the message is already in kernel memory.
+     */
+    self->ipc_user_buf = user_buf;
+    self->ipc_cap_out = cap_out;
+    sched_block_prepare(&ep->receivers);
+    spin_unlock_irqrestore(&ep->lock, flags);
+
+    status = sched_block_finish();
+    user_buf = self->ipc_user_buf; /* survives the switch on our stack/desc */
+    cap_out = self->ipc_cap_out;
+    self->ipc_user_buf = NULL;
+    self->ipc_cap_out = NULL;
+
+    if (status < 0)
+        return -1;
+
+    ipc_copy_out(self, user_buf);
+    ipc_copy_cap_out(cap_out, self->ipc_cap_handle);
+    return 0;
+}
+
+int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+             uintptr_t *out_buf)
+{
+    object_header_t *ep_obj =
+        endpoint_object_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    endpoint_body_t *ep = ep_obj ? object_body(ep_obj) : NULL;
+    sched_task_t *self = sched_get_current();
+    sched_task_t *receiver;
+    uint32_t flags;
+    int status;
+
+    if (!ep || !self || !out_buf)
+        return -1;
+
+    if (!paging_user_range_ok((uintptr_t)out_buf, sizeof(uintptr_t) * 4, true))
         return -1;
 
     spin_lock_irqsave(&ep->lock, &flags);
@@ -157,65 +398,70 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
         receiver->ipc_msg[1] = m1;
         receiver->ipc_msg[2] = m2;
         receiver->ipc_msg[3] = m3;
+        receiver->ipc_cap_handle = -1; /* call carries no capability */
+        receiver->ipc_call = 0;
+        receiver->ipc_reply_to = self;
+        receiver->ipc_reply_object = ep_obj;
+        object_reference(ep_obj);
         sched_wake(receiver, 0);
+
+        /*
+         * Block awaiting the reply.  The endpoint lock is held until we
+         * are on the reply queue, so the server cannot reply early.
+         */
+        sched_block_prepare(&ep->reply_waiters);
         spin_unlock_irqrestore(&ep->lock, flags);
-        return 0; /* handed off: the receiver may not have copied it yet */
     }
-
-    /* No receiver: stage in our own descriptor and block as a sender. */
-    self->ipc_msg[0] = m0;
-    self->ipc_msg[1] = m1;
-    self->ipc_msg[2] = m2;
-    self->ipc_msg[3] = m3;
-
-    sched_block_prepare(&ep->senders);
-    spin_unlock_irqrestore(&ep->lock, flags);
-
-    return sched_block_finish();
-}
-
-int ipc_recv(int fd, uintptr_t *user_buf)
-{
-    endpoint_body_t *ep = endpoint_from_fd(fd, OBJECT_ACCESS_READ);
-    sched_task_t *self = sched_get_current();
-    sched_task_t *sender;
-    uint32_t flags;
-    int status;
-
-    if (!ep || !self || !user_buf)
-        return -1;
-
-    /* Validate once, in the receiver's own context, before blocking. */
-    if (!paging_user_range_ok((uintptr_t)user_buf, sizeof(uintptr_t) * 4, true))
-        return -1;
-
-    spin_lock_irqsave(&ep->lock, &flags);
-
-    sender = sched_wq_pop(&ep->senders);
-    if (sender)
+    else
     {
-        for (int i = 0; i < 4; i++)
-            self->ipc_msg[i] = sender->ipc_msg[i];
-        sched_wake(sender, 0);
-        spin_unlock_irqrestore(&ep->lock, flags);
-        return ipc_copy_out(self, user_buf);
-    }
+        self->ipc_msg[0] = m0;
+        self->ipc_msg[1] = m1;
+        self->ipc_msg[2] = m2;
+        self->ipc_msg[3] = m3;
+        self->ipc_cap = (uintptr_t)-1;
+        self->ipc_call = 1;
 
-    /*
-     * Nobody to take from: block as a receiver.  The sender that wakes us
-     * fills self->ipc_msg before sched_wake(), so after resume the message
-     * is already in kernel memory; we only copy it out.
-     */
-    self->ipc_user_buf = user_buf;
-    sched_block_prepare(&ep->receivers);
-    spin_unlock_irqrestore(&ep->lock, flags);
+        sched_block_prepare(&ep->senders);
+        spin_unlock_irqrestore(&ep->lock, flags);
+    }
 
     status = sched_block_finish();
-    user_buf = self->ipc_user_buf; /* survives the switch on our stack/desc */
-    self->ipc_user_buf = NULL;
-
     if (status < 0)
         return -1;
 
-    return ipc_copy_out(self, user_buf);
+    /* reply() stored the reply words in our ipc_msg. */
+    return ipc_copy_out(self, out_buf);
+}
+
+int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
+{
+    sched_task_t *self = sched_get_current();
+    sched_task_t *caller;
+    object_header_t *ep_obj;
+    endpoint_body_t *ep;
+    uint32_t flags;
+    int rc;
+
+    if (!self || !self->ipc_reply_to)
+        return -1;
+
+    caller = self->ipc_reply_to;
+    ep_obj = self->ipc_reply_object;
+    ep = object_body(ep_obj);
+
+    /* Write the words before waking: the caller may run immediately. */
+    caller->ipc_msg[0] = m0;
+    caller->ipc_msg[1] = m1;
+    caller->ipc_msg[2] = m2;
+    caller->ipc_msg[3] = m3;
+
+    spin_lock_irqsave(&ep->lock, &flags);
+    rc = sched_wq_remove_wake(&ep->reply_waiters, caller, 0);
+    spin_unlock_irqrestore(&ep->lock, flags);
+
+    self->ipc_reply_to = NULL;
+    self->ipc_reply_object = NULL;
+    object_dereference(ep_obj);
+
+    return rc == 0 ? 0 : -1;
 }

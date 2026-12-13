@@ -50,14 +50,20 @@
 #define SYS_SETGID   26
 #define SYS_SHUTDOWN 27
 /*
- * IPC-1 (kernel/ipc/ipc.c).  send carries five words on i386:
- *   eax=29, ebx=endpoint fd, ecx/edx/esi/edi = m0..m3
- *   recv: eax=30, ebx=endpoint fd, ecx=user buffer (4 machine words)
- * On riscv64: a7=number, a0=fd, a1..a4 = words (send) / a1 = buffer (recv).
+ * IPC (kernel/ipc/ipc.c).  All six argument registers are part of the
+ * ABI, so a six-argument call (send, call) uses ebp on i386:
+ *   eax=29, ebx=endpoint fd, ecx/edx/esi/edi = m0..m3, ebp=cap
+ *   eax=30, ebx=endpoint fd, ecx=user buffer, edx=user int* cap_out
+ *   eax=31, ebx=endpoint fd, ecx/edx/esi/edi = m0..m3, ebp=out buffer
+ *   eax=32, ebx/ecx/edx/esi = reply words
+ * On riscv64: a7=number, a0=fd, a1..a4 = words, a5 = cap/out (send/call);
+ * recv: a0=fd, a1=buffer, a2=cap_out; reply: a0..a3 = words.
  */
 #define SYS_ENDPOINT_CREATE 28
 #define SYS_SEND            29
 #define SYS_RECV            30
+#define SYS_CALL            31
+#define SYS_REPLY           32
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

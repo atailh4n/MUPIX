@@ -10,6 +10,7 @@
  * declaration keeps this generic header arch-independent.
  */
 struct regs;
+struct object_header;
 
 /**
  * Scheduler Subsystem - Round Robin Task Scheduling
@@ -141,6 +142,30 @@ typedef struct sched_task
     uintptr_t ipc_msg[4];           /* staged/delivered message words */
     uint32_t ipc_status;           /* 0 = delivered, negative = error */
     uintptr_t *ipc_user_buf;        /* receiver's user buffer (validated) */
+
+    /*
+     * Call/reply state (IPC-2).
+     *
+     * ipc_reply_to is the caller this task owes a reply to; it is set when
+     * we receive a call and cleared by reply() (or by our exit).  While it
+     * is set, recv() refuses to take another message so the caller cannot
+     * be lost.  ipc_reply_object is the endpoint kept referenced for the
+     * duration, so the endpoint (and the reply queue the caller sits on)
+     * cannot be freed under us.
+     */
+    struct sched_task *ipc_reply_to;
+    struct object_header *ipc_reply_object;
+
+    /*
+     * Capability transfer (send/recv).  ipc_cap is the sender's handle to
+     * transfer ((uintptr_t)-1 = none) staged with the message; ipc_cap_out
+     * is the receiver's user int*; ipc_cap_handle is the handle installed
+     * in the receiver's table at handoff (-1 = none).
+     */
+    uintptr_t ipc_cap;
+    int *ipc_cap_out;
+    int ipc_cap_handle;
+    uint8_t ipc_call;              /* staged message is a call awaiting reply */
 } sched_task_t;
 
 /**
@@ -279,6 +304,32 @@ sched_task_t *sched_wq_pop(wait_queue_t *wq);
  * removed @t from its wait queue first (sched_wq_pop).
  */
 void sched_wake(sched_task_t *t, int status);
+
+/*
+ * sched_wq_append - Append an already-blocked task to @wq
+ *
+ * Used when a task is handed off to a queue it did not block on itself
+ * (a caller moved from the sender queue to the reply queue).  The caller
+ * must hold the lock that serializes @wq (the endpoint lock).
+ */
+void sched_wq_append(wait_queue_t *wq, sched_task_t *t);
+
+/*
+ * sched_wq_remove_wake - Remove @t from @wq and wake it with @status
+ *
+ * Atomic with respect to other wait-queue users: if @t is no longer on
+ * @wq (somebody else already took it) nothing happens and -1 is returned,
+ * so a task is never woken twice.  Returns 0 when it removed and woke @t.
+ */
+int sched_wq_remove_wake(wait_queue_t *wq, sched_task_t *t, int status);
+
+/*
+ * sched_wq_abort - Remove @t from whatever queue it is on and wake with @status
+ *
+ * For a task that is exiting while another task waits on it (the caller of
+ * a pending call).  Returns 0 if @t was blocked and woken, -1 otherwise.
+ */
+int sched_wq_abort(sched_task_t *t, int status);
 
 /*
  * sched_finish_switch - Complete the switch that brought this task in

@@ -380,6 +380,35 @@ object_header_t *object_from_handle(object_handle_table_t *table,
     return slot->object;
 }
 
+int object_handle_lookup(object_handle_table_t *table, handle_t handle,
+                         object_header_t **out_object, uint32_t *out_granted)
+{
+    object_handle_slot_t *slot = handle_resolve(table, handle);
+
+    if (!slot)
+        return OBJ_ERR_HANDLE;
+
+    if (out_object)
+        *out_object = slot->object;
+    if (out_granted)
+        *out_granted = slot->granted_access;
+    return OBJ_OK;
+}
+
+int object_handle_insert_granted(object_handle_table_t *table,
+                                 object_header_t *object,
+                                 uint32_t granted_access,
+                                 handle_t *out_handle)
+{
+    /*
+     * No access check by design: the capability already exists (the sender
+     * held @object under @granted_access), so the insert only materializes
+     * the same authority in another table.
+     */
+    return object_handle_table_insert(table, object, granted_access,
+                                      out_handle);
+}
+
 int object_close(object_handle_table_t *table, handle_t handle)
 {
     object_handle_slot_t *slot = handle_resolve(table, handle);

@@ -68,12 +68,23 @@ int setgid(int gid);
 /* Power off (ACPI \_S5).  Returns only if the platform cannot shut down. */
 int shutdown(void);
 /*
- * IPC-1: synchronous endpoints carrying four machine words.
- * endpoint_create returns a descriptor (close it with close), send/recv
- * return 0 or -1.  A blocked sender/receiver returns -1 if the endpoint
- * is destroyed while it waits.
+ * IPC-2: synchronous endpoints carrying four machine words.
+ * endpoint_create returns a descriptor (close it with close).
+ *
+ *   send(ep, m0..m3, cap)  cap is a handle to transfer or -1
+ *   recv(ep, buf, cap_out) cap_out receives the transferred handle or -1
+ *   call(ep, m0..m3, out)  delivers, waits for reply words into out
+ *   reply(m0..m3)         answers the outstanding call
+ *
+ * send/call/recv return 0 or -1; reply returns 0 or -1 when there is no
+ * outstanding call.  A blocked sender/receiver/caller returns -1 if the
+ * endpoint is destroyed (or the server exits) while it waits.
  */
 int endpoint_create(void);
-int send(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
-int recv(int ep, uintptr_t buf[4]);
+int send(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+         int cap);
+int recv(int ep, uintptr_t buf[4], int *cap_out);
+int call(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+         uintptr_t out[4]);
+int reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
 #endif

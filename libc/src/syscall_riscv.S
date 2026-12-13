@@ -38,3 +38,24 @@ syscall5:
     ecall
     ret
     .size syscall5, . - syscall5
+
+/*
+ * Six-argument form (send/call): number plus five words, mapped onto the
+ * kernel ABI's a0..a5 argument registers.
+ *
+ * uintptr_t syscall6(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c,
+ *                    uintptr_t d, uintptr_t e, uintptr_t f);
+ */
+    .globl syscall6
+    .type syscall6, @function
+syscall6:
+    mv      a7, a0
+    mv      a0, a1
+    mv      a1, a2
+    mv      a2, a3
+    mv      a3, a4
+    mv      a4, a5
+    mv      a5, a6
+    ecall
+    ret
+    .size syscall6, . - syscall6
