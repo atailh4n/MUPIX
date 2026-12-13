@@ -95,6 +95,15 @@ void pmm_free(phys_addr_t frame);
 phys_addr_t pmm_max_phys(void);
 
 /**
+ * pmm_managed_base - First physical address the PMM manages
+ *
+ * Bitmap frame N is managed_base + N * PMM_FRAME_SIZE.  Zero on i386
+ * (RAM starts at 0); 0x80000000 on QEMU virt riscv64.  pmm_alloc() never
+ * returns an address below this value.
+ */
+phys_addr_t pmm_managed_base(void);
+
+/**
  * pmm_mark_used - Reserve a physical range in the frame bitmap
  * @param addr Physical start address (need not be page aligned)
  * @param len  Length in bytes

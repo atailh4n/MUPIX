@@ -56,6 +56,8 @@ ARCH_OBJS = \
 	arch/i386/kernel/smp.o \
 	arch/i386/kernel/syscall.o \
 	arch/i386/kernel/task.o \
+	arch/i386/kernel/console.o \
+	arch/i386/kernel/panic.o \
 	arch/i386/acpi/acpi.o \
 	arch/i386/acpi/acpi_aml.o \
 	arch/i386/acpi/acpi_madt.o \
@@ -74,6 +76,10 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/paging.o \
 	arch/riscv64/kernel/main.o \
 	arch/riscv64/kernel/console.o \
+	arch/riscv64/kernel/percpu.o \
+	arch/riscv64/kernel/switch.o \
+	arch/riscv64/kernel/task.o \
+	arch/riscv64/kernel/panic.o \
 	arch/riscv64/kernel/sbi.o \
 	arch/riscv64/kernel/fdt.o \
 	arch/riscv64/kernel/timer.o \
@@ -105,7 +111,16 @@ KERNEL_OBJS = \
 	libc/src/stdlib.o \
 	libc/src/syscall.o
 else
-KERNEL_OBJS =
+# riscv64: generic kernel core only.  vm/object/vfs/fd/elf/user mode are
+# i386-only for now and are deliberately left out.
+KERNEL_OBJS = \
+	kernel/panic.o \
+	kernel/mm/pmm.o \
+	kernel/mm/kmalloc.o \
+	kernel/mm/sched.o \
+	kernel/console/console.o \
+	libc/src/string.o \
+	libc/src/stdlib.o
 endif
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)

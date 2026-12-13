@@ -2,16 +2,20 @@
 #define __ARCH_RISCV64_CONSOLE_H
 
 #include <stdint.h>
+#include <kernel/console.h>
 
 /*
- * Arch-local console for riscv64.  It talks to the SBI debug console and
- * deliberately does not use kernel/console/console.c, which is i386-coupled
- * to VGA and the 8250 serial port.
+ * riscv64 console backend: the SBI debug console (DBCN) under OpenSBI.
+ * The generic console in kernel/console/console.c owns locking,
+ * formatting and the kernel log; this is only the hardware write path.
  */
 
-void console_init(void);
-void console_putc(char c);
-void console_puts(const char *s);
+void arch_console_init(void);
+void arch_console_putc(char c);
+char arch_console_getc(void);
+
+/* Convenience printers used by the riscv64 boot code.  They are built
+ * only for riscv64, so the i386 kernel image is unaffected. */
 void console_puthex(uint64_t value);
 void console_putdec(uint64_t value);
 

@@ -1,22 +1,28 @@
 #include <arch/console.h>
 #include <arch/sbi.h>
 
-void console_init(void)
+/*
+ * riscv64 console backend.  Newline is translated to CRLF because the
+ * SBI console is a raw byte sink.
+ */
+
+void arch_console_init(void)
 {
     sbi_console_init();
 }
 
-void console_putc(char c)
+void arch_console_putc(char c)
 {
     if (c == '\n')
         sbi_console_putc('\r');
     sbi_console_putc(c);
 }
 
-void console_puts(const char *s)
+char arch_console_getc(void)
 {
-    while (*s)
-        console_putc(*s++);
+    /* No input driver in the bring-up kernel; SBI has no legacy getchar
+     * under the modern DBCN extension either. */
+    return '\0';
 }
 
 void console_puthex(uint64_t value)

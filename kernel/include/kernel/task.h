@@ -2,8 +2,10 @@
 #define TASK_H
 
 #include <stdint.h>
-#include <arch/idt.h>
 #include <kernel/sched.h>
+
+/* Saved user register set; defined by the arch (arch/idt.h on i386). */
+struct regs;
 
 /* Unified task type: the scheduler's descriptor is the only one. */
 typedef sched_task_t task_t;

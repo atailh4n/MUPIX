@@ -79,8 +79,8 @@ void task_create(void (*entry)(void))
     new_task->pid = sched_alloc_pid();
     new_task->uid = 0; /* kernel tasks run as root */
     new_task->gid = 0;
-    new_task->stack_base = (uint32_t)stack_mem;
-    new_task->kernel_stack_top = (uint32_t)stack_mem + TASK_KERNEL_STACK_SIZE;
+    new_task->stack_base = (uintptr_t)stack_mem;
+    new_task->kernel_stack_top = (uintptr_t)stack_mem + TASK_KERNEL_STACK_SIZE;
     new_task->time_slice = 10;
     new_task->page_dir = 0; // Kernel task: the kernel address space
 
@@ -93,7 +93,7 @@ void task_create(void (*entry)(void))
     *(--stk) = 0;                        // ESI
     *(--stk) = 0;                        // EDI
 
-    new_task->esp = (uint32_t)stk;
+    new_task->esp = (uintptr_t)stk;
     new_task->entry = entry;
 
     sched_add_task(new_task);
@@ -208,7 +208,7 @@ void enter_user_mode(void (*entry_point)(void))
     task_handle_table();
 
     void *ks = kmalloc(TASK_KERNEL_STACK_SIZE);
-    const uint32_t kernel_stack_top = (uint32_t)ks + TASK_KERNEL_STACK_SIZE;
+    const uintptr_t kernel_stack_top = (uintptr_t)ks + TASK_KERNEL_STACK_SIZE;
 
     /*
      * Keep the scheduler's view in sync first: if an interrupt lands
@@ -301,8 +301,8 @@ int task_fork(struct regs *parent_regs)
         kfree(child);
         return -1;
     }
-    child->stack_base = (uint32_t)stack_mem;
-    child->kernel_stack_top = (uint32_t)stack_mem + TASK_KERNEL_STACK_SIZE;
+    child->stack_base = (uintptr_t)stack_mem;
+    child->kernel_stack_top = (uintptr_t)stack_mem + TASK_KERNEL_STACK_SIZE;
 
     struct regs *child_regs = (struct regs *)kmalloc(sizeof(struct regs));
     if (!child_regs)
@@ -359,7 +359,7 @@ int task_fork(struct regs *parent_regs)
     *(--stk) = 0;
     *(--stk) = 0;
 
-    child->esp = (uint32_t)stk;
+    child->esp = (uintptr_t)stk;
 
     // Add to scheduler
     sched_add_task(child);

@@ -2,6 +2,7 @@
 #include <arch/console.h>
 #include <arch/sbi.h>
 #include <arch/timer.h>
+#include <kernel/sched.h>
 
 /*
  * Periodic 100 Hz S-mode timer.
@@ -98,6 +99,14 @@ void timer_tick(void)
 {
     ticks++;
 
+    /*
+     * Re-arm (and clear the pending S-mode timer bit) BEFORE handing the
+     * tick to the scheduler: sched_tick() may context-switch away, and
+     * the tail of this handler would then not run until this task is
+     * resumed much later, leaving the timer dead.
+     */
+    timer_arm();
+
     if (ticks % TIMER_PRINT_EVERY == 0)
     {
         console_puts("[timer] tick ");
@@ -105,16 +114,8 @@ void timer_tick(void)
         console_putc('\n');
     }
 
-    if (ticks >= TIMER_STOP_TICKS)
-    {
-        console_puts("[timer] ");
-        console_putdec(ticks);
-        console_puts(" ticks, shutting down\n");
-        sbi_shutdown();
-    }
-
-    /* Re-arm; this also clears the pending S-mode timer bit. */
-    timer_arm();
+    /* Charge the running task and preempt it when its slice expires. */
+    sched_tick();
 }
 
 uint64_t timer_frequency(void)

@@ -153,6 +153,11 @@ uint32_t fdt_root_offset(void)
     return 0;
 }
 
+uint32_t fdt_totalsize(void)
+{
+    return fdt_valid ? fdt.totalsize : 0;
+}
+
 void fdt_cells(uint32_t *addr_cells, uint32_t *size_cells)
 {
     const void *prop;
@@ -525,6 +530,158 @@ const void *fdt_get_prop(uint32_t node_offset, const char *name,
             return NULL;
         }
     }
+}
+
+/* Offset just after a node's NUL-terminated name, or -1 on error. */
+static int node_content_start(uint32_t node, uint32_t *out)
+{
+    const uint8_t *sb;
+    uint32_t size, off, k, aligned;
+
+    if (!fdt_valid)
+        return -1;
+    sb = fdt.blob + fdt.off_struct;
+    size = fdt.size_struct;
+    if (node > size || size - node < 4)
+        return -1;
+    if (be32(sb + node) != FDT_BEGIN_NODE)
+        return -1;
+
+    off = node + 4;
+    k = 0;
+    while (off + k < size && sb[off + k] != '\0')
+        k++;
+    if (off + k >= size)
+        return -1;
+    if (align4(off + k + 1, size, &aligned))
+        return -1;
+    *out = aligned;
+    return 0;
+}
+
+/*
+ * Scan forward from @off (inside a node) for the next FDT_BEGIN_NODE.
+ * Returns -1 at the enclosing FDT_END_NODE or on a malformed blob.
+ */
+static int next_child_at(uint32_t off, uint32_t *out)
+{
+    const uint8_t *sb = fdt.blob + fdt.off_struct;
+    uint32_t size = fdt.size_struct;
+
+    for (;;)
+    {
+        uint32_t token, token_off;
+
+        if (off > size || size - off < 4)
+            return -1;
+        token_off = off;
+        token = be32(sb + off);
+        off += 4;
+
+        if (token == FDT_BEGIN_NODE)
+        {
+            *out = token_off;
+            return 0;
+        }
+        else if (token == FDT_PROP)
+        {
+            uint32_t len, aligned;
+
+            if (size - off < 8)
+                return -1;
+            len = be32(sb + off);
+            off += 8;
+            if (len > size - off)
+                return -1;
+            if (align4(len, size - off, &aligned))
+                return -1;
+            off += aligned;
+        }
+        else if (token == FDT_NOP)
+        {
+            continue;
+        }
+        else
+        {
+            /* FDT_END_NODE (no more children) or FDT_END. */
+            return -1;
+        }
+    }
+}
+
+int fdt_first_child(uint32_t node_offset, uint32_t *child_out)
+{
+    uint32_t off;
+
+    if (!child_out || node_content_start(node_offset, &off) != 0)
+        return -1;
+    return next_child_at(off, child_out);
+}
+
+int fdt_next_sibling(uint32_t node_offset, uint32_t *sibling_out)
+{
+    const uint8_t *sb;
+    uint32_t size, off;
+    int depth = 1;
+
+    if (!sibling_out || node_content_start(node_offset, &off) != 0)
+        return -1;
+
+    sb = fdt.blob + fdt.off_struct;
+    size = fdt.size_struct;
+
+    /* Skip this node's whole subtree. */
+    while (depth > 0)
+    {
+        uint32_t token;
+
+        if (off > size || size - off < 4)
+            return -1;
+        token = be32(sb + off);
+        off += 4;
+
+        if (token == FDT_BEGIN_NODE)
+        {
+            uint32_t k = 0, aligned;
+
+            while (off + k < size && sb[off + k] != '\0')
+                k++;
+            if (off + k >= size)
+                return -1;
+            if (align4(off + k + 1, size, &aligned))
+                return -1;
+            off = aligned;
+            depth++;
+        }
+        else if (token == FDT_END_NODE)
+        {
+            depth--;
+        }
+        else if (token == FDT_PROP)
+        {
+            uint32_t len, aligned;
+
+            if (size - off < 8)
+                return -1;
+            len = be32(sb + off);
+            off += 8;
+            if (len > size - off)
+                return -1;
+            if (align4(len, size - off, &aligned))
+                return -1;
+            off += aligned;
+        }
+        else if (token == FDT_NOP)
+        {
+            continue;
+        }
+        else
+        {
+            return -1;
+        }
+    }
+
+    return next_child_at(off, sibling_out);
 }
 
 uint32_t fdt_read_bits32(const void *prop, uint32_t index)

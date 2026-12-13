@@ -2,10 +2,10 @@
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
-#include <arch/gdt.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/spinlock.h>
+#include <arch/task.h>
 #include <kernel/console.h>
 #include <string.h>
 
@@ -43,8 +43,8 @@ static volatile uint32_t system_ticks;
 static uint32_t next_pid = 1;
 static uint32_t next_cpu_rr;
 
-/* Assembly function defined in switch.asm */
-extern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);
+/* Assembly function defined in switch.asm / switch.S. */
+extern void switch_to_task(uintptr_t *old_esp, uintptr_t new_esp);
 
 /* ------------------------------------------------------------------ */
 /* Run queues                                                          */
@@ -141,7 +141,7 @@ static sched_task_t *take_next(struct cpu *self)
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
 
-static sched_task_t *make_idle(struct cpu *c, uint32_t stack_top)
+static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
 {
     sched_task_t *idle = (sched_task_t *)kmalloc(sizeof(sched_task_t));
     if (!idle)
@@ -281,9 +281,9 @@ void sched_ap_start(void)
     {
         sched_schedule();
 
-        /* Queue empty: halt with interrupts enabled; the LAPIC timer
+        /* Queue empty: halt with interrupts enabled; the timer
          * (and any IPI) wakes this CPU. */
-        __asm__ volatile("sti; hlt");
+        arch_idle_wait();
     }
 }
 

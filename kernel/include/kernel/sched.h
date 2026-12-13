@@ -3,7 +3,13 @@
 
 #include <stdint.h>
 #include <kernel/types.h>
-#include <arch/idt.h>
+
+/*
+ * The saved register set is architecture-specific (arch/idt.h on i386);
+ * the scheduler only ever stores a pointer to it, so a forward
+ * declaration keeps this generic header arch-independent.
+ */
+struct regs;
 
 /**
  * Scheduler Subsystem - Round Robin Task Scheduling
@@ -52,9 +58,16 @@ typedef struct sched_task
 
     void (*entry)(void); // Task entry point
     struct regs *user_regs;
-    uint32_t esp;        // Saved stack pointer (context)
-    uint32_t stack_base; // Base address of the task's stack
-    uint32_t kernel_stack_top;
+    /*
+     * Stack pointers are uintptr_t, not uint32_t: a kernel stack on
+     * riscv64 lives above 4 GiB in the direct map, and truncating it
+     * would make the first context switch jump to garbage.  On i386
+     * uintptr_t is 32 bits, so the layout and code generation there are
+     * unchanged.
+     */
+    uintptr_t esp;        // Saved stack pointer (context)
+    uintptr_t stack_base; // Base address of the task's stack
+    uintptr_t kernel_stack_top;
 
     /*
      * Physical address of the task's page directory.  0 means the

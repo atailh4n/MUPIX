@@ -54,4 +54,33 @@ uint64_t paging_root_pa(void);
 /* Number of 4 KiB pages the allocator handed out for page tables. */
 uint64_t paging_table_pages(void);
 
+/*
+ * End of the page-table arena (the first byte after the last table page).
+ * Everything in [kernel image end, paging_arena_used_end()) was carved out
+ * of RAM before the PMM existed and must be reserved so the PMM never
+ * hands out a live page table.
+ */
+uint64_t paging_arena_used_end(void);
+
+/*
+ * Address-space switch.  riscv64 has a single kernel address space (no
+ * user mode yet), so this is a no-op until R5 introduces per-task
+ * directories; the scheduler still calls it so the interface is the same
+ * as i386.
+ */
+static inline void paging_switch(uintptr_t dir_phys)
+{
+    (void)dir_phys;
+}
+
+/*
+ * No user address spaces exist on riscv64 yet, so there is nothing to
+ * destroy.  The declaration is needed by the generic scheduler's reap
+ * path, which is unreachable without user tasks.
+ */
+static inline void paging_destroy_dir(uintptr_t dir_phys)
+{
+    (void)dir_phys;
+}
+
 #endif /* __ARCH_RISCV64_PAGING_H */

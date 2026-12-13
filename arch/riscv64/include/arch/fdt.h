@@ -14,8 +14,20 @@
 
 int fdt_init(const void *blob);
 
+/* Total size of the blob in bytes (for reserving it in the PMM). */
+uint32_t fdt_totalsize(void);
+
 /* The root node is the first token of the structure block, at offset 0. */
 uint32_t fdt_root_offset(void);
+
+/*
+ * Child iteration over the structure block.  fdt_first_child() returns the
+ * first child of @node; fdt_next_sibling() returns the next sibling of
+ * @node (or -1 when it is the last child).  Both return 0 on success and
+ * -1 on error or when there is nothing left.
+ */
+int fdt_first_child(uint32_t node_offset, uint32_t *child_out);
+int fdt_next_sibling(uint32_t node_offset, uint32_t *sibling_out);
 
 /*
  * Find a node by absolute path ("/cpus", "/chosen", "/cpus/cpu@0").

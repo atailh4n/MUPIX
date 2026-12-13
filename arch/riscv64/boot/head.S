@@ -80,6 +80,27 @@ _start:
     add     t4, t2, t4
     sd      t3, 0(t4)
 
+    /*
+     * Also map the 1 GiB direct-map leaf that contains the device tree:
+     * with more than a gigabyte of RAM OpenSBI places the DTB high in
+     * memory, and both paging_init() and the memmap builder read it
+     * through the direct map before any of the final tables exist.
+     * a1 is the DTB physical address and is preserved.
+     */
+    li      t0, 0xFFFFFFC000000000
+    add     t0, t0, a1           /* direct-map VA of the DTB */
+    srli    t0, t0, 30
+    andi    t0, t0, 0x1FF        /* L2 index */
+    slli    t0, t0, 3
+    add     t2, t2, t0
+    srli    t0, a1, 30
+    slli    t0, t0, 30           /* 1 GiB chunk base */
+    srli    t0, t0, 12
+    slli    t0, t0, 10
+    li      t1, 0xCF
+    or      t0, t0, t1
+    sd      t0, 0(t2)
+
     /* satp = Sv39 mode | root PPN. */
     la      t0, boot_root
     srli    t0, t0, 12

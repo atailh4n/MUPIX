@@ -1,9 +1,6 @@
 #include <kernel/console.h>
 #include <kernel/config.h>
-#include <arch/vga.h>
-#include <arch/serial.h>
-#include <arch/io.h>
-#include <arch/keyboard.h>
+#include <arch/console.h>
 #include <arch/spinlock.h>
 
 #if CONFIG_KMSG
@@ -12,15 +9,14 @@
 
 void console_init(void)
 {
-    serial_init();
-    vga_clear_screen();
+    arch_console_init();
 #if CONFIG_KMSG
     kmsg_init();
 #endif
 }
 
 /*
- * VGA and serial are shared by every CPU.  irqsave also makes this safe
+ * The backend is shared by every CPU.  irqsave also makes this safe
  * against an interrupt handler that prints on the same CPU.  Lock order:
  * console_lock -> kmsg_lock (kmsg_emit_char below).
  */
@@ -30,10 +26,9 @@ static spinlock_t console_lock;
 static void console_putc_unlocked(char c)
 {
 #if CONFIG_KMSG
-    kmsg_emit_char(c, VGA_WHITE);
+    kmsg_emit_char(c, 0x0F);
 #endif
-    serial_write_char(c);
-    print_char(c, VGA_WHITE);
+    arch_console_putc(c);
 }
 
 void console_putc(char c)
@@ -55,20 +50,18 @@ void console_puts(const char *s)
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
-void console_put_hex(uint32_t value)
+void console_put_hex(uintptr_t value)
 {
     static const char hex[] = "0123456789ABCDEF";
 
     uint32_t flags;
     spin_lock_irqsave(&console_lock, &flags);
-    for (int i = 28; i >= 0; i -= 4)
+    for (int i = (int)(sizeof(uintptr_t) * 8) - 4; i >= 0; i -= 4)
         console_putc_unlocked(hex[(value >> i) & 0xF]);
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
 char console_getc(void)
 {
-    if (serial_has_data())
-        return serial_read_char();
-    return kbd_getchar();
+    return arch_console_getc();
 }

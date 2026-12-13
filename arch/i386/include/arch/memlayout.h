@@ -43,4 +43,21 @@
 #define phys_to_virt(p) ((void *)(uintptr_t)((uint32_t)(uintptr_t)(p) + KERNEL_VIRT_BASE))
 #define virt_to_phys(p) ((uint32_t)(uintptr_t)(p) - KERNEL_VIRT_BASE)
 
+/*
+ * Physical bounds of the loaded kernel image.  On i386 the image is in the
+ * direct map, so the virtual linker symbols convert with virt_to_phys().
+ */
+extern uint8_t __kernel_start;
+extern uint8_t __kernel_end;
+
+static inline uintptr_t arch_kernel_phys_start(void)
+{
+    return virt_to_phys(&__kernel_start);
+}
+
+static inline uintptr_t arch_kernel_phys_end(void)
+{
+    return virt_to_phys(&__kernel_end);
+}
+
 #endif // ARCH_MEMLAYOUT_H

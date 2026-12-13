@@ -1,10 +1,20 @@
 #include <stdint.h>
+#include <stddef.h>
 #include <arch/console.h>
 #include <arch/fdt.h>
+#include <arch/memlayout.h>
 #include <arch/paging.h>
+#include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <arch/timer.h>
 #include <arch/trap.h>
+#include <kernel/console.h>
+#include <kernel/kmalloc.h>
+#include <kernel/panic.h>
+#include <kernel/pmm.h>
+#include <kernel/sched.h>
+#include <kernel/task.h>
+#include <string.h>
 
 /* Hart that reached riscv64_main; secondary harts are parked in head.S. */
 uint64_t boot_hartid;
@@ -12,94 +22,164 @@ uint64_t boot_hartid;
 /* Physical load address of the kernel image (see paging.h). */
 uint64_t kernel_phys_base;
 
-extern void ebreak_point(void);
+/* Physical address of the device tree, handed over by OpenSBI. */
+static uint64_t boot_dtb_pa;
 
 /* Default QEMU virt timebase, used if /cpus lacks the property. */
 #define DEFAULT_TIMEBASE 10000000ULL
 
-static void print_memory(uint32_t addr_cells, uint32_t size_cells)
-{
-    uint32_t node, len;
-    const void *reg;
-    uint64_t base, size;
+/* The generic kernel is LP64-clean on riscv64: prove it at compile time. */
+_Static_assert(sizeof(size_t) == 8, "riscv64 must be LP64 (sizeof(size_t) == 8)");
+_Static_assert(sizeof(uintptr_t) == 8, "riscv64 pointers must be 64-bit");
+_Static_assert(sizeof(phys_addr_t) == 8, "physical addresses must be 64-bit");
 
-    console_puts("  memory : ");
+/* ------------------------------------------------------------------ */
+/* Boot memory map from the device tree                                 */
+/* ------------------------------------------------------------------ */
+
+static boot_mem_region_t regions[PMM_MAX_REGIONS];
+static pmm_reserved_region_t reserved[PMM_MAX_RESERVED];
+static boot_memmap_t memmap;
+
+static void add_region(uint64_t start, uint64_t end, int usable)
+{
+    if (end <= start)
+        return;
+    if (memmap.region_count >= PMM_MAX_REGIONS)
+        panic("MEMMAP: too many memory regions");
+    regions[memmap.region_count].start = (phys_addr_t)start;
+    regions[memmap.region_count].end = (phys_addr_t)end;
+    regions[memmap.region_count].usable = usable != 0;
+    memmap.region_count++;
+}
+
+static void add_reserved(uint64_t start, uint64_t end)
+{
+    if (end <= start)
+        return;
+    if (memmap.reserved_count >= PMM_MAX_RESERVED)
+        panic("MEMMAP: too many reserved regions");
+    reserved[memmap.reserved_count].start = (phys_addr_t)start;
+    reserved[memmap.reserved_count].end = (phys_addr_t)end;
+    memmap.reserved_count++;
+}
+
+/* Walk every (address, size) pair of a reg property. */
+static void parse_reg(const void *reg, uint32_t len, uint32_t addr_cells,
+                      uint32_t size_cells, int add_as_memory)
+{
+    const uint32_t cells = addr_cells + size_cells;
+
+    if (!reg || cells == 0)
+        return;
+
+    for (uint32_t i = 0; i + cells <= len / 4; i += cells)
+    {
+        const uint64_t base = fdt_read_cells(reg, i, addr_cells);
+        const uint64_t size = fdt_read_cells(reg, i + addr_cells, size_cells);
+
+        if (add_as_memory)
+            add_region(base, base + size, 1);
+        else
+            add_reserved(base, base + size);
+    }
+}
+
+static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
+{
+    uint32_t node, len, addr_cells, size_cells;
+    const void *reg;
+
+    memset(&memmap, 0, sizeof(memmap));
+    memmap.regions = regions;
+    memmap.reserved = reserved;
+
+    fdt_cells(&addr_cells, &size_cells);
+
+    /* Usable RAM: /memory reg entries. */
     if (fdt_find_device_type("memory", &node) != 0)
-    {
-        console_puts("[--] not found\n");
-        return;
-    }
+        panic("MEMMAP: /memory not found in the device tree");
     reg = fdt_get_prop(node, "reg", &len);
     if (!reg || len < (addr_cells + size_cells) * 4)
+        panic("MEMMAP: /memory has no usable reg");
+    parse_reg(reg, len, addr_cells, size_cells, 1);
+
+    /* Reserved regions explicitly described by the firmware. */
+    if (fdt_find_path("/reserved-memory", &node) == 0)
     {
-        console_puts("[--] no usable reg\n");
-        return;
+        uint32_t child;
+        size_t before = memmap.reserved_count;
+        for (int rc = fdt_first_child(node, &child); rc == 0;
+             rc = fdt_next_sibling(child, &child))
+        {
+            const void *r = fdt_get_prop(child, "reg", &len);
+            if (r)
+                parse_reg(r, len, addr_cells, size_cells, 0);
+        }
+        console_puts("[memmap] /reserved-memory from the DTB: ");
+        console_putdec(memmap.reserved_count - before);
+        console_puts(" region(s)\n");
+    }
+    else
+    {
+        /*
+         * QEMU's virt DTB has no /reserved-memory node (verified by
+         * dumping it).  Reserve conservatively instead of guessing:
+         * everything below the kernel image is firmware/boot stub, and
+         * the image, page tables and DTB are reserved explicitly.
+         */
+        console_puts("[memmap] /reserved-memory absent from the DTB; "
+                     "reserving firmware, kernel, page tables and DTB\n");
     }
 
-    base = fdt_read_cells(reg, 0, addr_cells);
-    size = fdt_read_cells(reg, addr_cells, size_cells);
-    console_puts("[ok] base ");
-    console_puthex(base);
-    console_puts(" size ");
-    console_puthex(size);
-    if (size && (size & ((1u << 20) - 1)) == 0)
+    /*
+     * [RAM base, kernel image) is OpenSBI plus the identity-mapped boot
+     * stub.  The DTB does not describe OpenSBI, so reserve the whole span
+     * below the kernel rather than hard-coding an address or size.
+     */
+    if (memmap.region_count == 0)
+        panic("MEMMAP: no memory region");
+    uint64_t ram_base = (uint64_t)regions[0].start;
+    for (size_t i = 1; i < memmap.region_count; i++)
     {
-        console_puts(" (");
-        console_putdec(size >> 20);
-        console_puts(" MiB)");
+        if ((uint64_t)regions[i].start < ram_base)
+            ram_base = (uint64_t)regions[i].start;
     }
-    console_putc('\n');
+    add_reserved(ram_base, arch_kernel_phys_start());
+
+    /* Kernel image itself. */
+    add_reserved(arch_kernel_phys_start(), arch_kernel_phys_end());
+
+    /* Page tables and any boot allocations made before pmm_init(). */
+    add_reserved(arch_kernel_phys_end(), paging_arena_used_end());
+
+    /* The device tree blob is live memory: paging and FDT reads use it. */
+    add_reserved(dtb_pa, dtb_pa + dtb_size);
+
+    console_puts("[memmap] usable regions:\n");
+    for (size_t i = 0; i < memmap.region_count; i++)
+    {
+        console_puts("  ");
+        console_puthex((uint64_t)memmap.regions[i].start);
+        console_puts(" - ");
+        console_puthex((uint64_t)memmap.regions[i].end);
+        console_puts(memmap.regions[i].usable ? " usable\n" : " reserved\n");
+    }
+    console_puts("[memmap] reserved regions:\n");
+    for (size_t i = 0; i < memmap.reserved_count; i++)
+    {
+        console_puts("  ");
+        console_puthex((uint64_t)memmap.reserved[i].start);
+        console_puts(" - ");
+        console_puthex((uint64_t)memmap.reserved[i].end);
+        console_putc('\n');
+    }
 }
 
-static void print_device(const char *name, const char *compat,
-                         uint32_t addr_cells, uint32_t size_cells)
-{
-    uint32_t node, len;
-    const void *reg;
+/* ------------------------------------------------------------------ */
+/* Timebase from /cpus/timebase-frequency                               */
+/* ------------------------------------------------------------------ */
 
-    console_puts("  ");
-    console_puts(name);
-    console_puts(" : ");
-    if (fdt_find_compatible(compat, &node) != 0)
-    {
-        console_puts("[--] not found\n");
-        return;
-    }
-    reg = fdt_get_prop(node, "reg", &len);
-    if (!reg || len < (addr_cells + size_cells) * 4)
-    {
-        console_puts("[--] no usable reg\n");
-        return;
-    }
-
-    console_puts("[ok] base ");
-    console_puthex(fdt_read_cells(reg, 0, addr_cells));
-    console_puts(" size ");
-    console_puthex(fdt_read_cells(reg, addr_cells, size_cells));
-    console_putc('\n');
-}
-
-static void print_timer(uint32_t addr_cells, uint32_t size_cells)
-{
-    if (fdt_find_compatible("riscv,clint0", 0) == 0)
-    {
-        print_device("clint", "riscv,clint0", addr_cells, size_cells);
-        return;
-    }
-    if (fdt_find_compatible("riscv,aclint-mswi", 0) == 0)
-    {
-        print_device("mswi", "riscv,aclint-mswi", addr_cells, size_cells);
-        return;
-    }
-    if (fdt_find_compatible("riscv,aclint-mtimer", 0) == 0)
-    {
-        print_device("mtimer", "riscv,aclint-mtimer", addr_cells, size_cells);
-        return;
-    }
-    print_device("clint", "riscv,clint0", addr_cells, size_cells);
-}
-
-/* Timebase from /cpus/timebase-frequency. */
 static uint64_t read_timebase(void)
 {
     uint32_t node, len;
@@ -114,83 +194,139 @@ static uint64_t read_timebase(void)
     return DEFAULT_TIMEBASE;
 }
 
-/* Substring search, enough for /chosen/bootargs. */
-static int str_contains(const char *haystack, const char *needle)
-{
-    const char *h;
-    const char *n;
+/* ------------------------------------------------------------------ */
+/* Kernel tasks                                                        */
+/* ------------------------------------------------------------------ */
 
-    for (; *haystack; haystack++)
-    {
-        h = haystack;
-        n = needle;
-        while (*h && *n && *h == *n)
-        {
-            h++;
-            n++;
-        }
-        if (!*n)
-            return 1;
-    }
-    return 0;
+static volatile int demo_done;
+static int idle_printed;
+
+/*
+ * A demo kernel task: proves preemption, sleep/wake and context switches
+ * between this task and the idle task.  It never exits (sched_exit would
+ * leave no runnable task), it sleeps forever once done.
+ */
+static void demo_task(void)
+{
+    sched_task_t *self = sched_get_current();
+
+    console_puts("[demo] kernel task running, pid ");
+    console_putdec(self ? self->pid : 0);
+    console_puts("\n");
+
+    sched_sleep(3);
+    console_puts("[demo] woke from sleep\n");
+
+    sched_sleep(2);
+    console_puts("[demo] second wake\n");
+
+    demo_done = 1;
+    console_puts("[demo] done; sleeping forever\n");
+    for (;;)
+        sched_sleep(100);
 }
 
-/* /chosen/bootargs, or NULL.  QEMU puts -append there. */
-static const char *bootargs(void)
-{
-    uint32_t node, len;
-    const void *prop;
+/* ------------------------------------------------------------------ */
 
-    if (fdt_find_path("/chosen", &node) != 0)
-        return 0;
-    prop = fdt_get_prop(node, "bootargs", &len);
-    return prop;
-}
-
-/* Deliberate fault for the "fault" bootarg: a lower-half address has
- * no mapping in the final tables, so the load raises a page fault. */
-static void fault_demo(void)
-{
-    volatile uint64_t value;
-
-    console_puts("[fault] loading from unmapped address 0x10000000\n");
-    value = *(volatile uint64_t *)0x10000000ULL;
-    (void)value;
-
-    /* Not reached: the trap handler shuts down on a load page fault. */
-    console_puts("[fault] unexpected: load succeeded\n");
-}
-
-/* Runs at the higher half.  Entered from enter_higher_half() below. */
+/*
+ * Runs at the higher half.  Entered from enter_higher_half() below.
+ *
+ * Boot order mirrors i386 where it makes sense:
+ *   trap -> percpu -> PMM -> kmalloc -> scheduler -> timer -> idle.
+ */
 static void higher_half_main(void)
 {
-    const char *args;
-
     /* The direct map was executable during the hand-off only. */
     paging_lock_down();
 
     console_puts("[main] higher half, global at ");
     console_puthex((uint64_t)&boot_hartid);
+    console_puts(", sizeof(size_t) = ");
+    console_putdec(sizeof(size_t));
     console_putc('\n');
 
     trap_init();
 
-    console_puts("\nTriggering ebreak at ");
-    console_puthex((uint64_t)ebreak_point);
-    console_puts("...\n");
-    ebreak_point();
-    console_puts("[main] ebreak returned, execution continues\n");
+    /* tp = &cpus[0] (the boot hart is CPU index 0). */
+    percpu_init((uint32_t)boot_hartid);
 
-    args = bootargs();
-    if (args && str_contains(args, "fault"))
-        fault_demo();
+    /* The boot flow becomes CPU 0's idle task; its stack top is here. */
+    uintptr_t sp;
+    asm volatile("mv %0, sp" : "=r"(sp));
+    this_cpu()->kernel_stack_top = sp;
+
+    build_memmap(boot_dtb_pa, fdt_totalsize());
+
+    pmm_init(&memmap);
+
+    pmm_stats_t stats = pmm_get_stats();
+    console_puts("[PMM] managed base ");
+    console_puthex((uint64_t)pmm_managed_base());
+    console_puts(", limit ");
+    console_puthex((uint64_t)pmm_max_phys());
+    console_puts("\n[PMM] total ");
+    console_putdec(stats.total_frames);
+    console_puts(" frames, used ");
+    console_putdec(stats.used_frames);
+    console_puts(", free ");
+    console_putdec(stats.free_frames);
+    if (stats.unmanaged_bytes)
+    {
+        console_puts(", unmanaged ");
+        console_putdec(stats.unmanaged_bytes);
+        console_puts(" bytes");
+    }
+    console_puts("\n");
+
+    kmalloc_init(KMALLOC_DEFAULT_SIZE);
+
+    /*
+     * Edge check: a frame from the PMM lies above managed_base and is
+     * writable/readable through the direct map.
+     */
+    const phys_addr_t probe = pmm_alloc();
+    if (!probe || probe < pmm_managed_base())
+        panic("riscv64: pmm_alloc returned a frame below managed_base");
+    volatile uint64_t *probe_virt = (volatile uint64_t *)phys_to_virt(probe);
+    *probe_virt = 0xC0FFEE123456789AULL;
+    if (*probe_virt != 0xC0FFEE123456789AULL)
+        panic("riscv64: allocated frame not reachable through the direct map");
+    pmm_free(probe);
+    console_puts("[OK] direct map: frame ");
+    console_puthex((uint64_t)probe);
+    console_puts(" write/read verified\n");
+
+    sched_init();
+
+    task_create(demo_task);
 
     timer_init(read_timebase());
     timer_enable();
 
-    /* Wait for the tick-driven shutdown. */
+    /*
+     * Idle loop.  Nothing else runs on this hart once the demo task is
+     * asleep; wait for a couple of printed timer ticks and shut down.
+     */
     for (;;)
+    {
+        sched_schedule();
+
+        if (!idle_printed)
+        {
+            console_puts("[idle] idle task running\n");
+            idle_printed = 1;
+        }
+
+        if (demo_done && sched_get_ticks() >= 20)
+        {
+            console_puts("[main] demo finished at tick ");
+            console_putdec(sched_get_ticks());
+            console_puts(", shutting down\n");
+            sbi_shutdown();
+        }
+
         asm volatile("wfi");
+    }
 }
 
 /*
@@ -212,9 +348,8 @@ static void enter_higher_half(void)
 
 void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
 {
-    uint32_t addr_cells, size_cells;
-
     boot_hartid = hartid;
+    boot_dtb_pa = dtb;
     kernel_phys_base = phys_base;
 
     console_init();
@@ -226,23 +361,16 @@ void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
 
     /* The device tree is a physical address; reach it through the
      * direct map (it is inside the mapped RAM). */
-    dtb = (uint64_t)DIRECT_MAP(dtb);
+    const uint64_t dtb_va = (uint64_t)DIRECT_MAP(dtb);
 
-    if (fdt_init((const void *)dtb) != 0)
+    if (fdt_init((const void *)dtb_va) != 0)
     {
         console_puts("  dtb    : [--] invalid device tree\n");
         sbi_shutdown();
     }
 
-    fdt_cells(&addr_cells, &size_cells);
-
-    print_memory(addr_cells, size_cells);
-    print_device("uart", "ns16550a", addr_cells, size_cells);
-    print_device("plic", "riscv,plic0", addr_cells, size_cells);
-    print_timer(addr_cells, size_cells);
-
     /* Build the final Sv39 tables and switch to them. */
-    paging_init(dtb);
+    paging_init(dtb_va);
 
     /* The final root is active: continue in the higher half. */
     enter_higher_half();

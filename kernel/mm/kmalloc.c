@@ -4,7 +4,6 @@
 #include <kernel/panic.h>
 #include <arch/memlayout.h>
 #include <arch/spinlock.h>
-#include <arch/vga.h>
 #include <string.h>
 
 /**
@@ -78,7 +77,7 @@ void *kmalloc(size_t size)
             // Need space for header + at least 8 bytes of data
             if (curr->size > size + sizeof(kmalloc_block_t) + 8)
             {
-                kmalloc_block_t *new_block = (kmalloc_block_t *)((uint32_t)curr + sizeof(kmalloc_block_t) + size);
+                kmalloc_block_t *new_block = (kmalloc_block_t *)((uintptr_t)curr + sizeof(kmalloc_block_t) + size);
                 new_block->size = curr->size - size - sizeof(kmalloc_block_t);
                 new_block->is_free = 1;
                 new_block->next = curr->next;
@@ -89,7 +88,7 @@ void *kmalloc(size_t size)
 
             curr->is_free = 0;
             spin_unlock_irqrestore(&heap_lock, flags);
-            return (void *)((uint32_t)curr + sizeof(kmalloc_block_t));
+            return (void *)((uintptr_t)curr + sizeof(kmalloc_block_t));
         }
         curr = curr->next;
     }
@@ -113,7 +112,7 @@ void kfree(void *ptr)
     uint32_t flags;
     spin_lock_irqsave(&heap_lock, &flags);
 
-    kmalloc_block_t *block = (kmalloc_block_t *)((uint32_t)ptr - sizeof(kmalloc_block_t));
+    kmalloc_block_t *block = (kmalloc_block_t *)((uintptr_t)ptr - sizeof(kmalloc_block_t));
     block->is_free = 1;
 
     // One-pass coalescing
@@ -123,7 +122,7 @@ void kfree(void *ptr)
         if (curr->is_free && curr->next->is_free)
         {
             // Check if they are physically adjacent
-            if ((uint32_t)curr + sizeof(kmalloc_block_t) + curr->size == (uint32_t)curr->next)
+            if ((uintptr_t)curr + sizeof(kmalloc_block_t) + curr->size == (uintptr_t)curr->next)
             {
                 curr->size += sizeof(kmalloc_block_t) + curr->next->size;
                 curr->next = curr->next->next;

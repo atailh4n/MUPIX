@@ -12,9 +12,12 @@
  * 1 for "used/reserved" and 0 for "free/allocatable".
  *
  * The bitmap is a static array in .bss: PMM_BOOTSTRAP_SIZE bytes cover
- * the whole direct-map window (32 KiB), so it never needs to be
- * relocated. Frames the kernel cannot reach through the direct map are
- * not managed at all: total_pages is clamped to DIRECT_MAP_LIMIT.
+ * up to 1 GiB of managed span, so it never needs to be relocated.  Bit N
+ * describes managed_base + N * PMM_FRAME_SIZE; managed_base is the
+ * page-aligned start of the lowest usable region (0 on i386, RAM base on
+ * QEMU virt riscv64).  Frames the kernel cannot reach through the direct
+ * map are not managed at all: total_pages is clamped to DIRECT_MAP_LIMIT
+ * (and to what the static bitmap can describe).
  *
  * Accounting is honest: total_pages is derived from the highest usable
  * frame and free_frames is counted from the live bitmap, so reserved
@@ -27,12 +30,8 @@
 #define PMM_SELF_CHECK 0
 #endif
 
-// Kernel boundaries from the linker (virtual; converted to physical).
-extern uint8_t __kernel_start;
-extern uint8_t __kernel_end;
-
-static phys_addr_t k_start = virt_to_phys(&__kernel_start);
-static phys_addr_t k_end   = virt_to_phys(&__kernel_end);
+static phys_addr_t k_start;
+static phys_addr_t k_end;
 static size_t kernel_size;
 
 static phys_addr_t pool[PMM_POOL_SIZE];
@@ -52,6 +51,16 @@ static uint8_t *bitmap = bootstrap_bitmap;
 
 static size_t bitmap_length = 0;   // size of the bitmap in bytes
 static size_t total_pages;         // total frames managed
+
+/*
+ * First managed physical address.  Bit N of the bitmap describes
+ * managed_base + N * PMM_FRAME_SIZE, NOT physical address N*4096.  On
+ * i386 the lowest usable region starts at 0, so managed_base is 0 and
+ * every index is unchanged; on riscv64 RAM starts at 0x80000000 and a
+ * bitmap indexed from physical 0 would waste half its capacity (and
+ * overflow the static array for a 128 MiB machine).
+ */
+static phys_addr_t managed_base;
 
 /* Highest managed physical address */
 static phys_addr_t max_phys_addr;
@@ -79,27 +88,32 @@ static size_t reserved_list_count = 0;
 /**
  * bitmap_mark_range - Mark every frame touched by [addr, addr+len)
  *
- * @bm must be a bitmap with the same layout as the live one. The range
- * is clamped to the managed physical range and the loop stops before
- * writing past bitmap_length, so an entry above max_phys_addr (e.g. the
- * reserved region ending at 4 GiB) is harmless.
+ * @bm must be a bitmap with the same layout as the live one: bit N is
+ * managed_base + N * PMM_FRAME_SIZE.  The range is clamped to the
+ * managed physical range and the loop stops before writing past
+ * bitmap_length, so an entry above max_phys_addr (e.g. the reserved
+ * region ending at 4 GiB) is harmless.  A range entirely below
+ * managed_base (the null-page guard on riscv64) is a no-op.
  */
 static void bitmap_mark_range(uint8_t *bm, const phys_addr_t addr, const size_t len)
 {
     if (len == 0)
         return;
 
-    const uint64_t start = (uint64_t)addr;
-    uint64_t end = (uint64_t)addr + (uint64_t)len;   // exclusive
-    const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
+    const uint64_t base = (uint64_t)managed_base;
+    uint64_t start = (uint64_t)addr;
+    uint64_t end = start + (uint64_t)len;            // exclusive
+    const uint64_t managed_end = base + (uint64_t)total_pages * PMM_FRAME_SIZE;
 
-    if (start >= managed_end)
+    if (end <= base || start >= managed_end)
         return;
+    if (start < base)
+        start = base;
     if (end > managed_end)
         end = managed_end;
 
-    const size_t start_page = (size_t)(start / PMM_FRAME_SIZE);
-    size_t end_page = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+    const size_t start_page = (size_t)((start - base) / PMM_FRAME_SIZE);
+    size_t end_page = (size_t)((end - base + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
     if (end_page > total_pages)
         end_page = total_pages;
 
@@ -157,7 +171,9 @@ static void reserve_range(const phys_addr_t start, const phys_addr_t end)
  *
  * Ends are handled in 64 bits so a region ending at 4 GiB merges
  * correctly; the reservations themselves are clamped to max_phys, which
- * is always a 32-bit managed address.
+ * is always a managed address.  The scan starts at managed_base: memory
+ * below it is outside the bitmap and must not be marked (on i386
+ * managed_base is 0, so the pass is identical to before).
  */
 static void reserve_gaps(const boot_mem_region_t *regions, const size_t count,
                          const phys_addr_t max_phys)
@@ -182,7 +198,7 @@ static void reserve_gaps(const boot_mem_region_t *regions, const size_t count,
         sorted_count++;
     }
 
-    uint64_t cursor = 0;
+    uint64_t cursor = (uint64_t)managed_base;
     for (size_t i = 0; i < sorted_count; i++)
     {
         // Compare in 64 bits without copying 64-bit values around: the
@@ -244,24 +260,27 @@ static void pmm_self_check(void)
     if (mismatches)
     {
         console_puts("PMM: self-check bitmap mismatches: ");
-        console_put_hex((uint32_t)mismatches);
+        console_put_hex((uintptr_t)mismatches);
         console_putc('\n');
         panic("PMM: boot-time self-check failed");
     }
 
     for (size_t i = 0; i < reserved_list_count; i++)
     {
-        const phys_addr_t rstart = reserved_list[i].start;
+        phys_addr_t rstart = reserved_list[i].start;
         uint64_t rend = reserved_list[i].end;
-        const uint64_t managed_end = (uint64_t)total_pages * PMM_FRAME_SIZE;
+        const uint64_t base = (uint64_t)managed_base;
+        const uint64_t managed_end = base + (uint64_t)total_pages * PMM_FRAME_SIZE;
 
-        if (rstart >= managed_end)
+        if (rend <= base || rstart >= managed_end)
             continue;
+        if (rstart < base)
+            rstart = base;
         if (rend > managed_end)
             rend = managed_end;
 
-        const size_t first_page = rstart / PMM_FRAME_SIZE;
-        const size_t last_page  = (size_t)((rend + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+        const size_t first_page = (size_t)(((uint64_t)rstart - base) / PMM_FRAME_SIZE);
+        const size_t last_page  = (size_t)(((rend - base) + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
         for (size_t page = first_page; page < last_page && page < total_pages; page++)
         {
             if (!(bitmap[page / 8] & (uint8_t)(1u << (page % 8))))
@@ -286,7 +305,7 @@ static phys_addr_t bitmap_alloc_frame(void)
         if ((bitmap[byte_index] & (uint8_t)(1u << bit_index)) == 0)
         {
             bitmap[byte_index] |= (uint8_t)(1u << bit_index);
-            return page * PMM_FRAME_SIZE;
+            return managed_base + page * PMM_FRAME_SIZE;
         }
     }
     panic("PMM: out of memory");
@@ -300,15 +319,37 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     if (pmm_mmap->region_count > PMM_MAX_REGIONS)
         panic("PMM: too many memory map regions");
 
+    k_start = arch_kernel_phys_start();
+    k_end   = arch_kernel_phys_end();
     kernel_size = k_end - k_start;
     max_phys_addr = k_end;
 
-    // Find the highest usable physical address
+    /*
+     * The bitmap is relative to the lowest usable frame, so its 32 KiB
+     * cover PMM_BOOTSTRAP_SIZE*8 frames wherever RAM happens to start.
+     * Align up: a frame half outside the region is not fully usable.
+     */
+    managed_base = 0;
+    bool have_usable = false;
     for (size_t i = 0; i < pmm_mmap->region_count; i++) {
         const boot_mem_region_t *mr = &pmm_mmap->regions[i];
-        if (mr->usable && mr->end > max_phys_addr)
+        if (!mr->usable || mr->end <= mr->start)
+            continue;
+
+        const phys_addr_t region_start =
+            (mr->start + PMM_FRAME_SIZE - 1) & ~(phys_addr_t)(PMM_FRAME_SIZE - 1);
+        if (region_start >= mr->end)
+            continue;
+
+        if (!have_usable || region_start < managed_base)
+            managed_base = region_start;
+        have_usable = true;
+
+        if (mr->end > max_phys_addr)
             max_phys_addr = mr->end;
     }
+    if (!have_usable)
+        panic("PMM: no usable memory region");
 
     /*
      * The kernel can only dereference physical memory through the direct
@@ -320,19 +361,37 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
         max_phys_addr = DIRECT_MAP_LIMIT;
 
         console_puts("[PMM] RAM above the direct-map limit (0x");
-        console_put_hex((uint32_t)DIRECT_MAP_LIMIT);
+        console_put_hex((uintptr_t)DIRECT_MAP_LIMIT);
         console_puts(") is unmanaged: ");
-        console_put_hex((uint32_t)unmanaged_bytes);
+        console_put_hex((uintptr_t)unmanaged_bytes);
         console_puts(" bytes\n");
     }
 
-    // Calculate total pages and bitmap size
-    total_pages   = (max_phys_addr + 0xFFF) / PMM_FRAME_SIZE;
+    /*
+     * The bootstrap bitmap is static and cannot grow.  Cap the managed
+     * span to what it can describe and report the rest as unmanaged
+     * instead of panicking; a dynamically allocated bitmap is future
+     * work.
+     */
+    const uint64_t bitmap_capacity =
+        (uint64_t)PMM_BOOTSTRAP_SIZE * 8 * PMM_FRAME_SIZE;
+    if ((uint64_t)max_phys_addr > (uint64_t)managed_base + bitmap_capacity) {
+        unmanaged_bytes += max_phys_addr - (managed_base + bitmap_capacity);
+        max_phys_addr = managed_base + bitmap_capacity;
+
+        console_puts("[PMM] RAM above the bootstrap bitmap capacity is unmanaged: ");
+        console_put_hex((uintptr_t)unmanaged_bytes);
+        console_puts(" bytes total unmanaged\n");
+    }
+
+    if (max_phys_addr <= managed_base)
+        panic("PMM: no memory inside the managed window");
+
+    // Calculate total pages and bitmap size (relative to managed_base)
+    total_pages   = (max_phys_addr - managed_base + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
     bitmap_length = (total_pages + 7) / 8;   // bytes needed
 
-    // The static bitmap must cover the whole direct-map window. It lives
-    // in .bss inside the kernel image, which is reserved below, so it
-    // never needs a frame of its own.
+    // The static bitmap must cover the managed span.
     if (bitmap_length > PMM_BOOTSTRAP_SIZE)
         panic("PMM: bootstrap bitmap too small for physical memory");
 
@@ -420,7 +479,7 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
                 size_t bit_index  = page % 8;
                 bitmap[byte_index] |= (1 << bit_index);
             }
-            *out_addr = i * PMM_FRAME_SIZE;
+            *out_addr = managed_base + i * PMM_FRAME_SIZE;
             spin_unlock_irqrestore(&pmm_lock, flags);
             return true;
         }
@@ -436,7 +495,12 @@ void pmm_free(phys_addr_t frame)
     uint32_t flags;
     spin_lock_irqsave(&pmm_lock, &flags);
 
-    size_t page = frame / PMM_FRAME_SIZE;
+    if (frame < managed_base) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
+        return;
+    }
+
+    size_t page = (frame - managed_base) / PMM_FRAME_SIZE;
     if (page >= total_pages) {
         spin_unlock_irqrestore(&pmm_lock, flags);
         return;
@@ -448,7 +512,7 @@ void pmm_free(phys_addr_t frame)
     if (!(bitmap[byte_index] & (1 << bit_index))) {
         spin_unlock_irqrestore(&pmm_lock, flags);
         console_puts("DOUBLE FREE at frame: ");
-        console_put_hex((uint32_t)frame);
+        console_put_hex((uintptr_t)frame);
         console_puts("\n");
         panic("PMM: Double free detected");
     }
@@ -460,6 +524,11 @@ void pmm_free(phys_addr_t frame)
 phys_addr_t pmm_max_phys(void)
 {
     return max_phys_addr;
+}
+
+phys_addr_t pmm_managed_base(void)
+{
+    return managed_base;
 }
 
 size_t pmm_total_frames(void)

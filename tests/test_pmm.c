@@ -32,40 +32,48 @@ static int tests_failed = 0;
 #define TEST_ASSERT_EQ(a, b, msg) \
     TEST_ASSERT((a) == (b), msg " (expected " #a " == " #b ")")
 
-// Simplified PMM implementation for host testing
+// Simplified PMM implementation for host testing.  Mirrors the kernel's
+// base-relative bitmap: bit N describes managed_base + N*PMM_FRAME_SIZE.
 typedef struct {
     uint8_t *bitmap;
     size_t bitmap_length;
     size_t total_pages;
-    uint32_t pool[PMM_POOL_SIZE];
+    uint64_t pool[PMM_POOL_SIZE];
     int pool_index;
-    uint32_t min_phys_addr;
-    uint32_t max_phys_addr;
+    uint64_t managed_base;
+    uint64_t max_phys_addr;
 } pmm_state_t;
 
-static void pmm_init_test(pmm_state_t *pmm, uint32_t total_mem_mb) {
-    pmm->total_pages = (total_mem_mb * 1024 * 1024) / PMM_FRAME_SIZE;
+static void pmm_init_test_base(pmm_state_t *pmm, uint32_t total_mem_mb,
+                               uint64_t managed_base) {
+    pmm->total_pages = ((uint64_t)total_mem_mb * 1024 * 1024) / PMM_FRAME_SIZE;
     pmm->bitmap_length = (pmm->total_pages + 7) / 8;
     pmm->bitmap = calloc(1, pmm->bitmap_length);
     pmm->pool_index = 0;
-    pmm->min_phys_addr = PMM_FRAME_SIZE;  // Skip first frame
-    pmm->max_phys_addr = total_mem_mb * 1024 * 1024;
+    pmm->managed_base = managed_base;
+    pmm->max_phys_addr = managed_base + pmm->total_pages * PMM_FRAME_SIZE;
 }
 
-// Mirrors the kernel's bitmap_mark_range/pmm_mark_used: page-align both
-// ends, clamp to the managed range, never write past bitmap_length.
-static void pmm_mark_used(pmm_state_t *pmm, uint32_t addr, size_t len) {
+static void pmm_init_test(pmm_state_t *pmm, uint32_t total_mem_mb) {
+    pmm_init_test_base(pmm, total_mem_mb, 0);
+}
+
+// Mirrors the kernel's bitmap_mark_range/pmm_mark_used: clamp to the
+// managed range [managed_base, managed_base + total_pages*4K), never
+// write past bitmap_length, and ignore ranges entirely below the base.
+static void pmm_mark_used(pmm_state_t *pmm, uint64_t addr, size_t len) {
     if (len == 0) return;
 
     uint64_t start = addr;
-    uint64_t end = (uint64_t)addr + (uint64_t)len;
-    uint64_t managed_end = (uint64_t)pmm->total_pages * PMM_FRAME_SIZE;
+    uint64_t end = addr + (uint64_t)len;
+    uint64_t managed_end = pmm->managed_base + (uint64_t)pmm->total_pages * PMM_FRAME_SIZE;
 
-    if (start >= managed_end) return;
+    if (end <= pmm->managed_base || start >= managed_end) return;
+    if (start < pmm->managed_base) start = pmm->managed_base;
     if (end > managed_end) end = managed_end;
 
-    size_t start_page = (size_t)(start / PMM_FRAME_SIZE);
-    size_t end_page = (size_t)((end + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
+    size_t start_page = (size_t)((start - pmm->managed_base) / PMM_FRAME_SIZE);
+    size_t end_page = (size_t)((end - pmm->managed_base + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE);
     if (end_page > pmm->total_pages) end_page = pmm->total_pages;
 
     for (size_t page = start_page; page < end_page; page++) {
@@ -89,18 +97,18 @@ static int pmm_is_used(const pmm_state_t *pmm, size_t page) {
 }
 
 // Mirrors the kernel's reserve_gaps(): sort all mmap entries by start,
-// merge overlaps, then reserve everything in [0, max_phys) that the
-// merged union does not describe. Entries may be unsorted and overlap.
+// merge overlaps, then reserve everything in [managed_base, max_phys) that
+// the merged union does not describe.  Entries may be unsorted and overlap.
 typedef struct {
-    uint32_t start;
-    uint32_t end;
+    uint64_t start;
+    uint64_t end;
     bool usable;
 } test_region_t;
 
 static void reserve_gaps_test(pmm_state_t *pmm, const test_region_t *regions,
-                              size_t count, uint32_t max_phys) {
-    uint32_t sorted_start[64];
-    uint32_t sorted_end[64];
+                              size_t count, uint64_t max_phys) {
+    uint64_t sorted_start[64];
+    uint64_t sorted_end[64];
     size_t n = 0;
 
     for (size_t i = 0; i < count; i++) {
@@ -118,7 +126,7 @@ static void reserve_gaps_test(pmm_state_t *pmm, const test_region_t *regions,
         n++;
     }
 
-    uint64_t cursor = 0;
+    uint64_t cursor = pmm->managed_base;
     for (size_t i = 0; i < n; i++) {
         uint64_t start = sorted_start[i];
         uint64_t end = sorted_end[i];
@@ -128,7 +136,7 @@ static void reserve_gaps_test(pmm_state_t *pmm, const test_region_t *regions,
             if (gap_end > max_phys)
                 gap_end = max_phys;
             if (cursor < gap_end)
-                pmm_mark_used(pmm, (uint32_t)cursor, (size_t)(gap_end - cursor));
+                pmm_mark_used(pmm, cursor, (size_t)(gap_end - cursor));
         }
         if (end > cursor)
             cursor = end;
@@ -136,10 +144,10 @@ static void reserve_gaps_test(pmm_state_t *pmm, const test_region_t *regions,
             break;
     }
     if (cursor < max_phys)
-        pmm_mark_used(pmm, (uint32_t)cursor, (size_t)(max_phys - cursor));
+        pmm_mark_used(pmm, cursor, (size_t)(max_phys - cursor));
 }
 
-static uint32_t pmm_alloc_frame(pmm_state_t *pmm) {
+static uint64_t pmm_alloc_frame(pmm_state_t *pmm) {
     // Use pool first
     if (pmm->pool_index > 0) {
         return pmm->pool[--pmm->pool_index];
@@ -150,7 +158,7 @@ static uint32_t pmm_alloc_frame(pmm_state_t *pmm) {
             for (int bit = 0; bit < 8; bit++) {
                 if ((pmm->bitmap[i] & (1 << bit)) == 0) {
                     pmm->bitmap[i] |= (1 << bit);
-                    return (i * 8 + bit) * PMM_FRAME_SIZE;
+                    return pmm->managed_base + (i * 8 + bit) * PMM_FRAME_SIZE;
                 }
             }
         }
@@ -158,18 +166,57 @@ static uint32_t pmm_alloc_frame(pmm_state_t *pmm) {
     return 0;  // Out of memory
 }
 
-static void pmm_free_frame(pmm_state_t *pmm, uint32_t frame) {
-    size_t page = frame / PMM_FRAME_SIZE;
+static void pmm_free_frame(pmm_state_t *pmm, uint64_t frame) {
+    if (frame < pmm->managed_base) return;
+    size_t page = (size_t)((frame - pmm->managed_base) / PMM_FRAME_SIZE);
     if (page >= pmm->total_pages) return;
-    
+
     size_t byte_idx = page / 8;
     size_t bit_idx = page % 8;
-    
+
     // Check double-free
     if (!(pmm->bitmap[byte_idx] & (1 << bit_idx))) {
         return;  // Double free detected
     }
     pmm->bitmap[byte_idx] &= ~(1 << bit_idx);
+}
+
+// Mirrors the kernel self-check: rebuild a reference bitmap from a
+// reservation log and compare it with the live one.
+static int pmm_self_check(pmm_state_t *pmm, const test_region_t *reserved,
+                          size_t count) {
+    uint8_t *ref = calloc(1, pmm->bitmap_length);
+    uint8_t *live = pmm->bitmap;
+
+    pmm->bitmap = ref;
+    for (size_t i = 0; i < count; i++)
+        pmm_mark_used(pmm, reserved[i].start, (size_t)(reserved[i].end - reserved[i].start));
+    pmm->bitmap = live;
+
+    int ok = memcmp(ref, live, pmm->bitmap_length) == 0;
+    free(ref);
+    return ok;
+}
+
+// Find and mark @n contiguous frames, returning their physical address.
+static uint64_t pmm_alloc_contiguous(pmm_state_t *pmm, size_t n) {
+    for (size_t i = 0; i + n <= pmm->total_pages; i++) {
+        size_t j;
+        for (j = 0; j < n; j++) {
+            size_t page = i + j;
+            if (pmm->bitmap[page / 8] & (1 << (page % 8)))
+                break;
+        }
+        if (j == n) {
+            for (size_t k = 0; k < n; k++) {
+                size_t page = i + k;
+                pmm->bitmap[page / 8] |= (1 << (page % 8));
+            }
+            return pmm->managed_base + i * PMM_FRAME_SIZE;
+        }
+        i += j;
+    }
+    return 0;
 }
 
 static void pmm_cleanup(pmm_state_t *pmm) {
@@ -577,6 +624,77 @@ static void test_gap_union_unsorted_overlap() {
     pmm_cleanup(&pmm);
 }
 
+// High physical base: QEMU virt riscv64 RAM starts at 0x80000000.  The
+// bitmap must be indexed from managed_base, the null-page guard must be a
+// no-op (it is below the managed range), and no allocation may ever fall
+// below the base.
+static void test_high_base() {
+    printf("\n=== Test: High Managed Base (0x80000000) ===\n");
+
+    const uint64_t base = 0x80000000ULL;
+    const uint64_t mib = 1024 * 1024;
+    pmm_state_t pmm;
+    pmm_init_test_base(&pmm, 128, base);  // 128 MiB at 0x80000000
+
+    TEST_ASSERT_EQ(pmm.total_pages, 32768, "128 MiB = 32768 frames");
+    TEST_ASSERT_EQ(pmm.managed_base, base, "Managed base is RAM start");
+
+    // The kernel's null-page guard is applied to the absolute range
+    // [0, 4K); it lies entirely below managed_base and must change nothing.
+    pmm_mark_used(&pmm, 0, PMM_FRAME_SIZE);
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), 32768, "Guard below base is a no-op");
+
+    // Kernel-ish reservation at the start of managed RAM.
+    pmm_mark_used(&pmm, base, 1 * mib);
+    TEST_ASSERT(pmm_is_used(&pmm, 0), "First managed frame reserved");
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), 32768 - 256,
+                   "128 MiB free count after 1 MiB reservation");
+
+    // A gap absent from the map above the described region.
+    const test_region_t map[] = {
+        { base, base + 16 * mib, true },
+    };
+    reserve_gaps_test(&pmm, map, 1, base + 128 * mib);
+    TEST_ASSERT(pmm_is_used(&pmm, (size_t)((base + 16 * mib - base) / PMM_FRAME_SIZE)),
+                "Gap above the map is reserved");
+    TEST_ASSERT(!pmm_is_used(&pmm, (size_t)((base + 8 * mib - base) / PMM_FRAME_SIZE)),
+                "Described region stays allocatable");
+
+    // Self-check against the reservation log (guard is a no-op).
+    const test_region_t reserved[] = {
+        { 0, PMM_FRAME_SIZE, true },
+        { base, base + 1 * mib, true },
+        { base + 16 * mib, base + 128 * mib, true },
+    };
+    TEST_ASSERT(pmm_self_check(&pmm, reserved, 3),
+                "Self-check rebuilds the live bitmap");
+
+    // Allocation: never below managed_base, and above the reserved area.
+    uint64_t f1 = pmm_alloc_frame(&pmm);
+    TEST_ASSERT(f1 >= base + 1 * mib, "Allocation above the reserved area");
+    TEST_ASSERT(f1 >= base, "Allocation never below managed_base");
+    TEST_ASSERT_EQ(f1 % PMM_FRAME_SIZE, 0, "Frame aligned to 4KB");
+    TEST_ASSERT(f1 < base + 128 * mib, "Allocation inside managed RAM");
+
+    // Free and reuse.
+    pmm_free_frame(&pmm, f1);
+    uint64_t f2 = pmm_alloc_frame(&pmm);
+    TEST_ASSERT_EQ(f2, f1, "Freed frame reallocated");
+
+    // Contiguous allocation is also base-relative.
+    uint64_t c = pmm_alloc_contiguous(&pmm, 4);
+    TEST_ASSERT(c != 0, "Found 4 contiguous frames");
+    TEST_ASSERT(c >= base, "Contiguous run above managed_base");
+    TEST_ASSERT_EQ(c % PMM_FRAME_SIZE, 0, "Contiguous run page aligned");
+
+    // A frame below the base is ignored by free (never corrupts bitmap 0).
+    size_t before = pmm_free_frames(&pmm);
+    pmm_free_frame(&pmm, 0x1000);
+    TEST_ASSERT_EQ(pmm_free_frames(&pmm), before, "Free below base is ignored");
+
+    pmm_cleanup(&pmm);
+}
+
 int main() {
     printf("PMM Allocator Tests\n");
     printf("===================\n");
@@ -595,6 +713,7 @@ int main() {
     test_free_count();
     test_gap_reservation();
     test_gap_union_unsorted_overlap();
+    test_high_base();
     
     printf("\n===================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

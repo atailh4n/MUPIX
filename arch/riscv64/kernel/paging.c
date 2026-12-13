@@ -73,7 +73,8 @@ static uint64_t arena_next;
 static uint64_t arena_end;
 static uint64_t table_pages;
 static uint64_t root_pa;
-static uint64_t direct_leaf;   /* root index of the RAM direct-map leaf */
+static uint64_t direct_leaf;   /* root index of the first RAM direct-map leaf */
+static uint64_t direct_leaf_count;
 
 /* Written in .data so the identity/direct-map comparison reads the
  * same value through both mappings. */
@@ -319,15 +320,20 @@ void paging_init(uint64_t dtb_va)
     root_pa = table_alloc();
 
     /*
-     * Direct map: one 1 GiB leaf for RAM.  X is set for the hand-off
-     * only (the kernel still executes from this alias until it enters
-     * the higher half) and cleared by paging_lock_down().
+     * Direct map: one 1 GiB leaf per gigabyte of RAM.  X is set for the
+     * hand-off only (the kernel still executes from this alias until it
+     * enters the higher half) and cleared by paging_lock_down().
      */
     if ((ram_base & ((1ULL << 30) - 1)) != 0)
         paging_panic("RAM is not 1 GiB aligned");
     direct_leaf = L2_INDEX(DIRECT_MAP_BASE + ram_base);
-    table_at(root_pa)[direct_leaf] =
-        make_pte(ram_base, PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    direct_leaf_count = (ram_size + (1ULL << 30) - 1) >> 30;
+    for (uint64_t i = 0; i < direct_leaf_count; i++)
+    {
+        table_at(root_pa)[direct_leaf + i] =
+            make_pte(ram_base + (i << 30),
+                     PTE_V | PTE_R | PTE_W | PTE_X | PTE_A | PTE_D);
+    }
 
     map_kernel();
     map_devices();
@@ -361,7 +367,8 @@ void paging_init(uint64_t dtb_va)
  */
 void paging_lock_down(void)
 {
-    table_at(root_pa)[direct_leaf] &= ~PTE_X;
+    for (uint64_t i = 0; i < direct_leaf_count; i++)
+        table_at(root_pa)[direct_leaf + i] &= ~PTE_X;
     tlb_flush();
 }
 
@@ -373,4 +380,26 @@ uint64_t paging_root_pa(void)
 uint64_t paging_table_pages(void)
 {
     return table_pages;
+}
+
+uint64_t paging_arena_used_end(void)
+{
+    return arena_next;
+}
+
+/*
+ * The kernel image is linked in the higher half, but loaded at a physical
+ * address the boot stub passes in.  Only differences of virtual symbols
+ * are relocation-safe from higher-half code, so the physical bounds are
+ * the runtime load base plus the virtual image size.
+ */
+uintptr_t arch_kernel_phys_start(void)
+{
+    return (uintptr_t)kernel_phys_base;
+}
+
+uintptr_t arch_kernel_phys_end(void)
+{
+    return (uintptr_t)kernel_phys_base +
+           ((uintptr_t)__kernel_end - (uintptr_t)__kernel_start);
 }

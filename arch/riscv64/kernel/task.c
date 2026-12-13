@@ -1,0 +1,93 @@
+#include <kernel/sched.h>
+#include <kernel/task.h>
+#include <kernel/kmalloc.h>
+#include <kernel/panic.h>
+#include <kernel/console.h>
+#include <kernel/object.h>
+#include <arch/percpu.h>
+#include <arch/task.h>
+#include <string.h>
+
+/*
+ * riscv64 kernel-task support.
+ *
+ * This is the kernel-only subset of the i386 task.c: create a task,
+ * bootstrap it on first switch, yield and exit.  There is no user mode,
+ * no address space and no handle table on riscv64 yet (R5 adds those),
+ * so nothing here touches a trap frame.
+ */
+
+void task_bootstrap(void)
+{
+    /* The switch that brought us here left the outgoing task unqueued. */
+    sched_finish_switch();
+
+    /* A brand-new task starts with interrupts disabled (the switch came
+     * from a trap or from an irqsave section); enable them here. */
+    asm volatile("csrs sstatus, %0"
+                 :
+                 : "r"((uintptr_t)2)
+                 : "memory");
+
+    sched_task_t *curr = sched_get_current();
+    if (curr && curr->entry)
+        curr->entry();
+
+    task_exit(0);
+}
+
+void task_create(void (*entry)(void))
+{
+    sched_task_t *task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
+    uint8_t *stack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
+    if (!task || !stack)
+        panic("TASK: out of memory");
+
+    memset(task, 0, sizeof(*task));
+    task->pid = sched_alloc_pid();
+    task->uid = 0;
+    task->gid = 0;
+    task->time_slice = 10;
+    task->entry = entry;
+    task->page_dir = 0; /* kernel address space */
+    task->stack_base = (uintptr_t)stack;
+    task->kernel_stack_top = (uintptr_t)stack + TASK_KERNEL_STACK_SIZE;
+
+    /*
+     * First-switch stack image, matching switch.S: 13 slots, ra last
+     * (lowest address).  s0-s11 are zero, ra is task_bootstrap.
+     */
+    uintptr_t *stk = (uintptr_t *)task->kernel_stack_top;
+    for (int i = 0; i < 12; i++)
+        *(--stk) = 0;
+    *(--stk) = (uintptr_t)task_bootstrap;
+
+    task->esp = (uintptr_t)stk;
+    sched_add_task(task);
+}
+
+void task_yield(void)
+{
+    sched_schedule();
+}
+
+void task_exit(int status)
+{
+    sched_exit(status);
+}
+
+task_t *task_get_current(void)
+{
+    return (task_t *)sched_get_current();
+}
+
+/*
+ * The generic scheduler's reap path destroys the zombie's handle table.
+ * riscv64 has no user mode or handle tables yet, and the path is
+ * unreachable without user tasks; this no-op keeps the generic sched.c
+ * linkable without pulling the object manager into the build.
+ */
+void object_handle_table_destroy(object_handle_table_t *table)
+{
+    (void)table;
+}
