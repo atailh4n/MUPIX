@@ -284,6 +284,12 @@ static void test_multi_compatible(void)
     CHECK(fdt_find_compatible("foo,bar", &node) == 0, "matches first string");
     CHECK(fdt_find_compatible("ns16550a", &node) == 0, "matches second string");
     CHECK(fdt_find_compatible("ns16", &node) == -1, "no partial match");
+
+    CHECK(fdt_find_compatible("foo,bar", &node) == 0, "node found for per-node check");
+    CHECK(fdt_node_compatible(node, "foo,bar") == 1, "node matches first string");
+    CHECK(fdt_node_compatible(node, "ns16550a") == 1, "node matches second string");
+    CHECK(fdt_node_compatible(node, "ns16") == 0, "node rejects a prefix");
+    CHECK(fdt_node_compatible(node, "riscv") == 0, "node rejects an absent string");
 }
 
 static void test_cells_other_than_two(void)

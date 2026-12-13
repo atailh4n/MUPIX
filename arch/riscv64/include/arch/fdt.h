@@ -48,6 +48,14 @@ uint64_t fdt_read_cells(const void *prop, uint32_t index, uint32_t cells);
 /* Find the first node whose "compatible" list contains `compat`. */
 int fdt_find_compatible(const char *compat, uint32_t *node_offset_out);
 
+/*
+ * True (1) if the "compatible" property of @node_offset contains `compat`
+ * as one of its NUL-separated strings, false (0) otherwise.  Lets callers
+ * iterate every matching node (e.g. all virtio-mmio slots under /soc)
+ * instead of stopping at the first one.
+ */
+int fdt_node_compatible(uint32_t node_offset, const char *compat);
+
 /* Find the first node whose "device_type" equals `type`. */
 int fdt_find_device_type(const char *type, uint32_t *node_offset_out);
 

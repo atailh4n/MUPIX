@@ -84,7 +84,9 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/fdt.o \
 	arch/riscv64/kernel/timer.o \
 	arch/riscv64/kernel/trap.o \
-	arch/riscv64/kernel/trap_entry.o
+	arch/riscv64/kernel/trap_entry.o \
+	arch/riscv64/drivers/virtio_mmio.o \
+	arch/riscv64/drivers/virtio_blk.o
 endif
 
 # Generic kernel objects (source-relative).  The generic kernel is
@@ -118,6 +120,7 @@ KERNEL_OBJS = \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
 	kernel/mm/sched.o \
+	kernel/block/block.o \
 	kernel/console/console.o \
 	libc/src/string.o \
 	libc/src/stdlib.o
@@ -309,7 +312,7 @@ disk: $(KERNEL_BIN) $(if $(filter i386,$(ARCH)),$(INITRD))
 	@if [ "$(ARCH)" = "i386" ]; then mcopy -i $(DISK_IMG) $(INITRD) ::/mupixfs.img; fi
 	@echo "Created $(DISK_IMG) ($(DISK_MB) MiB, FAT32)"
 
-# i386 can use the disk today (/disk); riscv64 has no block driver yet.
+# i386 uses the ATA disk, riscv64 the virtio-blk device.
 ifeq ($(ARCH),i386)
 run-disk: disk
 	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) \
@@ -317,7 +320,9 @@ run-disk: disk
 		-serial stdio -display none -no-reboot
 else
 run-disk: disk
-	@echo "run-disk: $(ARCH) has no block driver yet; the image is at $(DISK_IMG)"
+	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN) \
+		-drive file=$(DISK_IMG),format=raw,if=none,id=hd0 \
+		-device virtio-blk-device,drive=hd0
 endif
 
 # Test targets

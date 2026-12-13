@@ -48,6 +48,24 @@ void paging_init(uint64_t dtb_va);
  */
 void paging_lock_down(void);
 
+/*
+ * paging_map_mmio - Map a physical device window into the direct map
+ *
+ * Maps [phys, phys+len) at DIRECT_MAP_BASE+phys as kernel-only R+W (no U,
+ * no X), rounding out to whole 4 KiB pages.  It reuses the same
+ * bump-allocated page-table arena as paging_init().
+ *
+ * Device memory is mapped as normal cacheable memory here: rv64gc has no
+ * Svpbmt, so the page tables cannot express "I/O, non-cacheable"; QEMU does
+ * not model cacheability and real platforms rely on PMAs.  Volatile
+ * accesses plus the virtio fences (see arch/virtio.h) provide ordering.
+ *
+ * Call this only before pmm_init(): build_memmap() reserves everything up
+ * to paging_arena_used_end(), so extending the arena afterwards would
+ * overlap frames the PMM believes it owns.
+ */
+void paging_map_mmio(uint64_t phys, uint64_t len);
+
 /* Physical address of the active root table. */
 uint64_t paging_root_pa(void);
 

@@ -173,6 +173,23 @@ static void map_range(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags)
 }
 
 /*
+ * Kernel-only R+W mapping of a physical device window at its direct-map
+ * alias.  Normal cacheable memory is the only thing Sv39 can express on
+ * rv64gc (no Svpbmt); QEMU does not model cacheability and real hardware
+ * uses PMAs for device windows, so this is correct on the target and a
+ * documented limitation elsewhere.  See arch/paging.h.
+ */
+void paging_map_mmio(uint64_t phys, uint64_t len)
+{
+    uint64_t start = phys & ~(PAGE_SIZE - 1);
+    uint64_t end = (phys + len + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+
+    if (end <= start)
+        return;
+    map_range(DIRECT_MAP_BASE + start, start, end - start, PTE_R | PTE_W);
+}
+
+/*
  * Kernel image: text R+X, rodata R, data/bss R+W.  Sections are page
  * aligned by the linker script, so every page has a single owner.
  */
@@ -230,6 +247,39 @@ static void map_device_compat(const char *compat, uint32_t addr_cells,
     map_device(reg, addr_cells, size_cells);
 }
 
+/*
+ * Every virtio-mmio slot under /soc is mapped here, up front.  The virtio
+ * driver probes them later, after the PMM owns the memory past
+ * paging_arena_used_end(), and the page-table arena must not be extended
+ * past pmm_init() (see paging_map_mmio()).
+ */
+static void map_virtio_mmio(uint32_t addr_cells, uint32_t size_cells)
+{
+    uint32_t soc, node, len;
+    const void *reg;
+
+    if (fdt_find_path("/soc", &soc) != 0)
+        return;
+
+    for (int rc = fdt_first_child(soc, &node); rc == 0;
+         rc = fdt_next_sibling(node, &node))
+    {
+        if (!fdt_node_compatible(node, "virtio,mmio"))
+            continue;
+        reg = fdt_get_prop(node, "reg", &len);
+        if (!reg)
+            continue;
+        for (uint32_t i = 0; i + addr_cells + size_cells <= len / 4;
+             i += addr_cells + size_cells)
+        {
+            uint64_t base = fdt_read_cells(reg, i, addr_cells);
+            uint64_t size = fdt_read_cells(reg, i + addr_cells, size_cells);
+
+            paging_map_mmio(base, size);
+        }
+    }
+}
+
 static void map_devices(void)
 {
     uint32_t addr_cells, size_cells;
@@ -241,6 +291,7 @@ static void map_devices(void)
     map_device_compat("riscv,clint0", addr_cells, size_cells);     /* CLINT */
     map_device_compat("riscv,aclint-mtimer", addr_cells, size_cells);
     map_device_compat("riscv,aclint-mswi", addr_cells, size_cells);
+    map_virtio_mmio(addr_cells, size_cells);                       /* virtio-mmio */
 }
 
 /* Physical RAM described by /memory, used for the direct map and the

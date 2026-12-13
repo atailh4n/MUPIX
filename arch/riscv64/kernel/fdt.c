@@ -447,6 +447,28 @@ int fdt_find_compatible(const char *compat, uint32_t *node_offset_out)
     return find_node(0, compat, node_offset_out);
 }
 
+int fdt_node_compatible(uint32_t node_offset, const char *compat)
+{
+    uint32_t len, i = 0;
+    const void *prop;
+
+    if (!compat)
+        return 0;
+    prop = fdt_get_prop(node_offset, "compatible", &len);
+    if (!prop)
+        return 0;
+
+    while (i < len)
+    {
+        if (str_eq_n((const char *)prop + i, len - i, compat))
+            return 1;
+        while (i < len && ((const char *)prop)[i] != '\0')
+            i++;
+        i++; /* skip the NUL */
+    }
+    return 0;
+}
+
 int fdt_find_device_type(const char *type, uint32_t *node_offset_out)
 {
     return find_node(1, type, node_offset_out);

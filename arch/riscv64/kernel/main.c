@@ -8,6 +8,7 @@
 #include <arch/sbi.h>
 #include <arch/timer.h>
 #include <arch/trap.h>
+#include <arch/virtio_blk.h>
 #include <kernel/console.h>
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
@@ -295,6 +296,9 @@ static void higher_half_main(void)
     console_puts("[OK] direct map: frame ");
     console_puthex((uint64_t)probe);
     console_puts(" write/read verified\n");
+
+    /* virtio-mmio block devices (polled, no interrupts). */
+    virtio_blk_init();
 
     sched_init();
 
