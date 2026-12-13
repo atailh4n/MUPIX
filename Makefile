@@ -67,13 +67,16 @@ ARCH_OBJS = \
 	arch/i386/drivers/ata.o \
 	arch/i386/multiboot/multiboot.o
 else ifeq ($(ARCH),riscv64)
-# Minimal bring-up kernel: boot, console, SBI, FDT, traps and main only.
+# Minimal bring-up kernel: boot, paging, console, SBI, FDT, timer,
+# traps and main only.
 ARCH_OBJS = \
 	arch/riscv64/boot/head.o \
+	arch/riscv64/kernel/paging.o \
 	arch/riscv64/kernel/main.o \
 	arch/riscv64/kernel/console.o \
 	arch/riscv64/kernel/sbi.o \
 	arch/riscv64/kernel/fdt.o \
+	arch/riscv64/kernel/timer.o \
 	arch/riscv64/kernel/trap.o \
 	arch/riscv64/kernel/trap_entry.o
 endif

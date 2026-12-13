@@ -153,6 +153,177 @@ uint32_t fdt_root_offset(void)
     return 0;
 }
 
+void fdt_cells(uint32_t *addr_cells, uint32_t *size_cells)
+{
+    const void *prop;
+    uint32_t len;
+
+    *addr_cells = 2; /* DT spec defaults */
+    *size_cells = 1;
+    if (!fdt_valid)
+        return;
+
+    prop = fdt_get_prop(fdt_root_offset(), "#address-cells", &len);
+    if (prop && len >= 4)
+        *addr_cells = fdt_read_bits32(prop, 0);
+    prop = fdt_get_prop(fdt_root_offset(), "#size-cells", &len);
+    if (prop && len >= 4)
+        *size_cells = fdt_read_bits32(prop, 0);
+
+    if (*addr_cells == 0 || *addr_cells > 4)
+        *addr_cells = 2;
+    if (*size_cells == 0 || *size_cells > 4)
+        *size_cells = 2;
+}
+
+uint64_t fdt_read_cells(const void *prop, uint32_t index, uint32_t cells)
+{
+    uint64_t value = 0;
+    uint32_t i;
+
+    for (i = 0; i < cells; i++)
+        value = (value << 32) | fdt_read_bits32(prop, index + i);
+    return value;
+}
+
+/* Longest supported node path, in components. */
+#define FDT_MAX_DEPTH 32
+
+static int name_eq(const uint8_t *name, uint32_t name_len, const char *seg,
+                   uint32_t seg_len)
+{
+    uint32_t i;
+
+    if (name_len != seg_len)
+        return 0;
+    for (i = 0; i < name_len; i++)
+        if (name[i] != (uint8_t)seg[i])
+            return 0;
+    return 1;
+}
+
+int fdt_find_path(const char *path, uint32_t *out)
+{
+    const uint8_t *sb;
+    uint32_t size, off = 0, depth = 0, nseg = 0;
+    const char *seg[FDT_MAX_DEPTH];
+    uint32_t seg_len[FDT_MAX_DEPTH];
+    const uint8_t *chain_name[FDT_MAX_DEPTH];
+    uint32_t chain_len[FDT_MAX_DEPTH];
+
+    if (!fdt_valid || !path || !out)
+        return -1;
+
+    /* Split "/a/b" into segments, ignoring leading and repeated '/'. */
+    while (*path)
+    {
+        const char *start;
+
+        while (*path == '/')
+            path++;
+        if (!*path)
+            break;
+        if (nseg == FDT_MAX_DEPTH)
+            return -1;
+        start = path;
+        while (*path && *path != '/')
+            path++;
+        seg[nseg] = start;
+        seg_len[nseg] = (uint32_t)(path - start);
+        nseg++;
+    }
+
+    if (nseg == 0)
+    {
+        *out = fdt_root_offset();
+        return 0;
+    }
+
+    sb = fdt.blob + fdt.off_struct;
+    size = fdt.size_struct;
+
+    for (;;)
+    {
+        uint32_t token, token_off;
+
+        if (off > size || size - off < 4)
+            return -1;
+        token_off = off;
+        token = be32(sb + off);
+        off += 4;
+
+        if (token == FDT_BEGIN_NODE)
+        {
+            uint32_t start = off, k = 0, aligned;
+
+            while (start + k < size && sb[start + k] != '\0')
+                k++;
+            if (start + k >= size)
+                return -1;
+            if (align4(start + k + 1, size, &aligned))
+                return -1;
+            off = aligned;
+
+            if (depth >= FDT_MAX_DEPTH)
+                return -1;
+            chain_name[depth] = sb + start;
+            chain_len[depth] = k;
+            depth++;
+
+            /* chain[0] is the root, so path segment i is chain[i+1]. */
+            if (depth == nseg + 1)
+            {
+                uint32_t i;
+                int match = 1;
+
+                for (i = 0; i < nseg; i++)
+                {
+                    if (!name_eq(chain_name[i + 1], chain_len[i + 1],
+                                 seg[i], seg_len[i]))
+                    {
+                        match = 0;
+                        break;
+                    }
+                }
+                if (match)
+                {
+                    *out = token_off;
+                    return 0;
+                }
+            }
+        }
+        else if (token == FDT_END_NODE)
+        {
+            if (depth == 0)
+                return -1;
+            depth--;
+        }
+        else if (token == FDT_PROP)
+        {
+            uint32_t len, aligned;
+
+            if (size - off < 8)
+                return -1;
+            len = be32(sb + off);
+            off += 8;
+            if (len > size - off)
+                return -1;
+            if (align4(len, size - off, &aligned))
+                return -1;
+            off += aligned;
+        }
+        else if (token == FDT_NOP)
+        {
+            continue;
+        }
+        else
+        {
+            /* FDT_END or a corrupt token. */
+            return -1;
+        }
+    }
+}
+
 /*
  * kind 0: match any string of a multi-string "compatible" property.
  * kind 1: match the single "device_type" string.

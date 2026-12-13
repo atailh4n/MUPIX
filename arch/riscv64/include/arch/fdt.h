@@ -17,6 +17,22 @@ int fdt_init(const void *blob);
 /* The root node is the first token of the structure block, at offset 0. */
 uint32_t fdt_root_offset(void);
 
+/*
+ * Find a node by absolute path ("/cpus", "/chosen", "/cpus/cpu@0").
+ * "/" or an empty path is the root.  Returns 0 and the node offset, or
+ * -1 when the path does not exist.
+ */
+int fdt_find_path(const char *path, uint32_t *node_offset_out);
+
+/*
+ * #address-cells / #size-cells of the root node, with the DT defaults
+ * (2 / 1) applied when the properties are missing or absurd.
+ */
+void fdt_cells(uint32_t *addr_cells, uint32_t *size_cells);
+
+/* Read a big-endian multi-cell value (e.g. a reg entry). */
+uint64_t fdt_read_cells(const void *prop, uint32_t index, uint32_t cells);
+
 /* Find the first node whose "compatible" list contains `compat`. */
 int fdt_find_compatible(const char *compat, uint32_t *node_offset_out);
 

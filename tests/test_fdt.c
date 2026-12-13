@@ -193,6 +193,17 @@ static uint32_t build_tree(struct builder *b, int one_cell, int multi_compat)
     b_prop_cells(b, "reg", plic, 4);
     b_end_node(b);
 
+    b_begin(b, "cpus");
+    b_prop_u32(b, "timebase-frequency", 10000000);
+    b_begin(b, "cpu@0");
+    b_prop_str(b, "compatible", "riscv");
+    b_end_node(b);
+    b_end_node(b);
+
+    b_begin(b, "chosen");
+    b_prop_str(b, "bootargs", "console=ttyS0 fault");
+    b_end_node(b);
+
     b_end_node(b);
     return b_finish(b);
 }
@@ -227,6 +238,39 @@ static void test_valid_tree(void)
           "prefix does not match a compatible string");
     CHECK(fdt_get_prop(node, "nope", &len) == NULL, "missing property is NULL");
     CHECK(total == 0 || total <= BUF_SIZE, "blob fits the builder buffer");
+}
+
+static void test_paths_and_cells(void)
+{
+    struct builder b;
+    uint32_t node, len, addr_cells, size_cells;
+    const void *prop;
+
+    printf("path lookup and multi-cell values\n");
+    build_tree(&b, 0, 0);
+    CHECK(fdt_init(b.buf) == 0, "init accepts the blob");
+
+    CHECK(fdt_find_path("/", &node) == 0 && node == 0, "root path");
+    CHECK(fdt_find_path("/cpus", &node) == 0, "find /cpus");
+    prop = fdt_get_prop(node, "timebase-frequency", &len);
+    CHECK(prop && len == 4 && fdt_read_bits32(prop, 0) == 10000000,
+          "timebase-frequency from /cpus");
+    CHECK(fdt_find_path("/cpus/cpu@0", &node) == 0, "find nested /cpus/cpu@0");
+    CHECK(fdt_find_path("/chosen", &node) == 0, "find /chosen");
+    CHECK(fdt_find_path("/missing", &node) == -1, "missing path");
+    CHECK(fdt_find_path("/cpus/missing", &node) == -1, "missing child path");
+    CHECK(fdt_find_path("//cpus//", &node) == 0, "repeated slashes ignored");
+    CHECK(fdt_find_path(NULL, &node) == -1, "NULL path");
+
+    fdt_cells(&addr_cells, &size_cells);
+    CHECK(addr_cells == 2 && size_cells == 2, "root cells are 2/2");
+
+    CHECK(fdt_find_device_type("memory", &node) == 0, "find /memory");
+    prop = fdt_get_prop(node, "reg", &len);
+    CHECK(prop && len == 16, "memory reg is four cells");
+    CHECK(fdt_read_cells(prop, 0, addr_cells) == 0x80000000u, "reg base");
+    CHECK(fdt_read_cells(prop, addr_cells, size_cells) == 0x08000000u,
+          "reg size");
 }
 
 static void test_multi_compatible(void)
@@ -390,6 +434,7 @@ static void test_bad_arguments(void)
 int main(void)
 {
     test_valid_tree();
+    test_paths_and_cells();
     test_multi_compatible();
     test_cells_other_than_two();
     test_truncated_struct();

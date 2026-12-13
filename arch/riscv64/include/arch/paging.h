@@ -1,0 +1,57 @@
+#ifndef __ARCH_RISCV64_PAGING_H
+#define __ARCH_RISCV64_PAGING_H
+
+#include <stdint.h>
+
+/*
+ * Sv39 virtual layout (39-bit virtual addresses, 4 KiB granules).
+ *
+ *   0xFFFFFFC000000000  direct map: VA = DIRECT_MAP_BASE + physical
+ *   0xFFFFFFFF80000000  kernel image (text/rodata/data/bss)
+ *
+ * Both regions are in the upper canonical half.  The direct map uses
+ * one 1 GiB leaf for RAM at 0xFFFFFFC080000000 (physical 0x80000000),
+ * so the device MMIO below 1 GiB is not part of it; devices are mapped
+ * page by page at DIRECT_MAP_BASE + physical as well.
+ *
+ * Kernel code executes from the higher-half kernel mapping, not from
+ * the direct map: the direct map is R+W with X cleared.
+ */
+#define KERNEL_VIRT_BASE 0xFFFFFFFF80000000ULL
+#define DIRECT_MAP_BASE  0xFFFFFFC000000000ULL
+
+/* Physical address of an object in the direct map.  uintptr_t in the
+ * shared libc headers is 32-bit (it also serves the i386 build), so the
+ * address arithmetic is done in uint64_t. */
+#define DIRECT_MAP(pa) ((void *)(uint64_t)(DIRECT_MAP_BASE + (uint64_t)(pa)))
+
+/* Physical load address of the kernel image, handed over by the boot
+ * stub and stored by main().  Needed because a PC-relative reference
+ * from higher-half code to the low physical link symbols does not fit
+ * in a 32-bit relocation. */
+extern uint64_t kernel_phys_base;
+
+/*
+ * Build the final Sv39 tables (kernel image with per-section
+ * permissions, direct map for RAM, device MMIO), switch satp and drop
+ * the bootstrap identity map.  dtb_va is the direct-map address of the
+ * device tree, used to read /memory and the device ranges.
+ *
+ * Must be called from the higher half with the bootstrap tables active.
+ */
+void paging_init(uint64_t dtb_va);
+
+/*
+ * Called once the kernel runs from the higher half: clears execute
+ * permission from the direct-map leaf, which was executable only for
+ * the bootstrap hand-off.
+ */
+void paging_lock_down(void);
+
+/* Physical address of the active root table. */
+uint64_t paging_root_pa(void);
+
+/* Number of 4 KiB pages the allocator handed out for page tables. */
+uint64_t paging_table_pages(void);
+
+#endif /* __ARCH_RISCV64_PAGING_H */
