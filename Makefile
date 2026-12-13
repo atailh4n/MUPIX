@@ -65,6 +65,7 @@ KERNEL_OBJS = \
 	kernel/fs/fat32.o \
 	kernel/fs/fat32_vfs.o \
 	kernel/fs/vfs.o \
+	kernel/fs/fd.o \
 	kernel/process/elf.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \

@@ -129,6 +129,17 @@ int fat32_readdir(fat32_volume_t *vol, const char *path,
  * path-based resolver.
  */
 
+/**
+ * fat32_chain_next - Next cluster of a chain
+ *
+ * Exposed for the VFS adapter's read-cursor hint: after a read ends on a
+ * cluster boundary the adapter must know the next cluster without
+ * re-walking the chain from the start.  @end is set at the end-of-chain
+ * marker; returns FAT32_OK or a negative status.
+ */
+int fat32_chain_next(fat32_volume_t *vol, uint32_t cluster, uint32_t *next,
+                     bool *end);
+
 /** fat32_lookup_in - Look up @name inside the directory at @dir_cluster. */
 int fat32_lookup_in(fat32_volume_t *vol, uint32_t dir_cluster,
                     const char *name, fat32_dir_entry_t *out);

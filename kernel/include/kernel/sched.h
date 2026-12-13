@@ -23,6 +23,20 @@ typedef enum
  * pointer so it does not depend on the object manager's layout. */
 struct object_handle_table;
 
+/*
+ * Kernel stack size for one task.
+ *
+ * Not one page: a syscall can descend through the fd layer into the VFS
+ * and then into FAT32, whose vol_read() keeps a 4 KiB bounce buffer on
+ * the stack.  The deepest path is a FAT32 VFS lookup: vfs_lookup() alone
+ * needs ~10 KiB (the VFS_MAX_DEPTH component array plus two path
+ * buffers), and below it fat32_vfs_lookup -> dir_scan -> vol_read adds
+ * another ~5 KiB.  With the syscall frame that exceeds four pages (16
+ * KiB) -- measured by a cat/stat of a FAT32 file faulting at 16 KiB and
+ * succeeding at 32 KiB.  Eight pages leave headroom for that chain.
+ */
+#define TASK_KERNEL_STACK_SIZE (8 * 4096)
+
 /**
  * sched_task_t - Task Descriptor for the scheduler
  *

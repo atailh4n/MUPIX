@@ -3,8 +3,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <kernel/types.h>
-#include <kernel/object.h>
 #include <kernel/vfs.h>
 
 #define MUPIXFS_MAGIC "MFF1"
@@ -26,25 +24,6 @@ struct mupixfs_entry
 
 void mupixfs_init(void *mmap_addr);
 void *mupixfs_load_file(const char *name, size_t *size);
-
-/*
- * Read-only file object over an initrd file.  The body borrows the
- * initrd bytes (owned by the boot image), so destroying the object frees
- * nothing.  pos is the shared read offset: fork duplicates handles to
- * the same object and therefore shares the offset.
- */
-typedef struct mupixfs_file
-{
-    const unsigned char *data;
-    size_t size;
-    size_t pos;
-} mupixfs_file_t;
-
-/* Open an initrd file as an object.  Returns a referenced object or NULL. */
-object_header_t *mupixfs_open_file(const char *path);
-
-/* The file object's type descriptor (for type checks at syscall entry). */
-object_type_t *mupixfs_file_type(void);
 
 /*
  * VFS adapter: the initrd as a single root directory holding every entry.

@@ -11,6 +11,7 @@
 #include <arch/keyboard.h>
 #include <arch/idt.h>
 #include <kernel/fs.h>
+#include <kernel/fd.h>
 #include <kernel/object.h>
 #include <kernel/elf.h>
 #include <kernel/panic.h>
@@ -387,182 +388,203 @@ static void sys_read(struct regs *r)
  * userspace must test fd < 0 and pass the value back unchanged.  After
  * 32767 reuses of one slot the int cast turns negative; widening the
  * encoding is a later extension.
+ *
+ * This layer only validates/copies user arguments and forwards to fd_*
+ * (kernel/fs/fd.c), which owns descriptor lifetime and VFS access.
  */
-static object_handle_table_t *current_handle_table(void)
-{
-    task_t *current = task_get_current();
-    return current ? current->objects : NULL;
-}
-
 static void sys_open(struct regs *r)
 {
     char path[256];
+    uint32_t flags = r->ecx;
+
     if (strncpy_from_user(path, (const char *)r->ebx, sizeof(path)) < 0)
     {
         r->eax = -1;
         return;
     }
 
-    object_header_t *file = mupixfs_open_file(path);
-    if (!file)
-    {
-        r->eax = -1;
-        return;
-    }
+    /* No flags means read-only, the only mode the read-only VFS needs. */
+    if (flags == 0)
+        flags = VFS_O_RDONLY;
 
-    /* Create the table on first open, exactly like enter_user_mode(). */
-    object_handle_table_t *table = task_handle_table();
-    if (!table)
-    {
-        object_dereference(file);
-        r->eax = -1;
-        return;
-    }
-
-    /*
-     * requester_id is the pid for now: there is no uid yet.  File objects
-     * use the default owner 0 / mode ALL, so this only exercises the
-     * plumbing; real credentials come later.
-     */
-    const task_t *current = task_get_current();
-    const uint32_t requester_id = current ? current->pid : 0;
-
-    handle_t handle;
-    if (object_insert_handle(file, OBJECT_ACCESS_READ, requester_id,
-                             table, &handle, NULL) != OBJ_OK)
-    {
-        object_dereference(file);
-        r->eax = -1;
-        return;
-    }
-
-    /* The table now owns the object reference. */
-    r->eax = (int)handle;
+    r->eax = fd_open(path, flags);
 }
 
 static void sys_readfd(struct regs *r)
 {
     const int fd = r->ebx;
-    char *buf = (char *)r->ecx;
+    void *buf = (void *)r->ecx;
     const int len = r->edx;
-    object_handle_table_t *table = current_handle_table();
+    size_t done = 0;
 
-    if (fd <= 0 || !table || !buf || len <= 0)
+    if (fd <= 0 || !buf || len <= 0)
     {
         r->eax = -1;
         return;
     }
 
-    object_header_t *object = object_from_handle(table, (handle_t)fd,
-                                                 OBJECT_ACCESS_READ);
-    if (!object || object->type != mupixfs_file_type())
+    /*
+     * Validate the whole destination once; fd_read() then fills it
+     * directly (the kernel can write user pages in ring 0).
+     */
+    if (!paging_user_range_ok(r->ecx, (uint32_t)len, true))
     {
         r->eax = -1;
         return;
     }
 
-    mupixfs_file_t *f = object_body(object);
-    size_t remaining = (f->pos < f->size) ? (f->size - f->pos) : 0;
-    size_t to_copy = (size_t)len;
-    if (to_copy > remaining)
-        to_copy = remaining;
-
-    if (to_copy > 0)
+    if (fd_read(fd, buf, (size_t)len, &done) < 0)
     {
-        /* Validate what will actually be delivered (0 bytes = EOF is fine). */
-        if (!paging_user_range_ok((uint32_t)(uintptr_t)buf, to_copy, true))
-        {
-            r->eax = -1;
-            return;
-        }
-
-        /*
-         * Do not advance the file position unless the bytes really
-         * reached userspace.
-         */
-        if (copy_to_user(buf, f->data + f->pos, to_copy) < 0)
-        {
-            r->eax = -1;
-            return;
-        }
-        f->pos += to_copy;
+        r->eax = -1;
+        return;
     }
-    r->eax = (int)to_copy;
+
+    r->eax = (int)done;
 }
 
 static void sys_writefd(struct regs *r)
 {
     const int fd = r->ebx;
     const char *buf = (const char *)r->ecx;
-    int len = r->edx;
+    const int len = r->edx;
     char tmp[256];
+    size_t done = 0;
 
     if (!buf || len <= 0)
     {
         r->eax = -1;
         return;
     }
-    if (len > 255)
-        len = 255;
 
-    /*
-     * The base pointer must be readable now; the rest of the read-side
-     * range is validated page by page inside strncpy_from_user(), since
-     * the string may legitimately end before len bytes.
-     */
-    if (!paging_user_range_ok(r->ecx, 1, false))
-    {
-        r->eax = -1;
-        return;
-    }
-
-    if (strncpy_from_user(tmp, buf, (size_t)len + 1) < 0)
-    {
-        r->eax = -1;
-        return;
-    }
-
+    /* fds 1 and 2 stay the console special cases: write raw bytes. */
     if (fd == 1 || fd == 2)
     {
-        for (int i = 0; i < len && tmp[i]; i++)
-            console_putc(tmp[i]);
-        r->eax = len;
+        int total = 0;
+
+        /* Validate the whole readable range once, then stream it in
+         * bounded chunks through tmp; the full length is written. */
+        if (!paging_user_range_ok(r->ecx, (uint32_t)len, false))
+        {
+            r->eax = -1;
+            return;
+        }
+
+        while (total < len)
+        {
+            int chunk = len - total;
+
+            if (chunk > (int)sizeof(tmp))
+                chunk = (int)sizeof(tmp);
+
+            if (copy_from_user(tmp, buf + total, (size_t)chunk) < 0)
+            {
+                r->eax = total > 0 ? total : -1;
+                return;
+            }
+            for (int i = 0; i < chunk; i++)
+                console_putc(tmp[i]);
+            total += chunk;
+        }
+
+        r->eax = total;
         return;
     }
 
-    /*
-     * Any other descriptor must resolve a WRITE handle.  No writable
-     * object type exists yet, so a resolvable handle still cannot be
-     * written; the lookup is here so the plumbing is exercised.
-     */
-    object_handle_table_t *table = current_handle_table();
-    object_header_t *object = (fd > 0 && table)
-        ? object_from_handle(table, (handle_t)fd, OBJECT_ACCESS_WRITE)
-        : NULL;
-    if (object && object->type == mupixfs_file_type())
+    if (fd <= 0 || !paging_user_range_ok(r->ecx, (uint32_t)len, false))
     {
-        /* A file handle resolved for write, but MUPIXFS files are
-         * read-only: no writable object type exists yet. */
         r->eax = -1;
         return;
     }
-    r->eax = -1;
+
+    if (fd_write(fd, buf, (size_t)len, &done) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+
+    r->eax = (int)done;
 }
 
 static void sys_closefd(struct regs *r)
 {
-    const int fd = r->ebx;
-    object_handle_table_t *table = current_handle_table();
+    r->eax = fd_close(r->ebx);
+}
 
-    if (fd <= 0 || !table)
+/**
+ * sys_readdir - Read one directory entry
+ * Args: ebx = fd, ecx = name buffer, edx = capacity
+ * Returns: 0 on success, -1 at the end of the directory or on error
+ */
+static void sys_readdir(struct regs *r)
+{
+    const int fd = r->ebx;
+    char *uname = (char *)r->ecx;
+    int cap = r->edx;
+    char name[VFS_NAME_MAX + 1];
+    size_t len;
+
+    if (fd <= 0 || !uname || cap <= 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    if ((uint32_t)cap > sizeof(name))
+        cap = (int)sizeof(name);
+
+    /* Validate before consuming an entry so a bad pointer cannot skip one. */
+    if (!paging_user_range_ok(r->ecx, (uint32_t)cap, true))
     {
         r->eax = -1;
         return;
     }
 
-    r->eax = (object_close(table, (handle_t)fd) == OBJ_OK) ? 0 : -1;
+    if (fd_readdir(fd, name, (size_t)cap) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+
+    len = strlen(name) + 1;
+    if (copy_to_user(uname, name, len) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = 0;
 }
 
+/**
+ * sys_stat - Stat a path
+ * Args: ebx = path, ecx = struct mupix_stat *
+ * Returns: 0 on success, -1 on error
+ */
+static void sys_stat(struct regs *r)
+{
+    char path[256];
+    struct mupix_stat st;
+
+    if (strncpy_from_user(path, (const char *)r->ebx, sizeof(path)) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    if (!paging_user_range_ok(r->ecx, sizeof(st), true))
+    {
+        r->eax = -1;
+        return;
+    }
+    if (fd_stat_path(path, &st) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    if (copy_to_user((void *)r->ecx, &st, sizeof(st)) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = 0;
+}
 
 
 static void sys_ps(struct regs *r)
@@ -649,6 +671,8 @@ static syscall_ptr syscall_table[] = {
     sys_closefd, // 16 - close file descriptor
     sys_ps,      // 17 - process listing
     sys_meminfo, // 18 - memory information
+    sys_readdir, // 19 - read a directory entry
+    sys_stat,    // 20 - stat a path
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_ptr))

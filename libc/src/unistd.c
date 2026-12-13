@@ -84,6 +84,16 @@ int close(int fd)
     return syscall(16, (uint32_t)fd, 0, 0);
 }
 
+int readdir(int fd, char *name, int cap)
+{
+    return syscall(19, (uint32_t)fd, (uint32_t)name, (uint32_t)cap);
+}
+
+int stat(const char *path, struct mupix_stat *st)
+{
+    return syscall(20, (uint32_t)path, (uint32_t)st, 0);
+}
+
 int dmesg(char *buf, int n)
 {
     return syscall(12, (uint32_t)buf, (uint32_t)n, 0);

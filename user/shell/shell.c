@@ -4,6 +4,101 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+static const char *skip_spaces(const char *s)
+{
+    while (*s == ' ')
+        s++;
+    return s;
+}
+
+static void cmd_ls(const char *arg)
+{
+    const char *path = (*arg != '\0') ? arg : "/";
+    struct mupix_stat st;
+    char name[256];
+    int fd;
+
+    if (stat(path, &st) < 0)
+    {
+        printf("ls: %s: no such file or directory\n", path);
+        return;
+    }
+    if (st.type != MUPIX_S_IFDIR)
+    {
+        printf("ls: %s: not a directory\n", path);
+        return;
+    }
+
+    fd = open(path);
+    if (fd < 0)
+    {
+        printf("ls: %s: cannot open\n", path);
+        return;
+    }
+
+    while (readdir(fd, name, sizeof(name)) == 0)
+        printf("%s\n", name);
+
+    close(fd);
+}
+
+static void cmd_cat(const char *arg)
+{
+    const char *path = skip_spaces(arg);
+    struct mupix_stat st;
+    char buf[512];
+    int fd;
+    int n;
+
+    if (*path == '\0')
+    {
+        printf("cat: missing file operand\n");
+        return;
+    }
+
+    if (stat(path, &st) < 0)
+    {
+        printf("cat: %s: no such file or directory\n", path);
+        return;
+    }
+    if (st.type == MUPIX_S_IFDIR)
+    {
+        printf("cat: %s: is a directory\n", path);
+        return;
+    }
+
+    fd = open(path);
+    if (fd < 0)
+    {
+        printf("cat: %s: cannot open\n", path);
+        return;
+    }
+
+    while ((n = read(fd, buf, sizeof(buf))) > 0)
+    {
+        int off = 0;
+
+        /* A short write is legal: keep going until the chunk is out. */
+        while (off < n)
+        {
+            int w = write(1, buf + off, n - off);
+
+            if (w <= 0)
+                break;
+            off += w;
+        }
+        if (off < n)
+        {
+            printf("cat: %s: write error\n", path);
+            break;
+        }
+    }
+    if (n < 0)
+        printf("cat: %s: read error\n", path);
+
+    close(fd);
+}
+
 int main(int argc, char *argv[])
 {
     char cmd[128];
@@ -20,6 +115,15 @@ int main(int argc, char *argv[])
         if (strcmp(cmd, "help") == 0)
         {
             printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, exit\n");
+            printf("          ls [path], cat <path>\n");
+        }
+        else if (strcmp(cmd, "ls") == 0 || memcmp(cmd, "ls ", 3) == 0)
+        {
+            cmd_ls(skip_spaces(cmd + 2));
+        }
+        else if (strcmp(cmd, "cat") == 0 || memcmp(cmd, "cat ", 4) == 0)
+        {
+            cmd_cat(cmd + 3);
         }
         else if (strcmp(cmd, "version") == 0)
         {

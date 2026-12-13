@@ -59,48 +59,6 @@ void *mupixfs_load_file(const char *name, size_t *size)
     return NULL;
 }
 
-/*
- * File object type.  The body only borrows the initrd bytes, which live
- * for the whole boot, so destroy() has nothing to release.
- */
-static void mupixfs_file_destroy(object_header_t *object)
-{
-    (void)object;
-}
-
-static object_type_t mupixfs_file_object_type = {
-    .name = "mupixfs_file",
-    .parse = NULL,          /* a file cannot contain a path */
-    .destroy = mupixfs_file_destroy,
-};
-
-object_header_t *mupixfs_open_file(const char *path)
-{
-    size_t size = 0;
-    const unsigned char *data = mupixfs_load_file(path, &size);
-
-    if (!data)
-        return NULL;
-
-    /* Default security: owner 0, mode ALL (real credentials come later). */
-    object_header_t *object = object_create(&mupixfs_file_object_type,
-                                            sizeof(mupixfs_file_t), NULL);
-    if (!object)
-        return NULL;
-
-    mupixfs_file_t *file = object_body(object);
-    file->data = data;
-    file->size = size;
-    file->pos = 0;
-
-    return object;
-}
-
-object_type_t *mupixfs_file_type(void)
-{
-    return &mupixfs_file_object_type;
-}
-
 /* ------------------------------------------------------------------ */
 /* VFS adapter                                                        */
 /* ------------------------------------------------------------------ */

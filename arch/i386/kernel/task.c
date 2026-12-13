@@ -80,13 +80,14 @@ void task_create(void (*entry)(void))
     sched_task_t *new_task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
     memset(new_task, 0, sizeof(sched_task_t));
 
-    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
+    uint8_t *stack_mem = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
     new_task->pid = sched_alloc_pid();
     new_task->stack_base = (uint32_t)stack_mem;
+    new_task->kernel_stack_top = (uint32_t)stack_mem + TASK_KERNEL_STACK_SIZE;
     new_task->time_slice = 10;
     new_task->page_dir = 0; // Kernel task: the kernel address space
 
-    uint32_t *stk = (uint32_t *)(stack_mem + 4096);
+    uint32_t *stk = (uint32_t *)(stack_mem + TASK_KERNEL_STACK_SIZE);
 
     // Initial context for switch_to_task
     *(--stk) = (uint32_t)task_bootstrap; // Return address for first switch
@@ -201,8 +202,8 @@ void enter_user_mode(void (*entry_point)(void))
      */
     task_handle_table();
 
-    void *ks = kmalloc(4096);
-    const uint32_t kernel_stack_top = (uint32_t)ks + 4096;
+    void *ks = kmalloc(TASK_KERNEL_STACK_SIZE);
+    const uint32_t kernel_stack_top = (uint32_t)ks + TASK_KERNEL_STACK_SIZE;
 
     /*
      * Keep the scheduler's view in sync first: if an interrupt lands
@@ -280,7 +281,7 @@ int task_fork(struct regs *parent_regs)
     }
 
     // Allocate kernel stack for child
-    uint8_t *stack_mem = (uint8_t *)kmalloc(4096);
+    uint8_t *stack_mem = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
     if (!stack_mem)
     {
         paging_destroy_dir(child->page_dir);
@@ -288,7 +289,7 @@ int task_fork(struct regs *parent_regs)
         return -1;
     }
     child->stack_base = (uint32_t)stack_mem;
-    child->kernel_stack_top = (uint32_t)stack_mem + 4096;
+    child->kernel_stack_top = (uint32_t)stack_mem + TASK_KERNEL_STACK_SIZE;
 
     struct regs *child_regs = (struct regs *)kmalloc(sizeof(struct regs));
     if (!child_regs)
@@ -338,7 +339,7 @@ int task_fork(struct regs *parent_regs)
     }
 
     // Build a switch_to_task-compatible frame so the child starts at task_bootstrap
-    uint32_t *stk = (uint32_t *)(stack_mem + 4096);
+    uint32_t *stk = (uint32_t *)(stack_mem + TASK_KERNEL_STACK_SIZE);
     *(--stk) = (uint32_t)task_bootstrap;
     *(--stk) = 0;
     *(--stk) = 0;

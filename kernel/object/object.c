@@ -428,15 +428,27 @@ int object_handle_table_duplicate(object_handle_table_t *src,
 
     for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
         object_handle_slot_t *slot = &src->slots[i];
+        object_handle_slot_t *target = &dst->slots[i];
+
         if (!slot->object)
             continue;
 
-        handle_t dst_handle;
-        int status = object_handle_duplicate(src,
-                                             handle_encode(i, slot->generation),
-                                             dst, &dst_handle);
-        if (status != OBJ_OK)
-            return status;
+        /*
+         * Keep the descriptor VALUE identical in the child: a handle
+         * embeds its slot generation, and fork inherits the parent's fd
+         * numbers (POSIX).  Inserting into the first free slot instead
+         * would hand out a different generation and make every inherited
+         * fd stale in the child.
+         */
+        if (target->object)
+            return OBJ_ERR_INVALID; /* dst is expected to be empty */
+
+        object_reference(slot->object);
+        target->object = slot->object;
+        target->granted_access = slot->granted_access;
+        target->generation = slot->generation;
+        slot->object->handle_count++;
+        dst->count++;
     }
 
     return OBJ_OK;

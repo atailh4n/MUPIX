@@ -817,6 +817,15 @@ int fat32_open(fat32_volume_t *vol, const char *path, fat32_file_t *file)
     return FAT32_OK;
 }
 
+int fat32_chain_next(fat32_volume_t *vol, uint32_t cluster, uint32_t *next,
+                     bool *end)
+{
+    if (!vol || !next || !end)
+        return FAT32_ERR_INVALID;
+
+    return chain_next(vol, cluster, next, end);
+}
+
 int fat32_open_at(fat32_volume_t *vol, uint32_t first_cluster, uint32_t size,
                   uint32_t pos, fat32_file_t *file)
 {

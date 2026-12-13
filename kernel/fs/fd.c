@@ -1,0 +1,210 @@
+#include <kernel/fd.h>
+
+#include <kernel/object.h>
+#include <kernel/task.h>
+#include <kernel/vfs.h>
+
+/**
+ * Descriptor layer: one "vfs_file" object per open descriptor.
+ *
+ * The object body owns the vfs_file_t.  Its destroy callback is the single
+ * place a vfs_file_t is closed, which makes the lifetime exact: the last
+ * handle close (or the table destroy at reap) closes the file once, and
+ * fork's duplicated handles share the same object without closing it.
+ */
+
+typedef struct vfs_file_body {
+    vfs_file_t *file;
+} vfs_file_body_t;
+
+static void vfs_file_destroy(object_header_t *object)
+{
+    vfs_file_body_t *body = object_body(object);
+
+    if (body && body->file)
+    {
+        vfs_close(body->file);
+        body->file = NULL;
+    }
+}
+
+static object_type_t vfs_file_object_type = {
+    .name = "vfs_file",
+    .parse = NULL,          /* a file cannot contain a path */
+    .destroy = vfs_file_destroy,
+};
+
+/* Resolve @fd to its body, requiring @access on the handle. */
+static vfs_file_body_t *fd_body(int fd, uint32_t access)
+{
+    object_handle_table_t *table;
+    object_header_t *object;
+    vfs_file_body_t *body;
+
+    if (fd <= 0)
+        return NULL;
+
+    table = task_handle_table();
+    if (!table)
+        return NULL;
+
+    object = object_from_handle(table, (handle_t)fd, access);
+    if (!object || object->type != &vfs_file_object_type)
+        return NULL;
+
+    body = object_body(object);
+    if (!body || !body->file)
+        return NULL;
+    return body;
+}
+
+int fd_open(const char *path, uint32_t flags)
+{
+    object_handle_table_t *table;
+    task_t *current;
+    vfs_file_t *file = NULL;
+    object_header_t *object;
+    vfs_file_body_t *body;
+    uint32_t access = OBJECT_ACCESS_READ;
+    handle_t handle;
+    int rc;
+
+    if (!path || flags == 0)
+        return -1;
+
+    table = task_handle_table();
+    if (!table)
+        return -1;
+
+    rc = vfs_open(path, flags, &file);
+    if (rc != VFS_OK)
+        return -1;
+
+    object = object_create(&vfs_file_object_type, sizeof(vfs_file_body_t),
+                           NULL);
+    if (!object)
+    {
+        vfs_close(file);
+        return -1;
+    }
+
+    body = object_body(object);
+    body->file = file;
+
+    if (file->flags & VFS_O_WRONLY)
+        access |= OBJECT_ACCESS_WRITE;
+
+    current = task_get_current();
+    rc = object_insert_handle(object, access, current ? current->pid : 0,
+                              table, &handle, NULL);
+    if (rc != OBJ_OK)
+    {
+        /*
+         * The table owns nothing on failure; drop our reference.  The
+         * destroy callback closes the vfs_file_t, so nothing leaks.
+         */
+        object_dereference(object);
+        return -1;
+    }
+
+    return (int)handle;
+}
+
+int fd_read(int fd, void *buf, size_t len, size_t *done)
+{
+    vfs_file_body_t *body;
+    int rc;
+
+    if (done)
+        *done = 0;
+    if (!buf || !done)
+        return -1;
+
+    body = fd_body(fd, OBJECT_ACCESS_READ);
+    if (!body)
+        return -1;
+
+    rc = vfs_read(body->file, buf, len, done);
+    return rc == VFS_OK ? 0 : -1;
+}
+
+int fd_write(int fd, const void *buf, size_t len, size_t *done)
+{
+    vfs_file_body_t *body;
+    int rc;
+
+    if (done)
+        *done = 0;
+    if (!buf || !done)
+        return -1;
+
+    body = fd_body(fd, OBJECT_ACCESS_WRITE);
+    if (!body)
+        return -1;
+
+    rc = vfs_write(body->file, buf, len, done);
+    return rc == VFS_OK ? 0 : -1;
+}
+
+int fd_close(int fd)
+{
+    object_handle_table_t *table;
+    object_header_t *object;
+
+    if (fd <= 0)
+        return -1;
+
+    table = task_handle_table();
+    if (!table)
+        return -1;
+
+    /* Type-check before closing so a non-file handle is never consumed. */
+    object = object_from_handle(table, (handle_t)fd, 0);
+    if (!object || object->type != &vfs_file_object_type)
+        return -1;
+
+    return object_close(table, (handle_t)fd) == OBJ_OK ? 0 : -1;
+}
+
+int fd_readdir(int fd, char *name, size_t cap)
+{
+    vfs_file_body_t *body;
+    uint32_t ino = 0;
+    int rc;
+
+    if (!name || cap == 0)
+        return -1;
+
+    body = fd_body(fd, OBJECT_ACCESS_READ);
+    if (!body)
+        return -1;
+
+    rc = vfs_readdir(body->file, name, cap, &ino);
+    return rc == VFS_OK ? 0 : -1;
+}
+
+int fd_stat_path(const char *path, struct mupix_stat *out)
+{
+    vfs_inode_t *inode = NULL;
+    vfs_stat_t st;
+    int rc;
+
+    if (!path || !out)
+        return -1;
+
+    rc = vfs_lookup(path, &inode);
+    if (rc != VFS_OK)
+        return -1;
+
+    rc = vfs_stat(inode, &st);
+    vfs_inode_dereference(inode);
+    if (rc != VFS_OK)
+        return -1;
+
+    out->ino = st.ino;
+    out->type = (st.type == VFS_DIR) ? MUPIX_S_IFDIR : MUPIX_S_IFREG;
+    out->size = st.size;
+    out->mode = st.mode;
+    out->nlink = st.nlink;
+    return 0;
+}

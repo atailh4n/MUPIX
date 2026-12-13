@@ -23,6 +23,20 @@ typedef struct fat32_vfs_inode_data {
     uint32_t first_cluster;
     uint32_t size;
     uint8_t attributes;
+
+    /*
+     * Sequential-read hint: the cluster that contains last_pos.  It is
+     * never authoritative -- a read only uses it when the requested
+     * position matches exactly, and any mismatch falls back to
+     * fat32_open_at().  Two descriptors on this inode may evict each
+     * other's hint; that costs a re-walk, never correctness.  The hint
+     * lives in this inode's private data, so it can never be used for
+     * another file.
+     */
+    uint32_t last_pos;
+    uint32_t last_cluster;
+    uint32_t last_index;
+    bool last_valid;
 } fat32_vfs_inode_data_t;
 
 /* Map the FAT32 status codes onto the VFS vocabulary. */
@@ -169,13 +183,70 @@ static int fat32_vfs_read(vfs_inode_t *inode, void *buf, size_t len,
     if (!data || !data->volume)
         return VFS_ERR_INVALID;
 
-    rc = fat32_open_at(data->volume, data->first_cluster, data->size, pos,
-                       &file);
-    if (rc != FAT32_OK)
-        return fat32_vfs_status(rc);
+    if (data->last_valid && pos == data->last_pos)
+    {
+        memset(&file, 0, sizeof(file));
+        file.volume = data->volume;
+        file.first_cluster = data->first_cluster;
+        file.size = data->size;
+        file.pos = pos;
+        file.cluster = data->last_cluster;
+        file.cluster_index = data->last_index;
+    }
+    else
+    {
+        data->last_valid = false;
+        rc = fat32_open_at(data->volume, data->first_cluster, data->size, pos,
+                           &file);
+        if (rc != FAT32_OK)
+            return fat32_vfs_status(rc);
+    }
 
     rc = fat32_read(&file, buf, len, done);
-    return fat32_vfs_status(rc);
+    if (rc != FAT32_OK)
+    {
+        data->last_valid = false;
+        return fat32_vfs_status(rc);
+    }
+
+    /*
+     * Refresh the hint for the next sequential read.  A read ending
+     * mid-cluster continues in file.cluster; one ending exactly on a
+     * boundary needs the successor, which fat32_read() did not consume.
+     */
+    data->last_valid = false;
+    if (*done > 0)
+    {
+        const uint32_t next_pos = pos + (uint32_t)*done;
+
+        if (next_pos < data->size)
+        {
+            if ((next_pos % data->volume->cluster_bytes) != 0)
+            {
+                data->last_pos = next_pos;
+                data->last_cluster = file.cluster;
+                data->last_index = file.cluster_index;
+                data->last_valid = true;
+            }
+            else
+            {
+                uint32_t next_cluster = 0;
+                bool end = false;
+
+                if (fat32_chain_next(data->volume, file.cluster,
+                                     &next_cluster, &end) == FAT32_OK &&
+                    !end)
+                {
+                    data->last_pos = next_pos;
+                    data->last_cluster = next_cluster;
+                    data->last_index = file.cluster_index + 1;
+                    data->last_valid = true;
+                }
+            }
+        }
+    }
+
+    return VFS_OK;
 }
 
 static int fat32_vfs_stat(vfs_inode_t *inode, vfs_stat_t *out)
