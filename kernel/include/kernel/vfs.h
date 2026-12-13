@@ -70,12 +70,36 @@
 #define VFS_ERR_NAME    (-10)   /* component or path exceeds the limits */
 #define VFS_ERR_TOO_DEEP (-11)  /* more than VFS_MAX_DEPTH components */
 #define VFS_ERR_READ_ONLY (-12) /* write attempted on a read-only filesystem */
-#define VFS_ERR_NOT_EMPTY (-13) /* reserved for the unlink/mkdir phase */
+#define VFS_ERR_NOT_EMPTY (-13) /* directory has entries (future rmdir) */
+#define VFS_ERR_NO_SPACE (-14)  /* the filesystem is out of space */
 
-/* Open flags.  Exactly one of the three forms is used per open. */
+/*
+ * Open flags.  Bits 0-1 select the access mode: exactly one of the three
+ * forms is used per open.  The remaining bits modify the open:
+ *
+ *   VFS_O_CREAT   create the file when the path does not exist (a no-op
+ *                 when it does).  Directories are never created by open;
+ *                 vfs_mkdir() does that.
+ *   VFS_O_TRUNC   truncate an existing file to zero length before returning.
+ *                 The open must be writable and the inode must provide the
+ *                 truncate operation, otherwise VFS_ERR_INVALID /
+ *                 VFS_ERR_READ_ONLY is returned.  A directory is rejected
+ *                 with VFS_ERR_IS_DIR.
+ *   VFS_O_APPEND  every vfs_write() starts at the current inode size, so
+ *                 writes always append regardless of file->pos.
+ *
+ * VFS_O_RDWR is the bitwise union of the two access bits, so testing a
+ * single bit ("can read", "can write") stays exact for every combination.
+ */
 #define VFS_O_RDONLY 0x1u
 #define VFS_O_WRONLY 0x2u
 #define VFS_O_RDWR   (VFS_O_RDONLY | VFS_O_WRONLY)
+#define VFS_O_CREAT  0x4u
+#define VFS_O_TRUNC  0x8u
+#define VFS_O_APPEND 0x10u
+#define VFS_O_ACCESS_MASK (VFS_O_RDONLY | VFS_O_WRONLY)
+#define VFS_O_FLAGS_MASK \
+    (VFS_O_ACCESS_MASK | VFS_O_CREAT | VFS_O_TRUNC | VFS_O_APPEND)
 
 /* Node types. */
 typedef enum {
@@ -105,9 +129,18 @@ typedef struct vfs_stat {
  * read:    read at most @len bytes at @pos; @done receives the byte count.
  * write:   write at most @len bytes at @pos; @done receives the byte count.
  * stat:    fill @out; may be NULL if the generic fields are enough.
+ * truncate: drop the inode's contents (size becomes 0).  NULL on a
+ *          read-only filesystem; vfs_truncate() then returns
+ *          VFS_ERR_READ_ONLY.
  *
- * create/unlink/mkdir are deliberately left as NULL hooks for the next
- * phase (writable namespace).  This task implements no mutation.
+ * Namespace mutation (all called on the PARENT directory inode):
+ * create:  create regular file @name; @out receives a REFERENCED inode.
+ * unlink:  remove @name (files only: a directory is a filesystem-specific
+ *          error, since recursive delete/rmdir does not exist yet).
+ * mkdir:   create directory @name; @out receives a REFERENCED inode.
+ *
+ * A NULL create/unlink/mkdir means the filesystem is read-only and the
+ * VFS returns VFS_ERR_READ_ONLY before the adapter is involved.
  */
 typedef struct vfs_inode_ops {
     int (*lookup)(struct vfs_inode *dir, const char *name,
@@ -120,10 +153,11 @@ typedef struct vfs_inode_ops {
                  uint32_t pos, size_t *done);
     int (*stat)(struct vfs_inode *inode, vfs_stat_t *out);
     int (*create)(struct vfs_inode *dir, const char *name, uint32_t mode,
-                  struct vfs_inode **out); /* next phase; NULL for now */
-    int (*unlink)(struct vfs_inode *dir, const char *name); /* next phase */
+                  struct vfs_inode **out);
+    int (*unlink)(struct vfs_inode *dir, const char *name);
     int (*mkdir)(struct vfs_inode *dir, const char *name, uint32_t mode,
-                 struct vfs_inode **out); /* next phase */
+                 struct vfs_inode **out);
+    int (*truncate)(struct vfs_inode *inode);
 } vfs_inode_ops_t;
 
 /**
@@ -218,6 +252,45 @@ int vfs_lookup(const char *path, vfs_inode_t **out);
 
 /** vfs_open - Resolve @path and open it.  A directory opens as a file. */
 int vfs_open(const char *path, uint32_t flags, vfs_file_t **out);
+
+/**
+ * vfs_create - Create a regular file through its parent directory
+ *
+ * @path is normalized, the parent is resolved and its create operation is
+ * called with the final component.  @out (optional) receives a referenced
+ * inode; the caller releases it with vfs_inode_dereference().
+ *
+ * Returns VFS_OK, VFS_ERR_READ_ONLY (parent has no create op),
+ * VFS_ERR_NOT_DIR (parent is not a directory), VFS_ERR_INVALID (the path
+ * names the root), VFS_ERR_EXISTS or a filesystem status.
+ */
+int vfs_create(const char *path, uint32_t mode, vfs_inode_t **out);
+
+/**
+ * vfs_mkdir - Create a directory through its parent directory
+ *
+ * Same resolution and statuses as vfs_create(); @mode is passed to the
+ * filesystem (FAT32 has no permission bits and ignores it).
+ */
+int vfs_mkdir(const char *path, uint32_t mode);
+
+/**
+ * vfs_unlink - Remove a name through its parent directory
+ *
+ * Deleting a directory is a filesystem-specific error: there is no rmdir
+ * or recursive delete yet.  Returns VFS_ERR_READ_ONLY when the parent has
+ * no unlink op, VFS_ERR_NOT_DIR for a non-directory parent, or the
+ * filesystem's status (VFS_ERR_NOT_FOUND, VFS_ERR_IS_DIR, ...).
+ */
+int vfs_unlink(const char *path);
+
+/**
+ * vfs_truncate - Drop @inode's contents through its truncate op
+ *
+ * The inode op is optional: a filesystem without it is read-only and the
+ * call returns VFS_ERR_READ_ONLY.  A directory returns VFS_ERR_IS_DIR.
+ */
+int vfs_truncate(vfs_inode_t *inode);
 
 /** vfs_read - Read from an open file; updates file->pos. */
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);

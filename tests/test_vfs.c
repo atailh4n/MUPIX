@@ -143,6 +143,51 @@ static ram_node_t *ram_find(ram_node_t *dir, const char *name)
     return NULL;
 }
 
+/*
+ * Nodes created through the writable ops are heap-allocated (the mount
+ * trees above are fixed stack arrays) and tracked so each test can release
+ * them.  The names are copied because the VFS only guarantees the name
+ * buffer for the duration of the call.
+ */
+#define RAM_MAX_DYNAMIC 64
+static ram_node_t *dynamic_nodes[RAM_MAX_DYNAMIC];
+static char *dynamic_names[RAM_MAX_DYNAMIC];
+static int dynamic_count = 0;
+
+static void ram_dynamic_cleanup(void)
+{
+    for (int i = 0; i < dynamic_count; i++) {
+        free(dynamic_names[i]);
+        free(dynamic_nodes[i]);
+    }
+    dynamic_count = 0;
+}
+
+static ram_node_t *node_new_dynamic(const char *name, bool is_dir)
+{
+    ram_node_t *node;
+    char *copy;
+
+    if (dynamic_count >= RAM_MAX_DYNAMIC) {
+        fprintf(stderr, "RAM filesystem: too many dynamic nodes\n");
+        exit(2);
+    }
+
+    node = calloc(1, sizeof(*node));
+    copy = malloc(strlen(name) + 1);
+    if (!node || !copy) {
+        free(node);
+        free(copy);
+        exit(2);
+    }
+    strcpy(copy, name);
+    node_init(node, copy, is_dir);
+    dynamic_nodes[dynamic_count] = node;
+    dynamic_names[dynamic_count] = copy;
+    dynamic_count++;
+    return node;
+}
+
 /* ---------------------------- inode ops ---------------------------- */
 
 static vfs_inode_t *ram_make_inode(vfs_super_t *sb, ram_node_t *node)
@@ -274,15 +319,126 @@ static int ram_stat(vfs_inode_t *inode, vfs_stat_t *out)
     return VFS_OK;
 }
 
+static int ram_create(vfs_inode_t *dir, const char *name, uint32_t mode,
+                      vfs_inode_t **out)
+{
+    ram_node_t *node;
+    vfs_inode_t *inode;
+
+    (void)mode;
+    if (!dir || !name || !out)
+        return VFS_ERR_INVALID;
+    if (dir->type != VFS_DIR)
+        return VFS_ERR_NOT_DIR;
+
+    node = dir->data;
+    if (ram_find(node, name))
+        return VFS_ERR_EXISTS;
+    if (node->nchildren >= RAM_MAX_CHILDREN)
+        return VFS_ERR_NO_MEMORY;
+
+    node = node_new_dynamic(name, false);
+    node_add(dir->data, node);
+
+    inode = ram_make_inode(dir->sb, node);
+    if (!inode)
+        return VFS_ERR_NO_MEMORY;
+    inode->ops = dir->ops;
+    *out = inode;
+    return VFS_OK;
+}
+
+static int ram_mkdir(vfs_inode_t *dir, const char *name, uint32_t mode,
+                     vfs_inode_t **out)
+{
+    ram_node_t *node;
+    vfs_inode_t *inode;
+
+    (void)mode;
+    if (!dir || !name || !out)
+        return VFS_ERR_INVALID;
+    if (dir->type != VFS_DIR)
+        return VFS_ERR_NOT_DIR;
+
+    node = dir->data;
+    if (ram_find(node, name))
+        return VFS_ERR_EXISTS;
+    if (node->nchildren >= RAM_MAX_CHILDREN)
+        return VFS_ERR_NO_MEMORY;
+
+    node = node_new_dynamic(name, true);
+    node_add(dir->data, node);
+
+    inode = ram_make_inode(dir->sb, node);
+    if (!inode)
+        return VFS_ERR_NO_MEMORY;
+    inode->ops = dir->ops;
+    *out = inode;
+    return VFS_OK;
+}
+
+static int ram_unlink(vfs_inode_t *dir, const char *name)
+{
+    ram_node_t *node;
+
+    if (!dir || !name)
+        return VFS_ERR_INVALID;
+    if (dir->type != VFS_DIR)
+        return VFS_ERR_NOT_DIR;
+
+    node = dir->data;
+    for (int i = 0; i < node->nchildren; i++) {
+        if (strcmp(node->children[i]->name, name) != 0)
+            continue;
+        if (node->children[i]->is_dir)
+            return VFS_ERR_IS_DIR;
+        for (int j = i; j + 1 < node->nchildren; j++)
+            node->children[j] = node->children[j + 1];
+        node->nchildren--;
+        return VFS_OK;
+    }
+    return VFS_ERR_NOT_FOUND;
+}
+
+static int ram_truncate(vfs_inode_t *inode)
+{
+    ram_node_t *node;
+
+    if (!inode)
+        return VFS_ERR_INVALID;
+    node = inode->data;
+    if (node->is_dir)
+        return VFS_ERR_IS_DIR;
+
+    node->size = 0;
+    inode->size = 0;
+    memset(node->data, 0, sizeof(node->data));
+    return VFS_OK;
+}
+
 static const vfs_inode_ops_t ram_inode_ops = {
     .lookup = ram_lookup,
     .readdir = ram_readdir,
     .read = ram_read,
     .write = ram_write,
     .stat = ram_stat,
+    .create = ram_create,
+    .unlink = ram_unlink,
+    .mkdir = ram_mkdir,
+    .truncate = ram_truncate,
+};
+
+/* The same tree mounted without any mutation op: a read-only filesystem. */
+static const vfs_inode_ops_t ram_inode_ops_ro = {
+    .lookup = ram_lookup,
+    .readdir = ram_readdir,
+    .read = ram_read,
+    .write = NULL,
+    .stat = ram_stat,
     .create = NULL,
     .unlink = NULL,
     .mkdir = NULL,
+    .truncate = NULL,
 };
 
 static void ram_destroy_inode(vfs_inode_t *inode)
@@ -331,8 +487,20 @@ static int ram_mount_b(vfs_super_t *sb, block_device_t *dev)
     return ram_mount_common(sb, mount_b_root);
 }
 
+/* Mount tree A read-only: no write/create/unlink/mkdir/truncate ops. */
+static int ram_mount_ro(vfs_super_t *sb, block_device_t *dev)
+{
+    int rc = ram_mount_common(sb, mount_a_root);
+
+    (void)dev;
+    if (rc == VFS_OK)
+        sb->root->ops = &ram_inode_ops_ro;
+    return rc;
+}
+
 static const vfs_fs_type_t ram_fs_a = { "ramfs", ram_mount_a };
 static const vfs_fs_type_t ram_fs_b = { "ramfs", ram_mount_b };
+static const vfs_fs_type_t ram_fs_ro = { "ramfs-ro", ram_mount_ro };
 
 /* ------------------------------------------------------------------ */
 /* Tree builders                                                       */
@@ -385,6 +553,7 @@ static void test_begin(void)
     vfs_init();
     mount_a_root = NULL;
     mount_b_root = NULL;
+    ram_dynamic_cleanup();
 }
 
 static bool same_inode(const char *a, const char *b)
@@ -789,6 +958,129 @@ static void test_errors(void)
     expect_balance("allocator balanced");
 }
 
+/* 9. Writable namespace and open flags on the RAM filesystem. */
+static void test_writable_vfs(void)
+{
+    ram_node_t a[10];
+    vfs_file_t *file = NULL;
+    vfs_inode_t *inode = NULL;
+    char buf[64];
+    size_t done = 0;
+
+    printf("\n=== Test: writable VFS ===\n");
+    test_begin();
+    mount_a_root = build_tree_a(a);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+
+    /* O_CREAT on a missing path. */
+    TEST_ASSERT_EQ(vfs_open("/created.txt", VFS_O_WRONLY | VFS_O_CREAT, &file),
+                   VFS_OK, "O_CREAT creates a missing file");
+    TEST_ASSERT_EQ(vfs_write(file, "abc", 3, &done), VFS_OK,
+                   "write to the created file");
+    TEST_ASSERT_EQ(done, 3, "wrote 3 bytes");
+    vfs_close(file);
+
+    /* O_CREAT on an existing path is a no-op. */
+    TEST_ASSERT_EQ(vfs_open("/created.txt", VFS_O_RDONLY | VFS_O_CREAT, &file),
+                   VFS_OK, "O_CREAT on an existing file");
+    TEST_ASSERT_EQ(vfs_read(file, buf, sizeof(buf), &done), VFS_OK,
+                   "read the existing file");
+    TEST_ASSERT_EQ(done, 3, "existing content is preserved");
+    TEST_ASSERT(memcmp(buf, "abc", 3) == 0, "existing content matches");
+    vfs_close(file);
+
+    /* O_TRUNC. */
+    TEST_ASSERT_EQ(vfs_open("/created.txt", VFS_O_WRONLY | VFS_O_TRUNC, &file),
+                   VFS_OK, "O_TRUNC opens");
+    TEST_ASSERT_EQ(file->inode->size, 0, "O_TRUNC zeroes the size");
+    vfs_close(file);
+
+    /* O_APPEND. */
+    TEST_ASSERT_EQ(vfs_open("/created.txt", VFS_O_WRONLY | VFS_O_APPEND,
+                            &file), VFS_OK, "open with O_APPEND");
+    TEST_ASSERT_EQ(vfs_write(file, "one", 3, &done), VFS_OK, "append one");
+    TEST_ASSERT_EQ(vfs_write(file, "two", 3, &done), VFS_OK, "append two");
+    TEST_ASSERT_EQ(file->pos, 6, "append advanced the position");
+    vfs_close(file);
+    TEST_ASSERT_EQ(read_all("/created.txt", buf, sizeof(buf), &done), VFS_OK,
+                   "read the appended file");
+    TEST_ASSERT_EQ(done, 6, "appended length");
+    TEST_ASSERT(memcmp(buf, "onetwo", 6) == 0, "appended content");
+
+    /* create / mkdir / unlink through the VFS entry points. */
+    TEST_ASSERT_EQ(vfs_create("/vfile.txt", 0666, &inode), VFS_OK,
+                   "vfs_create");
+    vfs_inode_dereference(inode);
+    TEST_ASSERT_EQ(vfs_create("/vfile.txt", 0666, NULL), VFS_ERR_EXISTS,
+                   "create of an existing name");
+    TEST_ASSERT_EQ(vfs_mkdir("/vdir", 0777), VFS_OK, "vfs_mkdir");
+    TEST_ASSERT_EQ(vfs_unlink("/vdir"), VFS_ERR_IS_DIR,
+                   "unlink of a directory is rejected");
+    TEST_ASSERT_EQ(vfs_unlink("/vfile.txt"), VFS_OK, "vfs_unlink a file");
+    TEST_ASSERT_EQ(vfs_unlink("/vfile.txt"), VFS_ERR_NOT_FOUND,
+                   "unlink of a missing name");
+
+    /* A non-directory parent. */
+    TEST_ASSERT_EQ(vfs_create("/hello.txt/x", 0666, NULL), VFS_ERR_NOT_DIR,
+                   "create under a file");
+    TEST_ASSERT_EQ(vfs_mkdir("/hello.txt/x", 0777), VFS_ERR_NOT_DIR,
+                   "mkdir under a file");
+    TEST_ASSERT_EQ(vfs_unlink("/hello.txt/x"), VFS_ERR_NOT_DIR,
+                   "unlink under a file");
+
+    /* The root has no parent entry. */
+    TEST_ASSERT_EQ(vfs_create("/", 0666, NULL), VFS_ERR_INVALID,
+                   "cannot create the root");
+
+    /* vfs_truncate directly. */
+    TEST_ASSERT_EQ(vfs_lookup("/wfile.txt", &inode), VFS_OK,
+                   "lookup for truncate");
+    TEST_ASSERT_EQ(vfs_truncate(inode), VFS_OK, "vfs_truncate");
+    TEST_ASSERT_EQ(inode->size, 0, "truncate zeroes the inode size");
+    vfs_inode_dereference(inode);
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 10. Every mutation on a read-only filesystem is refused by the VFS. */
+static void test_read_only_vfs(void)
+{
+    ram_node_t a[10];
+    vfs_file_t *file = NULL;
+    vfs_inode_t *inode = NULL;
+
+    printf("\n=== Test: read-only VFS ===\n");
+    test_begin();
+    mount_a_root = build_tree_a(a);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_ro, NULL), VFS_OK,
+                   "mount a read-only filesystem");
+
+    TEST_ASSERT_EQ(vfs_create("/x", 0666, NULL), VFS_ERR_READ_ONLY,
+                   "create is refused");
+    TEST_ASSERT_EQ(vfs_mkdir("/d", 0777), VFS_ERR_READ_ONLY,
+                   "mkdir is refused");
+    TEST_ASSERT_EQ(vfs_unlink("/hello.txt"), VFS_ERR_READ_ONLY,
+                   "unlink is refused");
+    TEST_ASSERT_EQ(vfs_open("/missing", VFS_O_WRONLY | VFS_O_CREAT, &file),
+                   VFS_ERR_READ_ONLY, "O_CREAT is refused");
+    TEST_ASSERT_EQ(vfs_open("/hello.txt", VFS_O_WRONLY, &file),
+                   VFS_ERR_READ_ONLY, "a writable open is refused");
+    TEST_ASSERT_EQ(vfs_open("/hello.txt", VFS_O_RDONLY | VFS_O_TRUNC, &file),
+                   VFS_ERR_INVALID, "O_TRUNC needs a writable open");
+    TEST_ASSERT_EQ(vfs_open("/hello.txt", VFS_O_WRONLY | VFS_O_TRUNC, &file),
+                   VFS_ERR_READ_ONLY, "O_TRUNC on a read-only inode");
+
+    TEST_ASSERT_EQ(vfs_lookup("/hello.txt", &inode), VFS_OK,
+                   "lookup for truncate");
+    TEST_ASSERT_EQ(vfs_truncate(inode), VFS_ERR_READ_ONLY,
+                   "truncate is refused");
+    vfs_inode_dereference(inode);
+
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
 /* ------------------------------------------------------------------ */
 /* Main                                                               */
 /* ------------------------------------------------------------------ */
@@ -806,6 +1098,8 @@ int main(void)
     test_paths();
     test_reference_balance();
     test_errors();
+    test_writable_vfs();
+    test_read_only_vfs();
 
     printf("\n==============\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

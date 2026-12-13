@@ -16,7 +16,18 @@ void gets(char *buf, int max);
  * whose high 16 bits carry a slot generation.  Treat an fd as opaque:
  * test only fd < 0 for errors and pass the value back unchanged.
  */
-int open(const char *path);
+/*
+ * open(2) flags.  The values match the kernel's VFS_O_* bits (sys_open
+ * forwards them unchanged); O_RDONLY is the access bit, not zero, but the
+ * syscall still accepts 0 as read-only for legacy callers.
+ */
+#define O_RDONLY 0x1
+#define O_WRONLY 0x2
+#define O_RDWR   0x3
+#define O_CREAT  0x4
+#define O_TRUNC  0x8
+#define O_APPEND 0x10
+int open(const char *path, int flags);
 int read(int fd, void *buf, int n);
 int write(int fd, const void *buf, int n);
 int close(int fd);
@@ -39,6 +50,9 @@ struct mupix_stat {
 #define MUPIX_S_IFREG 0
 #define MUPIX_S_IFDIR 1
 int stat(const char *path, struct mupix_stat *st);
+/* Remove a file / create a directory.  Return 0 or -1. */
+int unlink(const char *path);
+int mkdir(const char *path);
 int dmesg(char *buf, int n);
 void ps(void);
 void meminfo(void);

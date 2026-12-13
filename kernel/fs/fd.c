@@ -65,7 +65,7 @@ int fd_open(const char *path, uint32_t flags)
     vfs_file_t *file = NULL;
     object_header_t *object;
     vfs_file_body_t *body;
-    uint32_t access = OBJECT_ACCESS_READ;
+    uint32_t access = 0;
     handle_t handle;
     int rc;
 
@@ -91,6 +91,12 @@ int fd_open(const char *path, uint32_t flags)
     body = object_body(object);
     body->file = file;
 
+    /*
+     * The handle access mask mirrors the open mode: READ for RDONLY and
+     * RDWR, WRITE for WRONLY and RDWR (VFS_O_RDWR is both bits).
+     */
+    if (file->flags & VFS_O_RDONLY)
+        access |= OBJECT_ACCESS_READ;
     if (file->flags & VFS_O_WRONLY)
         access |= OBJECT_ACCESS_WRITE;
 
@@ -207,4 +213,18 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
     out->mode = st.mode;
     out->nlink = st.nlink;
     return 0;
+}
+
+int fd_unlink_path(const char *path)
+{
+    if (!path)
+        return -1;
+    return vfs_unlink(path) == VFS_OK ? 0 : -1;
+}
+
+int fd_mkdir_path(const char *path)
+{
+    if (!path)
+        return -1;
+    return vfs_mkdir(path, 0777u) == VFS_OK ? 0 : -1;
 }

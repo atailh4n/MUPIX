@@ -190,9 +190,10 @@ static const vfs_inode_ops_t mupixfs_vfs_inode_ops = {
     .read = mupixfs_vfs_read,
     .write = NULL,      /* read-only initrd */
     .stat = mupixfs_vfs_stat,
-    .create = NULL,     /* next phase */
-    .unlink = NULL,     /* next phase */
-    .mkdir = NULL,      /* next phase */
+    .create = NULL,     /* read-only initrd: VFS returns READ_ONLY */
+    .unlink = NULL,     /* read-only initrd */
+    .mkdir = NULL,      /* read-only initrd */
+    .truncate = NULL,   /* read-only initrd */
 };
 
 static void mupixfs_vfs_destroy_inode(vfs_inode_t *inode)

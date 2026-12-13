@@ -11,6 +11,67 @@ static const char *skip_spaces(const char *s)
     return s;
 }
 
+/* Strip trailing spaces in place and return @s. */
+static char *trim_end(char *s)
+{
+    size_t len = strlen(s);
+
+    while (len > 0 && s[len - 1] == ' ')
+        s[--len] = '\0';
+    return s;
+}
+
+/*
+ * Report why a namespace mutation failed.  The syscall layer only returns
+ * -1, so the shell re-stats the path and its parent to give the useful
+ * cases a clear message instead of a generic error.
+ */
+static void report_path_error(const char *cmd, const char *path,
+                              const char *action)
+{
+    struct mupix_stat st;
+    char parent[256];
+    const char *slash;
+    size_t plen;
+
+    if (stat(path, &st) == 0)
+    {
+        if (st.type == MUPIX_S_IFDIR)
+            printf("%s: %s: is a directory\n", cmd, path);
+        else
+            printf("%s: %s: read-only filesystem or permission denied\n",
+                   cmd, path);
+        return;
+    }
+
+    slash = path + strlen(path);
+    while (slash > path && *slash != '/')
+        slash--;
+    if (*slash == '/')
+    {
+        plen = (size_t)(slash - path);
+        if (plen == 0)
+            plen = 1;
+        if (plen >= sizeof(parent))
+            plen = sizeof(parent) - 1;
+        memcpy(parent, path, plen);
+        parent[plen] = '\0';
+        if (stat(parent, &st) < 0)
+        {
+            printf("%s: %s: no such file or directory\n", cmd, path);
+            return;
+        }
+        if (st.type != MUPIX_S_IFDIR)
+        {
+            printf("%s: %s: not a directory\n", cmd, path);
+            return;
+        }
+    }
+
+    printf("%s: %s: cannot %s: read-only filesystem or permission denied\n",
+           cmd, path, action);
+}
+
 static void cmd_ls(const char *arg)
 {
     const char *path = (*arg != '\0') ? arg : "/";
@@ -29,7 +90,7 @@ static void cmd_ls(const char *arg)
         return;
     }
 
-    fd = open(path);
+    fd = open(path, O_RDONLY);
     if (fd < 0)
     {
         printf("ls: %s: cannot open\n", path);
@@ -67,7 +128,7 @@ static void cmd_cat(const char *arg)
         return;
     }
 
-    fd = open(path);
+    fd = open(path, O_RDONLY);
     if (fd < 0)
     {
         printf("cat: %s: cannot open\n", path);
@@ -99,6 +160,120 @@ static void cmd_cat(const char *arg)
     close(fd);
 }
 
+static void cmd_mkdir(const char *arg)
+{
+    const char *path = skip_spaces(arg);
+    struct mupix_stat st;
+
+    if (*path == '\0')
+    {
+        printf("mkdir: missing operand\n");
+        return;
+    }
+    if (stat(path, &st) == 0)
+    {
+        printf("mkdir: %s: file exists\n", path);
+        return;
+    }
+    if (mkdir(path) < 0)
+        report_path_error("mkdir", path, "create directory");
+}
+
+static void cmd_rm(const char *arg)
+{
+    const char *path = skip_spaces(arg);
+    struct mupix_stat st;
+
+    if (*path == '\0')
+    {
+        printf("rm: missing operand\n");
+        return;
+    }
+    if (stat(path, &st) < 0)
+    {
+        printf("rm: %s: no such file or directory\n", path);
+        return;
+    }
+    if (st.type == MUPIX_S_IFDIR)
+    {
+        printf("rm: %s: is a directory\n", path);
+        return;
+    }
+    if (unlink(path) < 0)
+        report_path_error("rm", path, "remove");
+}
+
+static void cmd_touch(const char *arg)
+{
+    const char *path = skip_spaces(arg);
+    int fd;
+
+    if (*path == '\0')
+    {
+        printf("touch: missing operand\n");
+        return;
+    }
+
+    fd = open(path, O_CREAT | O_WRONLY);
+    if (fd < 0)
+    {
+        report_path_error("touch", path, "create");
+        return;
+    }
+    close(fd);
+}
+
+/*
+ * echo: `echo <text>` prints to the console, `echo <text> > <path>` writes
+ * "<text>\n" to the file (O_CREAT|O_TRUNC|O_WRONLY).  Redirection is only
+ * accepted for this command.
+ */
+static void cmd_echo(const char *arg)
+{
+    const char *text_start = skip_spaces(arg);
+    const char *gt = text_start;
+    char text[128];
+    size_t tlen;
+    const char *path;
+    int fd;
+    int written;
+
+    while (*gt && *gt != '>')
+        gt++;
+
+    tlen = (size_t)(gt - text_start);
+    if (tlen >= sizeof(text))
+        tlen = sizeof(text) - 1;
+    memcpy(text, text_start, tlen);
+    text[tlen] = '\0';
+    trim_end(text);
+
+    if (*gt == '\0')
+    {
+        printf("%s\n", text);
+        return;
+    }
+
+    path = skip_spaces(gt + 1);
+    if (*path == '\0')
+    {
+        printf("echo: missing redirection target\n");
+        return;
+    }
+
+    fd = open(path, O_CREAT | O_TRUNC | O_WRONLY);
+    if (fd < 0)
+    {
+        report_path_error("echo", path, "write");
+        return;
+    }
+
+    written = write(fd, text, (int)strlen(text));
+    if (written >= 0)
+        write(fd, "\n", 1);
+    close(fd);
+}
+
 int main(int argc, char *argv[])
 {
     char cmd[128];
@@ -116,6 +291,8 @@ int main(int argc, char *argv[])
         {
             printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, exit\n");
             printf("          ls [path], cat <path>\n");
+            printf("          mkdir <path>, rm <path>, touch <path>\n");
+            printf("          echo <text> [> <path>]\n");
         }
         else if (strcmp(cmd, "ls") == 0 || memcmp(cmd, "ls ", 3) == 0)
         {
@@ -184,6 +361,22 @@ int main(int argc, char *argv[])
             {
                 printf("printf: failed to print string\n");
             }
+        }
+        else if (strcmp(cmd, "mkdir") == 0 || memcmp(cmd, "mkdir ", 6) == 0)
+        {
+            cmd_mkdir(cmd + 5);
+        }
+        else if (strcmp(cmd, "rm") == 0 || memcmp(cmd, "rm ", 3) == 0)
+        {
+            cmd_rm(cmd + 2);
+        }
+        else if (strcmp(cmd, "touch") == 0 || memcmp(cmd, "touch ", 6) == 0)
+        {
+            cmd_touch(cmd + 5);
+        }
+        else if (strcmp(cmd, "echo") == 0 || memcmp(cmd, "echo ", 5) == 0)
+        {
+            cmd_echo(cmd + 4);
         }
         else if (strlen(cmd) > 0)
         {

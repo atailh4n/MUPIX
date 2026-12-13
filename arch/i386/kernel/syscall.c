@@ -587,6 +587,34 @@ static void sys_stat(struct regs *r)
 }
 
 
+static void sys_unlink(struct regs *r)
+{
+    char path[256];
+
+    if (strncpy_from_user(path, (const char *)r->ebx, sizeof(path)) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = fd_unlink_path(path);
+}
+
+/*
+ * mkdir(path): the mode argument is not part of this ABI yet.  FAT32 has
+ * no permission bits, so there is nothing to forward; ecx is ignored.
+ */
+static void sys_mkdir(struct regs *r)
+{
+    char path[256];
+
+    if (strncpy_from_user(path, (const char *)r->ebx, sizeof(path)) < 0)
+    {
+        r->eax = -1;
+        return;
+    }
+    r->eax = fd_mkdir_path(path);
+}
+
 static void sys_ps(struct regs *r)
 {
     (void)r;
@@ -673,6 +701,8 @@ static syscall_ptr syscall_table[] = {
     sys_meminfo, // 18 - memory information
     sys_readdir, // 19 - read a directory entry
     sys_stat,    // 20 - stat a path
+    sys_unlink,  // 21 - remove a file
+    sys_mkdir,   // 22 - create a directory
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_ptr))

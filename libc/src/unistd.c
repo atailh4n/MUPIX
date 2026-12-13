@@ -64,9 +64,9 @@ void gets(char *buf, const int max)
     buf[i] = '\0';
 }
 
-int open(const char *path)
+int open(const char *path, int flags)
 {
-    return syscall(13, (uint32_t)path, 0, 0);
+    return syscall(13, (uint32_t)path, (uint32_t)flags, 0);
 }
 
 int read(int fd, void *buf, int n)
@@ -92,6 +92,16 @@ int readdir(int fd, char *name, int cap)
 int stat(const char *path, struct mupix_stat *st)
 {
     return syscall(20, (uint32_t)path, (uint32_t)st, 0);
+}
+
+int unlink(const char *path)
+{
+    return syscall(21, (uint32_t)path, 0, 0);
+}
+
+int mkdir(const char *path)
+{
+    return syscall(22, (uint32_t)path, 0, 0);
 }
 
 int dmesg(char *buf, int n)

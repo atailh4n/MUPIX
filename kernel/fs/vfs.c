@@ -141,6 +141,50 @@ static int path_parent(const vfs_component_t *comps, uint32_t count,
     return VFS_OK;
 }
 
+/*
+ * Resolve @path to its parent directory and final component.  On success
+ * *parent_out is a REFERENCED directory inode and name_out holds the leaf.
+ */
+static int path_resolve_parent(const char *path, vfs_inode_t **parent_out,
+                               char *name_out, size_t name_cap)
+{
+    vfs_component_t comps[VFS_MAX_DEPTH];
+    char normalized[VFS_PATH_MAX];
+    char parent_path[VFS_PATH_MAX];
+    uint32_t count = 0;
+    vfs_inode_t *parent = NULL;
+    int rc;
+
+    if (!path || !parent_out || !name_out || name_cap == 0)
+        return VFS_ERR_INVALID;
+
+    rc = path_normalize(path, comps, &count, normalized, sizeof(normalized));
+    if (rc != VFS_OK)
+        return rc;
+    if (count == 0)
+        return VFS_ERR_INVALID; /* "/" has no parent entry */
+
+    if (strlen(comps[count - 1].name) + 1 > name_cap)
+        return VFS_ERR_NAME;
+
+    rc = path_parent(comps, count, parent_path, sizeof(parent_path));
+    if (rc != VFS_OK)
+        return rc;
+
+    rc = vfs_lookup(parent_path, &parent);
+    if (rc != VFS_OK)
+        return rc;
+    if (parent->type != VFS_DIR)
+    {
+        vfs_inode_dereference(parent);
+        return VFS_ERR_NOT_DIR;
+    }
+
+    strcpy(name_out, comps[count - 1].name);
+    *parent_out = parent;
+    return VFS_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* References                                                         */
 /* ------------------------------------------------------------------ */
@@ -389,15 +433,61 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out)
 {
     vfs_inode_t *inode = NULL;
     vfs_file_t *file;
+    uint32_t access;
     int rc;
 
-    if (!out || flags == 0 ||
-        (flags & ~(VFS_O_RDONLY | VFS_O_WRONLY)) != 0)
+    if (!path || !out)
+        return VFS_ERR_INVALID;
+
+    access = flags & VFS_O_ACCESS_MASK;
+    if (access == 0 || (flags & ~VFS_O_FLAGS_MASK) != 0)
         return VFS_ERR_INVALID;
 
     rc = vfs_lookup(path, &inode);
+    if (rc == VFS_ERR_NOT_FOUND && (flags & VFS_O_CREAT))
+        rc = vfs_create(path, 0666u, &inode);
     if (rc != VFS_OK)
         return rc;
+
+    if (flags & VFS_O_TRUNC)
+    {
+        if (inode->type == VFS_DIR)
+        {
+            vfs_inode_dereference(inode);
+            return VFS_ERR_IS_DIR;
+        }
+        if (!(access & VFS_O_WRONLY))
+        {
+            vfs_inode_dereference(inode);
+            return VFS_ERR_INVALID; /* truncation needs a writable open */
+        }
+        rc = vfs_truncate(inode);
+        if (rc != VFS_OK)
+        {
+            vfs_inode_dereference(inode);
+            return rc;
+        }
+    }
+
+    /*
+     * A writable open on a read-only inode is rejected here, before any
+     * filesystem adapter sees it.  This keeps "open for write" honest on
+     * the initrd and makes write commands fail cleanly on read-only
+     * filesystems.
+     */
+    if (access & VFS_O_WRONLY)
+    {
+        if (inode->type == VFS_DIR)
+        {
+            vfs_inode_dereference(inode);
+            return VFS_ERR_IS_DIR;
+        }
+        if (!inode->ops || !inode->ops->write)
+        {
+            vfs_inode_dereference(inode);
+            return VFS_ERR_READ_ONLY;
+        }
+    }
 
     file = kmalloc(sizeof(*file));
     if (!file)
@@ -414,6 +504,98 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out)
 
     *out = file;
     return VFS_OK;
+}
+
+int vfs_create(const char *path, uint32_t mode, vfs_inode_t **out)
+{
+    vfs_inode_t *parent = NULL;
+    vfs_inode_t *inode = NULL;
+    char name[VFS_NAME_MAX + 1];
+    int rc;
+
+    if (out)
+        *out = NULL;
+
+    rc = path_resolve_parent(path, &parent, name, sizeof(name));
+    if (rc != VFS_OK)
+        return rc;
+
+    if (!parent->ops || !parent->ops->create)
+    {
+        vfs_inode_dereference(parent);
+        return VFS_ERR_READ_ONLY;
+    }
+
+    rc = parent->ops->create(parent, name, mode, &inode);
+    vfs_inode_dereference(parent);
+    if (rc != VFS_OK)
+        return rc;
+    if (!inode)
+        return VFS_ERR_INVALID;
+
+    if (out)
+        *out = inode;
+    else
+        vfs_inode_dereference(inode);
+    return VFS_OK;
+}
+
+int vfs_mkdir(const char *path, uint32_t mode)
+{
+    vfs_inode_t *parent = NULL;
+    vfs_inode_t *inode = NULL;
+    char name[VFS_NAME_MAX + 1];
+    int rc;
+
+    rc = path_resolve_parent(path, &parent, name, sizeof(name));
+    if (rc != VFS_OK)
+        return rc;
+
+    if (!parent->ops || !parent->ops->mkdir)
+    {
+        vfs_inode_dereference(parent);
+        return VFS_ERR_READ_ONLY;
+    }
+
+    rc = parent->ops->mkdir(parent, name, mode, &inode);
+    vfs_inode_dereference(parent);
+    if (rc != VFS_OK)
+        return rc;
+    if (inode)
+        vfs_inode_dereference(inode);
+    return VFS_OK;
+}
+
+int vfs_unlink(const char *path)
+{
+    vfs_inode_t *parent = NULL;
+    char name[VFS_NAME_MAX + 1];
+    int rc;
+
+    rc = path_resolve_parent(path, &parent, name, sizeof(name));
+    if (rc != VFS_OK)
+        return rc;
+
+    if (!parent->ops || !parent->ops->unlink)
+    {
+        vfs_inode_dereference(parent);
+        return VFS_ERR_READ_ONLY;
+    }
+
+    rc = parent->ops->unlink(parent, name);
+    vfs_inode_dereference(parent);
+    return rc;
+}
+
+int vfs_truncate(vfs_inode_t *inode)
+{
+    if (!inode)
+        return VFS_ERR_INVALID;
+    if (inode->type == VFS_DIR)
+        return VFS_ERR_IS_DIR;
+    if (!inode->ops || !inode->ops->truncate)
+        return VFS_ERR_READ_ONLY;
+    return inode->ops->truncate(inode);
 }
 
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
@@ -451,6 +633,10 @@ int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
         return VFS_ERR_INVALID;
     if (!file->inode->ops || !file->inode->ops->write)
         return VFS_ERR_READ_ONLY;
+
+    /* O_APPEND: every write starts at the current end of the file. */
+    if (file->flags & VFS_O_APPEND)
+        file->pos = file->inode->size;
 
     rc = file->inode->ops->write(file->inode, buf, len, file->pos, done);
     if (rc == VFS_OK)

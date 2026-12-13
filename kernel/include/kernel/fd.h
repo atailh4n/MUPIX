@@ -88,4 +88,10 @@ int fd_readdir(int fd, char *name, size_t cap);
  */
 int fd_stat_path(const char *path, struct mupix_stat *out);
 
+/** fd_unlink_path - Remove @path through the VFS; returns 0 or -1. */
+int fd_unlink_path(const char *path);
+
+/** fd_mkdir_path - Create directory @path through the VFS; 0 or -1. */
+int fd_mkdir_path(const char *path);
+
 #endif /* KERNEL_FD_H */
