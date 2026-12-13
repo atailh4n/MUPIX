@@ -2,6 +2,7 @@
 #include <arch/idt.h>
 #include <arch/fpu.h>
 #include <arch/task.h>
+#include <arch/fb.h>
 #include <arch/gdt.h>
 #include <arch/vga.h>
 #include <arch/memlayout.h>
@@ -106,7 +107,7 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     pmm_init(&memmap);
 
-    paging_init(&memmap);
+    paging_init(&memmap, mb_info);
 
     /*
      * Reserve the device MMIO window's page tables before any address
@@ -146,6 +147,15 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     smp_init();
 
     ata_init();
+
+    /*
+     * Linear framebuffer, if the bootloader set a graphics mode.  Must
+     * run after mmio_init() (the device window's page tables exist) and
+     * before console_init(), which picks the framebuffer text console
+     * when there is one.  Without a framebuffer this prints one line and
+     * the boot stays on VGA text.
+     */
+    arch_fb_init(mb_info);
 
     /*
      * Boot policy is generic now (kernel/main.c): this file only fills in

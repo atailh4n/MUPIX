@@ -92,6 +92,13 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/shell tests/test_shell_parse.c user/
 echo "  Building test_utsname..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_utsname.c -o "$BUILD_DIR/test_utsname"
 
+# Test 18: framebuffer helpers (compiles the real kernel/drivers/fb.c).
+# Only the pure functions are exercised: fb_pixel_offset() and
+# fb_convert_color() decide geometry and colour without touching video
+# memory, and the font table is linked because fb.c references it.
+echo "  Building test_fb..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fb.c kernel/drivers/fb.c kernel/drivers/font8x8.c -o "$BUILD_DIR/test_fb"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -128,6 +135,7 @@ run_test "VMA" "$BUILD_DIR/test_vma"
 run_test "pipe ring" "$BUILD_DIR/test_pipe"
 run_test "shell parser" "$BUILD_DIR/test_shell_parse"
 run_test "uname payload" "$BUILD_DIR/test_utsname"
+run_test "framebuffer helpers" "$BUILD_DIR/test_fb"
 
 echo ""
 echo "================"

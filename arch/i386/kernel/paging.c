@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <arch/memlayout.h>
+#include <arch/multiboot.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/vga.h>
@@ -328,7 +329,7 @@ void paging_user_clear_write(uint32_t vaddr, size_t len)
     }
 }
 
-void paging_init(const boot_memmap_t *memmap)
+void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info)
 {
     const phys_addr_t dir_phys = pmm_alloc();
     /* Everything touched before the CR3 switch must be in the bootstrap map. */
@@ -418,10 +419,22 @@ void paging_init(const boot_memmap_t *memmap)
     if (!is_mapped(dir, (uint32_t)phys_to_virt(top)))
         panic("paging: top of RAM missing from direct map");
 
-    if (!vga_mapping_ok())
-        panic("paging: VGA uncached mapping is not writable");
+    /*
+     * The VGA text buffer at 0xB8000 is only probed when it is the screen.
+     * When the bootloader set a linear graphics mode (Multiboot video
+     * fields present), the VBE mode has already reprogrammed the VGA
+     * hardware and 0xB8000 no longer behaves as writable text memory, so
+     * the probe would fail for a legitimate boot.  The framebuffer itself
+     * is mapped later (arch_fb_init, after mmio_init) and is not part of
+     * this directory.
+     */
+    if (!multiboot_has_framebuffer(mb_info))
+    {
+        if (!vga_mapping_ok())
+            panic("paging: VGA uncached mapping is not writable");
+    }
 
-    console_puts("[OK] paging init (direct map @ 0xC0000000, VGA UC)\n");
+    console_puts("[OK] paging init (direct map @ 0xC0000000)\n");
 }
 
 void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)

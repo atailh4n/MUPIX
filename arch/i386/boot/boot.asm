@@ -15,13 +15,38 @@
 section .multiboot               ;according to multiboot spec
     MULTIBOOT_PAGE_ALIGN   equ  1 << 0
     MULTIBOOT_MEMORY_INFO  equ  1 << 1
-    MULTIBOOT_HEADER_FLAGS equ  MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO
+    MULTIBOOT_VIDEO_MODE   equ  1 << 2
+    MULTIBOOT_HEADER_FLAGS equ  MULTIBOOT_PAGE_ALIGN | MULTIBOOT_MEMORY_INFO | MULTIBOOT_VIDEO_MODE
     MULTIBOOT_MAGIC        equ  0x1BADB002
     MULTIBOOT_CHECKSUM     equ -(MULTIBOOT_MAGIC + MULTIBOOT_HEADER_FLAGS)
+
+    ; The video mode we ask for: a linear graphics mode.  GRUB picks the
+    ; closest supported VBE mode (the request is a preference, not a
+    ; guarantee), and fills the framebuffer fields of the Multiboot info
+    ; structure.  QEMU's -kernel multiboot loader cannot set a video mode,
+    ; so there the fields stay absent and the kernel falls back to VGA
+    ; text (see arch/i386/kernel/fb.c).
+    MULTIBOOT_VIDEO_TYPE   equ  0        ; 0 = linear graphics
+    MULTIBOOT_VIDEO_WIDTH  equ  1024
+    MULTIBOOT_VIDEO_HEIGHT equ  768
+    MULTIBOOT_VIDEO_DEPTH  equ  32       ; bits per pixel
 
     dd MULTIBOOT_MAGIC
     dd MULTIBOOT_HEADER_FLAGS
     dd MULTIBOOT_CHECKSUM
+    ; a.out kludge fields (header offsets 12..28): only valid when flags
+    ; bit 16 is set, which it is not.  They must still be present so the
+    ; video fields land at offsets 32..44.
+    dd 0                                ; header_addr
+    dd 0                                ; load_addr
+    dd 0                                ; load_end_addr
+    dd 0                                ; bss_end_addr
+    dd 0                                ; entry_addr
+    ; Video mode request (header offsets 32..44).
+    dd MULTIBOOT_VIDEO_TYPE
+    dd MULTIBOOT_VIDEO_WIDTH
+    dd MULTIBOOT_VIDEO_HEIGHT
+    dd MULTIBOOT_VIDEO_DEPTH
 
 section .text
 global _start

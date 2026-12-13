@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include <kernel/pmm.h>
 
+/* multiboot_info_t: paging_init() only checks for a graphics mode. */
+struct multiboot_info;
+typedef struct multiboot_info multiboot_info_t;
+
 /**
  * x86 Paging Constants and Functions
  */
@@ -54,11 +58,14 @@ phys_addr_t paging_current_dir_phys(void);
  * @memmap: Boot memory map; every usable region below DIRECT_MAP_LIMIT
  *          is direct-mapped at KERNEL_VIRT_BASE, plus the first MiB with
  *          the VGA/ROM window uncached.
+ * @mb_info: Multiboot info, or NULL.  Only read to know whether the
+ *          bootloader set a graphics mode: then the VGA text buffer is
+ *          not probed (it is no longer the screen).
  *
  * Replaces the bootstrap directory installed by boot.asm.  Must run
  * after pmm_init().
  */
-void paging_init(const boot_memmap_t *memmap);
+void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info);
 
 /**
  * map_page - Low-level page mapping

@@ -19,6 +19,11 @@ typedef enum multiboot_entry_type {
 #include <stdbool.h>
 #include <kernel/pmm.h>
 
+/*
+ * Framebuffer fields (Multiboot 1, flags bit 12).  Appended after the VBE
+ * fields; framebuffer_addr is 64-bit and comes first, which is why the
+ * whole tail is packed.
+ */
 struct multiboot_info
 {
     uint32_t flags;
@@ -42,8 +47,39 @@ struct multiboot_info
     uint16_t vbe_interface_seg;
     uint16_t vbe_interface_off;
     uint16_t vbe_interface_len;
+    uint64_t framebuffer_addr;
+    uint32_t framebuffer_pitch;
+    uint32_t framebuffer_width;
+    uint32_t framebuffer_height;
+    uint8_t  framebuffer_bpp;
+    uint8_t  framebuffer_type;   /* 0 indexed, 1 RGB, 2 EGA text */
+    uint8_t  color_info[6];      /* palette fields or RGB masks, see below */
 } __attribute__((packed));
 typedef struct multiboot_info multiboot_info_t;
+
+/* framebuffer_type values (Multiboot 1 spec, section 3.3.6). */
+#define MULTIBOOT_FB_TYPE_INDEXED 0
+#define MULTIBOOT_FB_TYPE_RGB     1
+#define MULTIBOOT_FB_TYPE_EGA     2
+
+/*
+ * color_info layout, by framebuffer_type:
+ *   INDEXED: uint32 palette_addr, uint16 palette_num_colors
+ *   RGB:     uint8 red_field_position, red_mask_size,
+ *            green_field_position, green_mask_size,
+ *            blue_field_position, blue_mask_size
+ *   EGA:     unused
+ */
+#define MULTIBOOT_FB_COLOR(idx)   (((const uint8_t *)mb_info->color_info)[idx])
+
+/* True when the bootloader supplied a usable linear framebuffer. */
+static inline bool multiboot_has_framebuffer(const multiboot_info_t *mbi)
+{
+    return mbi != NULL && (mbi->flags & (1u << 12)) != 0 &&
+           mbi->framebuffer_type == MULTIBOOT_FB_TYPE_RGB &&
+           mbi->framebuffer_bpp >= 8 && mbi->framebuffer_width != 0 &&
+           mbi->framebuffer_height != 0 && mbi->framebuffer_pitch != 0;
+}
 
 struct multiboot_module
 {

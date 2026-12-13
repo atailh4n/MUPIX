@@ -31,6 +31,8 @@ change breaks a test:
 | `test_vma` | `tests/test_vma.c` + `kernel/mm/vma.c` | Real code (kmalloc/kfree mapped onto the host allocator). |
 | `test_pipe` | `tests/test_pipe.c` + `kernel/include/kernel/pipe.h` | Real code: the inline ring helpers. The blocking/end-accounting half of `kernel/ipc/pipe.c` is covered by the in-kernel A1 test. |
 | `test_shell_parse` | `tests/test_shell_parse.c` + `user/shell/parse.c` | Real code (expansion callbacks stubbed). |
+| `test_utsname` | `tests/test_utsname.c` + `kernel/include/kernel/utsname.h` | Real code: the uname payload layout helpers. |
+| `test_fb` | `tests/test_fb.c` + `kernel/drivers/fb.c` | Real code: the pure framebuffer helpers (`fb_pixel_offset`, `fb_convert_color`, `fb_valid`); no video memory is touched. |
 
 ## Adding a suite
 

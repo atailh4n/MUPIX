@@ -98,6 +98,7 @@ ARCH_OBJS = \
 	arch/i386/kernel/task.o \
 	arch/i386/kernel/elf32.o \
 	arch/i386/kernel/console.o \
+	arch/i386/kernel/fb.o \
 	arch/i386/kernel/panic.o \
 	arch/i386/acpi/acpi.o \
 	arch/i386/apic/apic.o \
@@ -150,6 +151,9 @@ KERNEL_OBJS = \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
+	kernel/console/fb_console.o \
+	kernel/drivers/fb.o \
+	kernel/drivers/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
