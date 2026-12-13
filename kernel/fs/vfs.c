@@ -143,6 +143,60 @@ static int path_parent(const vfs_component_t *comps, uint32_t count,
 }
 
 /*
+ * Resolve @in against the current task's working directory and normalize
+ * the result (see vfs.h).  This is the one conversion from a user-visible
+ * relative path to the absolute paths the VFS walk consumes; the fd layer
+ * calls it before open/stat/unlink/mkdir.
+ */
+int vfs_path_from_cwd(const char *in, char *out, size_t cap)
+{
+    vfs_component_t comps[VFS_MAX_DEPTH];
+    char joined[VFS_PATH_MAX];
+    sched_task_t *task;
+    const char *cwd;
+    size_t ilen;
+    size_t clen;
+    uint32_t count = 0;
+
+    if (!in || !out || cap == 0)
+        return VFS_ERR_INVALID;
+
+    ilen = strlen(in);
+    if (ilen == 0)
+        return VFS_ERR_NOT_FOUND; /* empty path: -ENOENT */
+    if (ilen >= VFS_PATH_MAX)
+        return VFS_ERR_NAME;     /* over-long: -ENAMETOOLONG */
+
+    if (in[0] == '/')
+        return path_normalize(in, comps, &count, out, cap);
+
+    task = sched_get_current();
+    cwd = (task && task->cwd[0]) ? task->cwd : "/";
+    clen = strlen(cwd);
+    if (clen >= VFS_PATH_MAX)
+        return VFS_ERR_NAME;
+
+    if (strcmp(cwd, "/") == 0)
+    {
+        /* "/" + "/x" would be "//x"; join without the extra separator. */
+        if (1 + ilen >= VFS_PATH_MAX)
+            return VFS_ERR_NAME;
+        joined[0] = '/';
+        memcpy(joined + 1, in, ilen + 1);
+    }
+    else
+    {
+        if (clen + 1 + ilen >= VFS_PATH_MAX)
+            return VFS_ERR_NAME;
+        memcpy(joined, cwd, clen);
+        joined[clen] = '/';
+        memcpy(joined + clen + 1, in, ilen + 1);
+    }
+
+    return path_normalize(joined, comps, &count, out, cap);
+}
+
+/*
  * Resolve @path to its parent directory and final component.  On success
  * *parent_out is a REFERENCED directory inode and name_out holds the leaf.
  */

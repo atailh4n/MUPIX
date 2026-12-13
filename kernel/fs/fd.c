@@ -140,6 +140,23 @@ static vfs_file_body_t *fd_body(int fd, uint32_t access)
     return body;
 }
 
+/*
+ * Resolve a path argument against the caller's working directory
+ * (task A2).  Every path-taking entry point below goes through this, so
+ * relative paths work uniformly for open, stat, unlink and mkdir.  An
+ * empty path is -ENOENT and an over-long one is -ENAMETOOLONG (the VFS
+ * statuses are translated at this boundary like everywhere else).
+ */
+static int fd_resolve_path(const char *path, char *out, size_t cap)
+{
+    int rc;
+
+    if (!path)
+        return -EINVAL;
+    rc = vfs_path_from_cwd(path, out, cap);
+    return rc == VFS_OK ? 0 : errno_from_vfs(rc);
+}
+
 int fd_open(const char *path, uint32_t flags)
 {
     object_handle_table_t *table;
@@ -148,6 +165,7 @@ int fd_open(const char *path, uint32_t flags)
     object_header_t *object;
     vfs_file_body_t *body;
     object_security_t security;
+    char resolved[VFS_PATH_MAX];
     uint32_t access = 0;
     handle_t handle;
     int rc;
@@ -155,11 +173,15 @@ int fd_open(const char *path, uint32_t flags)
     if (!path || flags == 0)
         return -EINVAL;
 
+    rc = fd_resolve_path(path, resolved, sizeof(resolved));
+    if (rc < 0)
+        return rc;
+
     table = task_handle_table();
     if (!table)
         return -EBADF;
 
-    rc = vfs_open(path, flags, &file);
+    rc = vfs_open(resolved, flags, &file);
     if (rc != VFS_OK)
         return errno_from_vfs(rc);
 
@@ -327,12 +349,17 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
 {
     vfs_inode_t *inode = NULL;
     vfs_stat_t st;
+    char resolved[VFS_PATH_MAX];
     int rc;
 
     if (!path || !out)
         return -EINVAL;
 
-    rc = vfs_lookup(path, &inode);
+    rc = fd_resolve_path(path, resolved, sizeof(resolved));
+    if (rc < 0)
+        return rc;
+
+    rc = vfs_lookup(resolved, &inode);
     if (rc != VFS_OK)
         return errno_from_vfs(rc);
 
@@ -351,16 +378,41 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
 
 int fd_unlink_path(const char *path)
 {
-    if (!path)
-        return -EINVAL;
-    return errno_from_vfs(vfs_unlink(path));
+    char resolved[VFS_PATH_MAX];
+    int rc;
+
+    rc = fd_resolve_path(path, resolved, sizeof(resolved));
+    if (rc < 0)
+        return rc;
+    return errno_from_vfs(vfs_unlink(resolved));
 }
 
 int fd_mkdir_path(const char *path)
 {
-    if (!path)
-        return -EINVAL;
-    return errno_from_vfs(vfs_mkdir(path, 0777u));
+    char resolved[VFS_PATH_MAX];
+    int rc;
+
+    rc = fd_resolve_path(path, resolved, sizeof(resolved));
+    if (rc < 0)
+        return rc;
+    return errno_from_vfs(vfs_mkdir(resolved, 0777u));
+}
+
+int fd_fchdir(int fd)
+{
+    vfs_file_body_t *body = fd_body(fd, 0);
+
+    if (!body)
+        return -EBADF;
+    if (body->file->inode->type != VFS_DIR)
+        return -ENOTDIR;
+
+    /*
+     * See fd.h: the VFS keeps no path in an inode and the filesystems
+     * have no parent links, so an open directory's path cannot be
+     * reconstructed.  chdir() is the supported interface.
+     */
+    return -ENOTSUP;
 }
 
 /* ------------------------------------------------------------------ */

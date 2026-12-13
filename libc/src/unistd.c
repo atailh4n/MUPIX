@@ -110,6 +110,21 @@ int mkdir(const char *path)
     return syscall(22, (uintptr_t)path, 0, 0);
 }
 
+int chdir(const char *path)
+{
+    return syscall(50, (uintptr_t)path, 0, 0);
+}
+
+char *getcwd(char *buf, size_t size)
+{
+    return (int)syscall(51, (uintptr_t)buf, (uintptr_t)size, 0) < 0 ? 0 : buf;
+}
+
+int fchdir(int fd)
+{
+    return syscall(52, (uintptr_t)fd, 0, 0);
+}
+
 int dmesg(char *buf, int n)
 {
     return syscall(12, (uintptr_t)buf, (uintptr_t)n, 0);

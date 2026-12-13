@@ -125,6 +125,18 @@ int fd_unlink_path(const char *path);
 int fd_mkdir_path(const char *path);
 
 /**
+ * fd_fchdir - Set the working directory from an open descriptor
+ *
+ * Resolves @fd to a VFS directory handle (-EBADF for a non-file handle,
+ * -ENOTDIR for a regular file) and then returns -ENOTSUP: the VFS keeps
+ * no path in an inode (an inode can be reached through several paths and
+ * mount traversal is lexical), and the filesystems provide no parent
+ * links, so the path of an open directory cannot be reconstructed.
+ * Callers that know the path should use chdir() instead.
+ */
+int fd_fchdir(int fd);
+
+/**
  * fd_lseek - Reposition the offset of @fd
  *
  * @offset is relative to SEEK_SET (0), SEEK_CUR (1, the current position)

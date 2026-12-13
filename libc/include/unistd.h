@@ -93,6 +93,22 @@ int stat(const char *path, struct mupix_stat *st);
 /* Remove a file / create a directory.  Return 0 or -1. */
 int unlink(const char *path);
 int mkdir(const char *path);
+/*
+ * Working directory.  A relative path in open/stat/unlink/mkdir is
+ * resolved against it; fork copies it and exec keeps it.
+ *
+ *   chdir(path)       change it (a relative path resolves against the
+ *                     current directory); the stored path is canonical
+ *   getcwd(buf, size) copy the absolute path including the NUL; returns
+ *                     buf, or NULL with errno == ERANGE when size is too
+ *                     small (nothing is written)
+ *   fchdir(fd)        always fails with ENOTSUP: the VFS keeps no path
+ *                     per inode, so an open directory's path cannot be
+ *                     reconstructed
+ */
+int chdir(const char *path);
+char *getcwd(char *buf, size_t size);
+int fchdir(int fd);
 int dmesg(char *buf, int n);
 void ps(void);
 void meminfo(void);

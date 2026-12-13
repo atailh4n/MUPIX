@@ -682,6 +682,85 @@ static intptr_t sys_mkdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 }
 
 /*
+ * Working directory (task A2).
+ *
+ *   50 chdir(path)       -> 0, or a negative errno
+ *   51 getcwd(buf, size) -> 0, or -ERANGE (-EFAULT for a bad buffer)
+ *   52 fchdir(fd)        -> -ENOTSUP after validating the descriptor
+ *
+ * chdir stores the CANONICAL normalized path, so getcwd always returns
+ * an absolute path with no "." or ".." components.  The path argument is
+ * resolved against the current cwd first, exactly like the fd layer
+ * resolves open/stat/unlink/mkdir paths.
+ */
+static intptr_t sys_chdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char path[256];
+    char resolved[VFS_PATH_MAX];
+    vfs_inode_t *inode = NULL;
+    task_t *current;
+    int rc;
+
+    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
+        return -EFAULT;
+
+    rc = vfs_path_from_cwd(path, resolved, sizeof(resolved));
+    if (rc != VFS_OK)
+        return errno_from_vfs(rc);
+
+    rc = vfs_lookup(resolved, &inode);
+    if (rc != VFS_OK)
+        return errno_from_vfs(rc);
+    if (inode->type != VFS_DIR)
+    {
+        vfs_inode_dereference(inode);
+        return -ENOTDIR;
+    }
+    vfs_inode_dereference(inode);
+
+    current = task_get_current();
+    if (!current)
+        return -ESRCH;
+    if (strlen(resolved) + 1 > sizeof(current->cwd))
+        return -ENAMETOOLONG;
+    strcpy(current->cwd, resolved);
+    return 0;
+}
+
+static intptr_t sys_getcwd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char *buf = (char *)a0;
+    const size_t size = (size_t)a1;
+    const task_t *current = task_get_current();
+    const char *cwd = (current && current->cwd[0]) ? current->cwd : "/";
+    const size_t len = strlen(cwd) + 1;
+
+    if (!buf)
+        return -EFAULT;
+    /* Too small: report it and write nothing. */
+    if (size < len)
+        return -ERANGE;
+    if (!paging_user_range_ok(a0, len, true))
+        return -EFAULT;
+    if (copy_to_user(buf, cwd, len) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+static intptr_t sys_fchdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return fd_fchdir((int)a0);
+}
+
+/*
  * Credentials: the task carries only an effective uid/gid (see sched.h).
  * setuid/setgid follow the simplified rule in sched_task_setuid/gid:
  * root may set anything, anyone else may only re-set their own value, so
@@ -1119,6 +1198,9 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_pipe2,      // 47 - create a pipe
     sys_getdents64, // 48 - read directory entries as dirent64
     sys_fcntl,      // 49 - descriptor control
+    sys_chdir,      // 50 - change working directory
+    sys_getcwd,     // 51 - read working directory
+    sys_fchdir,     // 52 - change working directory from an fd (unsupported)
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

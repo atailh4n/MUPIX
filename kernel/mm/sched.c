@@ -331,6 +331,7 @@ static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
     idle->pid = sched_alloc_pid();
     idle->uid = 0;
     idle->gid = 0;
+    strcpy(idle->cwd, "/");
     idle->state = TASK_RUNNING;
     idle->priority = 1;
     idle->time_slice = 10;

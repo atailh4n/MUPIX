@@ -88,6 +88,7 @@ void task_create(void (*entry)(void))
     task->pid = sched_alloc_pid();
     task->uid = 0;
     task->gid = 0;
+    strcpy(task->cwd, "/");
     task->time_slice = 10;
     task->entry = entry;
     task->page_dir = 0; /* kernel address space */
@@ -156,6 +157,8 @@ int task_fork(struct regs *parent_regs)
     child->entry = NULL; /* user task */
     child->uid = parent->uid;
     child->gid = parent->gid;
+    /* The working directory is inherited by fork (exec keeps it too). */
+    strcpy(child->cwd, parent->cwd);
 
     /* Per-descriptor status bits follow the inherited handle table. */
     child->fd_cloexec = parent->fd_cloexec;

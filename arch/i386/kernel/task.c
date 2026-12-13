@@ -86,6 +86,7 @@ void task_create(void (*entry)(void))
     new_task->pid = sched_alloc_pid();
     new_task->uid = 0; /* kernel tasks run as root */
     new_task->gid = 0;
+    strcpy(new_task->cwd, "/");
     new_task->stack_base = (uintptr_t)stack_mem;
     new_task->kernel_stack_top = (uintptr_t)stack_mem + TASK_KERNEL_STACK_SIZE;
     new_task->time_slice = 10;
@@ -306,6 +307,8 @@ int task_fork(struct regs *parent_regs)
      */
     child->uid = parent->uid;
     child->gid = parent->gid;
+    /* The working directory is inherited by fork (exec keeps it too). */
+    strcpy(child->cwd, parent->cwd);
 
     /*
      * Per-descriptor status bits belong to the inherited descriptors:

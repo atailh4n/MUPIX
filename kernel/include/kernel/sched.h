@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <kernel/types.h>
+#include <kernel/vfs.h>
 
 /*
  * The saved register set is architecture-specific (arch/idt.h on i386);
@@ -220,6 +221,21 @@ typedef struct sched_task
      */
     uint32_t uid;
     uint32_t gid;
+
+    /*
+     * Per-process working directory (task A2): a canonical, absolute,
+     * normalized path ("/" when unset).  Relative paths in the path-taking
+     * syscalls are resolved against it by vfs_path_from_cwd().
+     *
+     * Inheritance follows POSIX: fork copies it, exec keeps it.  The boot
+     * task and every kernel task start at "/".
+     *
+     * Cost: VFS_PATH_MAX (1024) bytes per task descriptor.  Descriptors
+     * are kmalloc'd, so this is 1 KiB added to every task's allocation
+     * (the idle tasks of every CPU included); it is inline rather than a
+     * separate allocation so there is no failure path on fork.
+     */
+    char cwd[VFS_PATH_MAX];
 
     uint32_t parent_pid;
     int      exit_status;

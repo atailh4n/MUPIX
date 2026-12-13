@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.4** (see `sdk/VERSION`)
+**ABI version: 0.5** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -154,6 +154,9 @@ libc keeps its `< 0` tests.
 | 47 | `pipe2` | `pipe2` | `int fds[2]`, flags | `0` | `-errno` |
 | 48 | `getdents64` | `getdents64` | fd, buf, len | bytes written | `-errno` |
 | 49 | `fcntl` | `fcntl` | fd, cmd, arg | command-specific | `-errno` |
+| 50 | `chdir` | `chdir` | path | `0` | `-errno` |
+| 51 | `getcwd` | `getcwd` | buf, size | `0` | `-errno` |
+| 52 | `fchdir` | `fchdir` | fd | — | `-ENOTSUP` |
 
 ### 3.1 Per-syscall details
 
@@ -290,6 +293,23 @@ anything else is `-EINVAL`. `F_DUPFD*` returns the lowest free descriptor
 `>= arg`; `F_GETFD`/`F_SETFD` read and write the `FD_CLOEXEC` bit (1);
 `F_GETFL` reports the access mode, `O_APPEND` and `O_NONBLOCK`;
 `F_SETFL` changes **only** `O_NONBLOCK` (other bits are ignored).
+
+**50 `chdir(path)`** changes the caller's working directory. The path is
+resolved against the current directory (absolute paths start at `/`),
+looked up, and must name a directory: a regular file is `-ENOTDIR` and a
+missing path `-ENOENT`. The canonical normalized path is stored, so
+`getcwd` never returns `.`, `..` or repeated separators.
+
+**51 `getcwd(buf, size)`** copies the working directory including the NUL
+terminator into the writable `buf`. If `size` is smaller than the path
+plus terminator it returns `-ERANGE` and writes nothing. Returns `0` on
+success (the libc wrapper returns `buf`). A NULL or invalid buffer is
+`-EFAULT`.
+
+**52 `fchdir(fd)`** validates the descriptor (a non-file handle is
+`-EBADF`, a regular file `-ENOTDIR`) and then returns `-ENOTSUP`: the VFS
+keeps no path in an inode and the filesystems have no parent links, so an
+open directory's path cannot be reconstructed. Use `chdir(path)`.
 
 ---
 
@@ -660,6 +680,12 @@ work. The initrd is intrinsically read-only.
   riscv64), ELF-loads `init` from the initial filesystem, enters user mode,
   and the init program execs the shell.
 * **fork/exec/wait/exit**: see section 3.1. `wait` reaps a zombie child.
+* **Working directory**: one canonical absolute path per task
+  (`sched_task_t::cwd`, `VFS_PATH_MAX` bytes inline in the descriptor).
+  It starts at `/`, `fork` copies it, `exec` keeps it, `chdir` changes it
+  and `getcwd` reads it. Relative paths in `open`, `stat`, `unlink` and
+  `mkdir` resolve against it (section 10.2). `fchdir` is `-ENOTSUP`
+  (section 3.1).
 * **PIDs**: allocated monotonically from 1 (`next_pid` starts at 1); the
   idle/boot tasks also consume pids. `getpid` returns 0 only when there is
   no current task. Each child records its parent's pid.
@@ -689,9 +715,11 @@ Mounts are attached by the kernel at boot; there is no mount syscall.
 
 ### 10.2 Paths
 
-* `/`-separated and interpreted from the root mount: a leading `/` is
-  optional and repeated separators are skipped, so `"disk/x"` and
-  `"/disk/x"` name the same file. `""` and `"/"` name the root.
+* **Absolute** paths start at the root mount. **Relative** paths (no
+  leading `/`) resolve against the caller's working directory, which
+  starts at `/`: `open("data.txt")` from `/disk` names `/disk/data.txt`.
+  The working directory is per process: `fork` copies it and `exec`
+  keeps it; `chdir` changes it and `getcwd` reads it back canonically.
 * Lexically normalized before the walk: repeated `/` and a trailing `/`
   collapse, `.` is skipped, `..` pops a component (never above `/`).
 * Limits: a component is at most 255 bytes, the whole path is shorter than
@@ -779,7 +807,7 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..49 and their argument order; number 0 is invalid;
+* Syscall numbers 1..52 and their argument order; number 0 is invalid;
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
@@ -826,7 +854,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.4`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.5`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.

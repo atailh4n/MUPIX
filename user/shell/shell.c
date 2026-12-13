@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <errno.h>
 
 static const char *skip_spaces(const char *s)
 {
@@ -74,7 +75,8 @@ static void report_path_error(const char *cmd, const char *path,
 
 static void cmd_ls(const char *arg)
 {
-    const char *path = (*arg != '\0') ? arg : "/";
+    /* No argument lists the working directory ("." is the cwd). */
+    const char *path = (*arg != '\0') ? arg : ".";
     struct mupix_stat st;
     char name[256];
     int fd;
@@ -274,6 +276,34 @@ static void cmd_echo(const char *arg)
     close(fd);
 }
 
+static void cmd_cd(const char *arg)
+{
+    const char *path = skip_spaces(arg);
+
+    if (*path == '\0')
+        path = "/";
+
+    if (chdir(path) < 0)
+    {
+        if (errno == ENOTDIR)
+            printf("cd: %s: not a directory\n", path);
+        else if (errno == ENOENT)
+            printf("cd: %s: no such file or directory\n", path);
+        else
+            printf("cd: %s: cannot change directory (errno %d)\n", path, errno);
+    }
+}
+
+static void cmd_pwd(void)
+{
+    char cwd[1024];
+
+    if (getcwd(cwd, sizeof(cwd)) != 0)
+        printf("%s\n", cwd);
+    else
+        printf("pwd: cannot determine working directory (errno %d)\n", errno);
+}
+
 static void cmd_rand(void)
 {
     uint32_t value = 0;
@@ -302,7 +332,7 @@ int main(int argc, char *argv[])
         if (strcmp(cmd, "help") == 0)
         {
             printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, shutdown, exit\n");
-            printf("          ls [path], cat <path>\n");
+            printf("          ls [path], cat <path>, cd <path>, pwd\n");
             printf("          mkdir <path>, rm <path>, touch <path>\n");
             printf("          echo <text> [> <path>], id, rand\n");
         }
@@ -333,6 +363,14 @@ int main(int argc, char *argv[])
         else if (strcmp(cmd, "rand") == 0)
         {
             cmd_rand();
+        }
+        else if (strcmp(cmd, "cd") == 0 || memcmp(cmd, "cd ", 3) == 0)
+        {
+            cmd_cd(cmd + 2);
+        }
+        else if (strcmp(cmd, "pwd") == 0)
+        {
+            cmd_pwd();
         }
         else if (strcmp(cmd, "clear") == 0)
         {

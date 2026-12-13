@@ -115,6 +115,19 @@
 #define SYS_PIPE2           47
 #define SYS_GETDENTS64      48
 #define SYS_FCNTL           49
+/*
+ * Working directory (task A2, kernel/fs/vfs.c + kernel/fs/fd.c):
+ *   50 chdir(path)          -> 0 or -errno
+ *   51 getcwd(buf, size)    -> 0 or -errno (-ERANGE when size is too small)
+ *   52 fchdir(fd)           -> -ENOTSUP (the VFS has no path per inode)
+ *
+ * Relative paths passed to open/stat/unlink/mkdir resolve against the
+ * caller's working directory; path arguments are at most 255 bytes at
+ * this boundary, like the other path syscalls.
+ */
+#define SYS_CHDIR           50
+#define SYS_GETCWD          51
+#define SYS_FCHDIR          52
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

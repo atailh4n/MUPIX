@@ -302,6 +302,26 @@ int vfs_mount(const char *path, const vfs_fs_type_t *type,
 int vfs_umount(const char *path);
 
 /**
+ * vfs_path_from_cwd - Resolve @in against the current task's working directory
+ *
+ * Absolute @in (leading '/') is used as-is; a relative @in is joined as
+ * "<cwd>/<in>" (a cwd of "/" never produces "//").  The result is then
+ * normalized exactly like every other VFS path (repeated '/' collapsed,
+ * "." skipped, ".." pops, never above "/") and copied into @out.
+ *
+ * The empty string is rejected as VFS_ERR_NOT_FOUND (-ENOENT at the
+ * syscall boundary) and a path that cannot fit in @cap as VFS_ERR_NAME
+ * (-ENAMETOOLONG).  A task without a working directory (a host-test stub,
+ * or a task created before the field existed) resolves against "/".
+ *
+ * This is the single place relative paths become absolute; the fd layer
+ * applies it before every path-taking operation (open, stat, unlink,
+ * mkdir).  execve is deliberately excluded: it loads images by name and
+ * is not a VFS path operation.
+ */
+int vfs_path_from_cwd(const char *in, char *out, size_t cap);
+
+/**
  * vfs_lookup - Resolve @path to a REFERENCED inode
  *
  * Normalizes lexically, then walks from the root mount, switching to a
