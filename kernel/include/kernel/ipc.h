@@ -32,12 +32,13 @@
  *  a reply, the caller is woken with an error.
  *
  * CAPABILITY TRANSFER (IPC-2)
- *  send() can carry one handle from the sender's table.  At handoff the
- *  object and the sender's granted access are copied into the receiver's
- *  table as a new handle, delivered through recv()'s cap_out.  The sender's
- *  handle is unchanged.  If the transfer fails (invalid handle, full
- *  receiver table) the message is NOT delivered and the sender gets -1.
- *  Rights reduction and multiple capabilities per message are later work.
+ *  send() can carry one capability, named by an fd in the sender's table.
+ *  At handoff the object and the sender's granted access are copied into the
+ *  receiver's table as a new handle, and that handle is installed as a new fd
+ *  delivered through recv()'s cap_out.  The sender's fd is unchanged.  If the
+ *  transfer fails (invalid fd, full receiver table) the message is NOT
+ *  delivered and the sender gets -1.  Rights reduction and multiple
+ *  capabilities per message are later work.
  *
  * Out of scope here: timeouts and automatic rights reduction while
  * transferring (a handle can be restricted first with the restrict
@@ -45,23 +46,23 @@
  */
 
 /**
- * ipc_endpoint_create - Create an endpoint and install a handle
+ * ipc_endpoint_create - Create an endpoint and install a descriptor
  *
  * The object is owned by the current uid with mode OBJECT_ACCESS_ALL and
- * the handle is inserted in the current task's table.  Returns the fd
- * (the handle value cast to int), or -1.
+ * the handle is inserted in the current task's table, then assigned the
+ * lowest free fd.  Returns the fd, or -1.
  */
 int ipc_endpoint_create(void);
 
 /**
  * ipc_send - Send four words plus an optional capability to endpoint @fd
  *
- * @cap is a handle in the sender's table, or (uintptr_t)-1 for none.  If a
+ * @cap is an fd in the sender's table, or (uintptr_t)-1 for none.  If a
  * receiver is waiting, the words go straight into its staging buffer, the
- * capability is installed in its table and it is woken.  Otherwise the
- * sender stages everything and blocks until a receiver takes it.  Returns
- * 0, or -1 (bad handle, capability transfer failed, or the endpoint was
- * destroyed while blocked).
+ * capability is installed in its table as a new fd and it is woken.
+ * Otherwise the sender stages everything and blocks until a receiver takes
+ * it.  Returns 0, or -1 (bad fd, capability transfer failed, or the
+ * endpoint was destroyed while blocked).
  */
 int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
              uintptr_t cap);
@@ -71,10 +72,10 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
  *
  * @user_buf must be a writable user buffer of four machine words and
  * @cap_out a writable user int; both are validated in the caller's context
- * before blocking.  *cap_out receives the transferred handle or -1.
+ * before blocking.  *cap_out receives the transferred fd or -1.
  *
  * A task that owes a reply (ipc_reply_to set) may not recv: it returns -1
- * until it replies.  Returns 0 or -1 (bad handle/buffer, or the endpoint
+ * until it replies.  Returns 0 or -1 (bad fd/buffer, or the endpoint
  * was destroyed while blocked).
  */
 int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out);

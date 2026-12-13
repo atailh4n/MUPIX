@@ -212,8 +212,10 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
     /*
      * The first user process gets its handle table here; exec calls this
      * again but task_handle_table() never replaces an existing table.
+     * fds 0/1/2 are console objects (installed only when missing).
      */
     task_handle_table();
+    fd_install_console_std();
 
     void *ks = kmalloc(TASK_KERNEL_STACK_SIZE);
     const uintptr_t kernel_stack_top = (uintptr_t)ks + TASK_KERNEL_STACK_SIZE;
@@ -313,8 +315,10 @@ int task_fork(struct regs *parent_regs)
     /*
      * Per-descriptor status bits belong to the inherited descriptors:
      * FD_CLOEXEC and O_NONBLOCK follow the handle into the child, exactly
-     * like the handle table duplicated below.
+     * like the handle table duplicated below.  fd_map is copied verbatim
+     * because the handle values in the child table are identical.
      */
+    memcpy(child->fd_map, parent->fd_map, sizeof(child->fd_map));
     child->fd_cloexec = parent->fd_cloexec;
     child->fd_nonblock = parent->fd_nonblock;
 

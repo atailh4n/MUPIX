@@ -29,10 +29,10 @@ struct sched_task;
 #define SHM_MAP_WRITABLE 1u
 
 /**
- * shm_create - Allocate a shared-memory object and install a handle
+ * shm_create - Allocate a shared-memory object and install a descriptor
  * @size: bytes, rounded up to a page; 0 or more than SHM_MAX_SIZE fails
  *
- * The handle grants READ|WRITE.  Returns the fd (handle) or -1.
+ * The descriptor grants READ|WRITE.  Returns the fd or -1.
  */
 int shm_create(size_t size);
 

@@ -433,12 +433,10 @@ static intptr_t sys_read(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 }
 
 /*
- * File descriptors are object handles in the current process's handle
- * table.  A handle value is (generation << 16) | slot, so descriptors are
- * NOT sequential and are only meaningful to the process that owns them:
- * userspace must test fd < 0 and pass the value back unchanged.  After
- * 32767 reuses of one slot the int cast turns negative; widening the
- * encoding is a later extension.
+ * File descriptors are small non-negative integers indexing the per-process
+ * descriptor table (kernel/fs/fd.c).  The object handle behind an fd -- with
+ * its slot generation -- is internal to that layer, so fds are reused like
+ * POSIX ones and userland never sees a generation.
  *
  * This layer only validates/copies user arguments and forwards to fd_*
  * (kernel/fs/fd.c), which owns descriptor lifetime and VFS access.
@@ -468,7 +466,7 @@ static intptr_t sys_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
         flags = VFS_O_RDONLY;
 
     fd = fd_open(path, flags);
-    if (fd > 0)
+    if (fd >= 0)
     {
         if (fd_flags & FD_O_CLOEXEC)
             fd_fcntl(fd, FD_F_SETFD, FD_CLOEXEC);
@@ -488,7 +486,7 @@ static intptr_t sys_readfd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     const int len = (int)a2;
     size_t done = 0;
 
-    if (fd <= 0)
+    if (fd < 0)
         return -EBADF;
     if (!buf)
         return -EFAULT;
@@ -522,44 +520,14 @@ static intptr_t sys_writefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     const int fd = (int)a0;
     const char *buf = (const char *)a1;
     const int len = (int)a2;
-    char tmp[256];
     size_t done = 0;
 
+    if (fd < 0)
+        return -EBADF;
     if (!buf)
         return -EFAULT;
     if (len <= 0)
         return -EINVAL;
-
-    /* fds 1 and 2 stay the console special cases: write raw bytes. */
-    if (fd == 1 || fd == 2)
-    {
-        int total = 0;
-
-        /* Validate the whole readable range once, then stream it in
-         * bounded chunks through tmp; the full length is written. */
-        if (!paging_user_range_ok(a1, (uint32_t)len, false))
-            return -EFAULT;
-
-        while (total < len)
-        {
-            int chunk = len - total;
-
-            if (chunk > (int)sizeof(tmp))
-                chunk = (int)sizeof(tmp);
-
-            if (copy_from_user(tmp, buf + total, (size_t)chunk) < 0)
-                return total > 0 ? total : -EFAULT;
-
-            for (int i = 0; i < chunk; i++)
-                console_putc(tmp[i]);
-            total += chunk;
-        }
-
-        return total;
-    }
-
-    if (fd <= 0)
-        return -EBADF;
     if (!paging_user_range_ok(a1, (uint32_t)len, false))
         return -EFAULT;
 
@@ -599,7 +567,7 @@ static intptr_t sys_readdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char name[VFS_NAME_MAX + 1];
     size_t len;
 
-    if (fd <= 0)
+    if (fd < 0)
         return -EBADF;
     if (!uname)
         return -EFAULT;
@@ -899,10 +867,10 @@ static intptr_t sys_reply(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 /*
  * IPC-3 syscalls.
  *
- *   33 shm_create(size)          -> handle or -1
+ *   33 shm_create(size)          -> fd or -1
  *   34 shm_map(fd, vaddr, flags) -> 0 or -1
  *   35 shm_unmap(vaddr)          -> 0 or -1
- *   36 restrict(fd, mask)        -> new handle or -1
+ *   36 restrict(fd, mask)        -> new fd or -1
  *
  * All fit in the three-argument user wrapper.  On i386: eax = number,
  * ebx/ecx/edx = a0..a2.  On riscv64: a7 = number, a0..a2.
@@ -932,18 +900,7 @@ static intptr_t sys_restrict(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a2; (void)a3; (void)a4; (void)a5;
-
-    object_handle_table_t *table = task_handle_table();
-    handle_t handle;
-    int rc;
-
-    if (!table)
-        return -EBADF;
-    rc = object_handle_restrict(table, (handle_t)a0, (uint32_t)a1, &handle);
-    if (rc != OBJ_OK)
-        return errno_from_object(rc);
-
-    return (intptr_t)handle;
+    return fd_restrict((int)a0, (uint32_t)a1);
 }
 
 /*
@@ -1119,7 +1076,7 @@ static intptr_t sys_getdents64(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     const int len = (int)a2;
     intptr_t rc;
 
-    if (fd <= 0)
+    if (fd < 0)
         return -EBADF;
     if (!buf)
         return -EFAULT;

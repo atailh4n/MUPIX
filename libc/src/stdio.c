@@ -1,9 +1,14 @@
 // libc/src/stdio.c
 #include <stdarg.h>
 #include <stdint.h>
+#include <unistd.h>
 
-// Syscall number 1: print (ebx=string, ecx=color, edx=newline)
-extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
+/*
+ * Output goes through fd 1 (write), not the print syscall: that is what
+ * makes classic redirection (dup2(file, 1)) capture printf() output.  The
+ * console object installed at fd 1 prints it to the console when it is
+ * not redirected.
+ */
 
 static char print_buffer[256];
 static int print_buffer_idx = 0;
@@ -12,34 +17,28 @@ static void flush_buffer(void)
 {
     if (print_buffer_idx > 0)
     {
-        print_buffer[print_buffer_idx] = '\0';
-        syscall(1, (uintptr_t)print_buffer, 15, 0);
+        write(1, print_buffer, print_buffer_idx);
         print_buffer_idx = 0;
     }
 }
 
 static void putchar_int(char c)
 {
-    if (c == '\n' || print_buffer_idx >= 255)
+    if (c == '\n')
     {
         flush_buffer();
-        if (c == '\n')
-        {
-            // Send newline separately or add to buffer
-            syscall(1, (uintptr_t)"\n", 15, 0);
-        }
+        write(1, "\n", 1);
+        return;
     }
-    else
-    {
-        print_buffer[print_buffer_idx++] = c;
-    }
+    if (print_buffer_idx >= (int)sizeof(print_buffer) - 1)
+        flush_buffer();
+    print_buffer[print_buffer_idx++] = c;
 }
 
 static void print_string(const char *str)
 {
     while (*str)
         putchar_int(*str++);
-    syscall(1, (uintptr_t)str, 15, 0);
 }
 
 static void print_hex(uint32_t num)

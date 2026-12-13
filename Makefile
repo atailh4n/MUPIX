@@ -148,6 +148,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
+	kernel/console/console_obj.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
@@ -180,6 +181,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
+	kernel/console/console_obj.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	kernel/fdt/fdt.o \

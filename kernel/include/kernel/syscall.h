@@ -104,8 +104,8 @@
  *   48 getdents64(fd, buf, len)         -> bytes or -errno
  *   49 fcntl(fd, cmd, arg)              -> depends on cmd or -errno
  *
- * All use at most three arguments.  Note that a descriptor is an opaque
- * handle with a generation in its high bits (see sdk/ABI.md section 5).
+ * All use at most three arguments.  Descriptors are small non-negative
+ * integers indexing the per-process fd table (see sdk/ABI.md section 5).
  */
 #define SYS_LSEEK           42
 #define SYS_FSTAT           43

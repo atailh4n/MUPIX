@@ -1,6 +1,7 @@
 #include <kernel/pipe.h>
 
 #include <kernel/errno.h>
+#include <kernel/fd.h>
 #include <kernel/object.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
@@ -123,14 +124,12 @@ static void pipe_destroy(object_header_t *object)
 int pipe_create(int fds[2])
 {
     task_t *current = task_get_current();
-    object_handle_table_t *table = task_handle_table();
     object_security_t security;
     object_header_t *object;
     pipe_body_t *pipe;
-    handle_t read_end, write_end;
-    int rc;
+    int read_fd, write_fd;
 
-    if (!fds || !current || !table)
+    if (!fds || !current)
         return -EBADF;
 
     security.owner_id = current->uid;
@@ -149,27 +148,25 @@ int pipe_create(int fds[2])
 
     /*
      * Two handles on one object with explicit grants: READ for the read
-     * end, WRITE for the write end.  The first insert consumes the
-     * creation reference, the second needs its own.
+     * end, WRITE for the write end.  fd_install_object() consumes the
+     * creation reference on success; the second end needs its own.
      */
-    rc = object_handle_insert_granted(table, object, OBJECT_ACCESS_READ,
-                                      &read_end);
-    if (rc != OBJ_OK) {
+    read_fd = fd_install_object(object, OBJECT_ACCESS_READ);
+    if (read_fd < 0) {
         object_dereference(object);
-        return rc;
+        return read_fd;
     }
 
     object_reference(object);
-    rc = object_handle_insert_granted(table, object, OBJECT_ACCESS_WRITE,
-                                      &write_end);
-    if (rc != OBJ_OK) {
+    write_fd = fd_install_object(object, OBJECT_ACCESS_WRITE);
+    if (write_fd < 0) {
         object_dereference(object);
-        object_close(table, read_end);
-        return rc;
+        fd_close(read_fd);
+        return write_fd;
     }
 
-    fds[0] = (int)read_end;
-    fds[1] = (int)write_end;
+    fds[0] = read_fd;
+    fds[1] = write_fd;
     return 0;
 }
 

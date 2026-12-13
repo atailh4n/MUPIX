@@ -8,10 +8,10 @@
  * Pipes (kernel/ipc/pipe.c).
  *
  * A pipe is one object of type "pipe" holding a 4 KiB byte ring, one wait
- * queue per direction and a lock.  pipe2() installs TWO handles to it in
- * the caller's table: the read end (granted OBJECT_ACCESS_READ) and the
- * write end (granted OBJECT_ACCESS_WRITE).  Both handles refer to the same
- * object, so the ring is shared, exactly like a POSIX pipe.
+ * queue per direction and a lock.  pipe2() installs TWO descriptors to it in
+ * the caller's fd table: the read end (granted OBJECT_ACCESS_READ) and the
+ * write end (granted OBJECT_ACCESS_WRITE).  Both descriptors refer to the
+ * same object, so the ring is shared, exactly like a POSIX pipe.
  *
  * END LIFETIME: the object manager reports every handle add/remove to the
  * type (object_type.handle_add/handle_remove).  The pipe counts handles per
@@ -115,9 +115,9 @@ struct object_type *pipe_object_type(void);
 
 /**
  * pipe_create - Create a pipe and install both ends
- * @fds: receives { read end, write end } as handle values
+ * @fds: receives { read end, write end } as fd numbers
  *
- * Returns 0 or a negative errno.  On failure no handle is installed.
+ * Returns 0 or a negative errno.  On failure no descriptor is installed.
  */
 int pipe_create(int fds[2]);
 

@@ -30,6 +30,29 @@ void console_put_hex(uintptr_t value);
 void console_putdec(uint32_t value);
 char console_getc(void);
 
+/*
+ * Console object (kernel/console/console_obj.c).
+ *
+ * A handle-able object whose read operation returns console input (one
+ * byte, blocking exactly like syscall 11) and whose write operation prints
+ * through console_putc().  fds 0/1/2 are installed as console handles at
+ * user-mode entry (fd_install_console_std in kernel/fs/fd.c).
+ */
+struct object_header;
+struct object_type;
+
+/* Register the type; called from console_init(). */
+void console_object_init(void);
+
+/* The "console" object type descriptor. */
+struct object_type *console_object_type(void);
+
+/* Type operations used by the fd layer's read/write dispatch. */
+int console_object_read(struct object_header *object, void *buf, size_t len,
+                        size_t *done);
+int console_object_write(struct object_header *object, const void *buf,
+                         size_t len, size_t *done);
+
 /* ---- arch backend (implemented per architecture) ---- */
 void arch_console_init(void);
 void arch_console_putc(char c);

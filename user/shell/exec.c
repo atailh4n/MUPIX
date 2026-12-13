@@ -14,17 +14,15 @@
  * ---------------------------------------------------------------------
  * A note on redirection and pipes
  * ---------------------------------------------------------------------
- * The kernel's write(15) treats fd 1 and 2 as console special cases and
- * libc printf() calls the print syscall directly, so dup2(..., 1) cannot
- * redirect output.  This shell therefore uses an inherited-descriptor
- * convention for the programs it runs:
+ * Redirection is classic POSIX: the shell opens the file, dup2()s it onto
+ * fd 0 (input) or fd 1 (output) and closes the original.  Pipelines dup2()
+ * the pipe ends onto 0/1 in the children, and command substitution
+ * captures through a pipe installed on fd 1.  There is no inherited-fd
+ * convention any more; every program (and printf, which writes fd 1)
+ * honours a redirection.
  *
- *   fd 3  output override (a pipe write end or an opened file)
- *   fd 4  input override  (a pipe read end or an opened file)
- *
- * The two disk apps (ls, cat) and the builtins honour it.  ps/mem/dmesg
- * print through kernel syscalls and are not redirectable.  The shell
- * never installs an override at fd 1 or 2.
+ * i386 execve() still ignores argv (task K2), so external commands get
+ * their argument vector over an inherited pipe at fd 7, as before.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -39,8 +37,9 @@
 
 #define SH_MAX_ARGS   32
 #define SH_MAX_STAGES 8
-#define SH_FD_IN      4
-#define SH_FD_OUT     3
+/* Inherited argument-vector channel for i386 (see setup_arg_channel). */
+#define SH_FD_ARG_IN  7
+#define SH_FD_ARG_OUT 8
 
 #define ENV_MAX  16
 #define ENV_NAME 32
@@ -57,7 +56,6 @@ static int g_env_count;
 
 int sh_last_status;
 static int g_exit_requested;
-static int g_out_fd = -1; /* builtin output override, -1 = console */
 
 /* ------------------------------------------------------------------ */
 /* Small helpers (the in-tree libc has no strchr/strncmp/...)          */
@@ -162,7 +160,7 @@ static void write_all(int fd, const char *s, int n)
 
 static void out_str(const char *s)
 {
-    write_all(g_out_fd >= 0 ? g_out_fd : 1, s, c_strlen(s));
+    write_all(1, s, c_strlen(s));
 }
 
 static void err_str(const char *s)
@@ -593,8 +591,6 @@ static int cmdsub_cb(void *ctx, const char *cmd, size_t clen,
 {
     char line[SH_WORD_CAP];
     int pfd[2];
-    int rfd;
-    int wfd;
     int pid;
     int total = 0;
     int st;
@@ -607,45 +603,28 @@ static int cmdsub_cb(void *ctx, const char *cmd, size_t clen,
     if (pipe2(pfd, 0) < 0)
         return -1;
 
-    /* Keep pipe ends away from the console-special fd 1/2. */
-    rfd = move_fd(pfd[0], 5);
-    wfd = move_fd(pfd[1], 6);
-    if (rfd < 0 || wfd < 0) {
-        if (rfd >= 0)
-            close(rfd);
-        if (wfd >= 0)
-            close(wfd);
-        return -1;
-    }
-
     pid = fork();
     if (pid == 0) {
-        close(rfd);
-        {
-            const int h = (wfd == SH_FD_OUT) ? wfd : dup2(wfd, SH_FD_OUT);
-
-            if (wfd != SH_FD_OUT)
-                close(wfd);
-            g_out_fd = h;
-        }
+        close(pfd[0]);
+        /* Capture everything the nested line writes to fd 1. */
+        move_fd(pfd[1], 1);
         sh_exec_line(line);
         /* Close the write end before exiting: a zombie keeps its handle
          * table until the parent reaps it, and the parent is reading the
          * pipe right now. */
-        close(g_out_fd);
-        g_out_fd = -1;
+        close(1);
         exit(0);
     }
     if (pid < 0) {
-        close(rfd);
-        close(wfd);
+        close(pfd[0]);
+        close(pfd[1]);
         return -1;
     }
 
-    close(wfd);
+    close(pfd[1]);
     for (;;) {
         char tmp[128];
-        int n = read(rfd, tmp, sizeof(tmp));
+        int n = read(pfd[0], tmp, sizeof(tmp));
 
         if (n <= 0)
             break;
@@ -654,7 +633,7 @@ static int cmdsub_cb(void *ctx, const char *cmd, size_t clen,
                 out[total++] = tmp[i];
         }
     }
-    close(rfd);
+    close(pfd[0]);
     wait(&st);
 
     while (total > 0 && out[total - 1] == '\n')
@@ -727,10 +706,23 @@ static int move_fd(int fd, int target)
     return r;
 }
 
-static int apply_redirs(const simple_cmd *sc, int *in_fd, int *out_fd)
+/* Saved standard descriptors for an in-process (builtin) redirection. */
+typedef struct {
+    int saved_in;
+    int saved_out;
+} redir_state;
+
+/*
+ * Apply the command's redirections the POSIX way: open the file, dup2 it
+ * onto 0 or 1, close the original.  The previous 0/1 are saved with dup()
+ * so restore_redirs() can put them back around an in-process builtin.
+ */
+static void restore_redirs(redir_state *rs);
+
+static int apply_redirs(const simple_cmd *sc, redir_state *rs)
 {
-    *in_fd = -1;
-    *out_fd = -1;
+    rs->saved_in = -1;
+    rs->saved_out = -1;
 
     if (sc->in_path) {
         int fd = open(sc->in_path, O_RDONLY);
@@ -739,15 +731,18 @@ static int apply_redirs(const simple_cmd *sc, int *in_fd, int *out_fd)
             err_cmd("sh", "cannot open", sc->in_path);
             return -1;
         }
-        {
-            const int h = move_fd(fd, SH_FD_IN);
-
-            if (h < 0) {
-                err_cmd("sh", "cannot redirect", sc->in_path);
-                return -1;
+        rs->saved_in = dup(0);
+        if (rs->saved_in < 0 || (fd != 0 && dup2(fd, 0) < 0)) {
+            err_cmd("sh", "cannot redirect", sc->in_path);
+            if (rs->saved_in >= 0) {
+                close(rs->saved_in);
+                rs->saved_in = -1;
             }
-            *in_fd = h;
+            close(fd);
+            return -1;
         }
+        if (fd != 0)
+            close(fd);
     }
 
     if (sc->out_path) {
@@ -757,19 +752,38 @@ static int apply_redirs(const simple_cmd *sc, int *in_fd, int *out_fd)
 
         if (fd < 0) {
             err_cmd("sh", "cannot create", sc->out_path);
+            restore_redirs(rs);
             return -1;
         }
-        {
-            const int h = move_fd(fd, SH_FD_OUT);
-
-            if (h < 0) {
-                err_cmd("sh", "cannot redirect", sc->out_path);
-                return -1;
+        rs->saved_out = dup(1);
+        if (rs->saved_out < 0 || (fd != 1 && dup2(fd, 1) < 0)) {
+            err_cmd("sh", "cannot redirect", sc->out_path);
+            if (rs->saved_out >= 0) {
+                close(rs->saved_out);
+                rs->saved_out = -1;
             }
-            *out_fd = h;
+            close(fd);
+            restore_redirs(rs);
+            return -1;
         }
+        if (fd != 1)
+            close(fd);
     }
     return 0;
+}
+
+static void restore_redirs(redir_state *rs)
+{
+    if (rs->saved_in >= 0) {
+        dup2(rs->saved_in, 0);
+        close(rs->saved_in);
+        rs->saved_in = -1;
+    }
+    if (rs->saved_out >= 0) {
+        dup2(rs->saved_out, 1);
+        close(rs->saved_out);
+        rs->saved_out = -1;
+    }
 }
 
 /*
@@ -863,8 +877,8 @@ static void setup_arg_channel(char **argv)
 
     if (pipe2(pfd, 0) < 0)
         return;
-    rfd = move_fd(pfd[0], 7);
-    wfd = move_fd(pfd[1], 8);
+    rfd = move_fd(pfd[0], SH_FD_ARG_IN);
+    wfd = move_fd(pfd[1], SH_FD_ARG_OUT);
     if (rfd < 0 || wfd < 0) {
         if (rfd >= 0)
             close(rfd);
@@ -886,31 +900,22 @@ static void setup_arg_channel(char **argv)
 static int run_stage_child(sh_parse *p, int start, int end)
 {
     simple_cmd sc;
-    int in_fd;
-    int out_fd;
-    int old;
+    redir_state rs;
     int st;
 
     if (parse_simple(p, start, end, &sc) < 0)
         return 2;
-    if (apply_redirs(&sc, &in_fd, &out_fd) < 0)
+    if (apply_redirs(&sc, &rs) < 0)
         return 1;
 
-    old = g_out_fd;
-    if (out_fd >= 0)
-        g_out_fd = out_fd;
-
-    if (sc.argc == 0) {
-        g_out_fd = old;
+    if (sc.argc == 0)
         return 0;
-    }
 
     {
         builtin_fn bf = find_builtin(sc.argv[0]);
 
         if (bf) {
             st = bf(sc.argc, sc.argv);
-            g_out_fd = old;
             return st;
         }
     }
@@ -924,8 +929,6 @@ static int run_stage_child(sh_parse *p, int start, int end)
 static int run_single(sh_parse *p, int start, int end)
 {
     simple_cmd sc;
-    int in_fd;
-    int out_fd;
     int pid;
     int st;
 
@@ -936,22 +939,12 @@ static int run_single(sh_parse *p, int start, int end)
         builtin_fn bf = find_builtin(sc.argv[0]);
 
         if (bf) {
-            int old;
+            redir_state rs;
 
-            if (apply_redirs(&sc, &in_fd, &out_fd) < 0) {
-                if (in_fd >= 0)
-                    close(in_fd);
+            if (apply_redirs(&sc, &rs) < 0)
                 return 1;
-            }
-            old = g_out_fd;
-            if (out_fd >= 0)
-                g_out_fd = out_fd;
             st = bf(sc.argc, sc.argv);
-            g_out_fd = old;
-            if (out_fd >= 0)
-                close(out_fd);
-            if (in_fd >= 0)
-                close(in_fd);
+            restore_redirs(&rs);
             return st;
         }
     }
@@ -1017,26 +1010,19 @@ static int run_pipeline(sh_parse *p, int *idx, int end)
                 err_str("sh: pipe failed\n");
                 break;
             }
-            pfd[0] = move_fd(pfd[0], 5);
-            pfd[1] = move_fd(pfd[1], 6);
-            if (pfd[0] < 0 || pfd[1] < 0) {
-                err_str("sh: pipe failed\n");
-                break;
-            }
         }
 
         pid = fork();
         if (pid == 0) {
-            int oh = -1;
-
+            /* Wire the pipeline: previous read end -> 0, next write end
+             * -> 1.  Command redirections are applied afterwards in
+             * run_stage_child, so they win, as in POSIX. */
             if (prev_read >= 0)
-                move_fd(prev_read, SH_FD_IN);
+                move_fd(prev_read, 0);
             if (!last) {
-                oh = move_fd(pfd[1], SH_FD_OUT);
                 close(pfd[0]);
+                move_fd(pfd[1], 1);
             }
-            if (oh >= 0)
-                g_out_fd = oh;
             exit(run_stage_child(p, start, stage_end));
         }
         if (pid < 0) {

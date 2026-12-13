@@ -10,6 +10,7 @@
 void console_init(void)
 {
     arch_console_init();
+    console_object_init();
 #if CONFIG_KMSG
     kmsg_init();
 #endif

@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.5** (see `sdk/VERSION`)
+**ABI version: 0.6** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -22,7 +22,7 @@ defined in terms of **machine words**:
 | Term | Meaning |
 |------|---------|
 | machine word | `uintptr_t`: 32 bits on i386, 64 bits on riscv64 |
-| handle / fd | an opaque `int` naming an object in the process handle table |
+| handle / fd | an fd is a small non-negative `int` indexing the process descriptor table; the object handle behind it is kernel-internal |
 | user pointer | an address in the caller's user-accessible mapping |
 | interface | syscalls, handle encoding, `struct mupix_stat`, open flags |
 
@@ -117,7 +117,7 @@ libc keeps its `< 0` tests.
 | 10 | `wait` | `wait` | `int *status` (may be NULL) | child pid | `-errno` |
 | 11 | `read` (key) | none (used by `gets`) | buf, size | `1` | `-errno` |
 | 12 | `dmesg` | `dmesg` | buf, capacity | bytes copied | `-errno` |
-| 13 | `open` | `open` | path, flags | handle | `-errno` |
+| 13 | `open` | `open` | path, flags | fd | `-errno` |
 | 14 | `readfd` | `read` | fd, buf, len | bytes read | `-errno` |
 | 15 | `writefd` | `write` | fd, buf, len | bytes written | `-errno` |
 | 16 | `closefd` | `close` | fd | `0` | `-errno` |
@@ -132,15 +132,15 @@ libc keeps its `< 0` tests.
 | 25 | `setuid` | `setuid` | uid | `0` | `-errno` |
 | 26 | `setgid` | `setgid` | gid | `0` | `-errno` |
 | 27 | `shutdown` | `shutdown` | — | does not return | `-errno` |
-| 28 | `endpoint_create` | `endpoint_create` | — | handle | `-errno` |
+| 28 | `endpoint_create` | `endpoint_create` | — | fd | `-errno` |
 | 29 | `send` | `send` | ep, m0..m3, cap | `0` | `-errno` |
 | 30 | `recv` | `recv` | ep, buf[4], cap_out | `0` | `-errno` |
 | 31 | `call` | `call` | ep, m0..m3, out[4] | `0` | `-errno` |
 | 32 | `reply` | `reply` | m0..m3 | `0` | `-errno` |
-| 33 | `shm_create` | `shm_create` | size | handle | `-errno` |
+| 33 | `shm_create` | `shm_create` | size | fd | `-errno` |
 | 34 | `shm_map` | `shm_map` | fd, vaddr, flags | `0` | `-errno` |
 | 35 | `shm_unmap` | `shm_unmap` | vaddr | `0` | `-errno` |
-| 36 | `restrict` | `cap_restrict` | fd, mask | new handle | `-errno` |
+| 36 | `restrict` | `cap_restrict` | fd, mask | new fd | `-errno` |
 | 37 | `getrandom` | `getrandom` | buf, len | bytes written | `-errno` |
 | 38 | `brk` | `brk`/`sbrk` | addr (0 = query) | new break | never fails; returns the current break |
 | 39 | `mmap` | `mmap` | addr, len, prot, flags, fd, offset | address | `-errno` |
@@ -169,10 +169,10 @@ documented no-op that still returns `0`.
 **3 `yield()`** yields the CPU to the next runnable task.
 
 **4 `fork()`** duplicates the calling process. The parent receives the
-child's pid, the child receives `0`. The child's handle table is a duplicate
-of the parent's (same objects, independent slots), credentials are copied,
-the VMA list (heap, anonymous mmap, stack) is cloned together with the
-eagerly copied address space, and shared-memory mappings are **not**
+child's pid, the child receives `0`. The child's descriptor table is copied
+(independent fd entries referencing the same objects), credentials are
+copied, the VMA list (heap, anonymous mmap, stack) is cloned together with
+the eagerly copied address space, and shared-memory mappings are **not**
 inherited.
 
 **5 `exit(status)`** terminates the caller with an `int` status. The task
@@ -212,21 +212,24 @@ which is the case for the riscv64 build).
 
 **13 `open(path, flags)`** resolves `path` and installs a descriptor. Flags
 are the `O_*` bits of section 10.3; `flags == 0` is accepted as read-only.
-Returns a positive handle or a negative errno (`-ENOENT`, `-EACCES`,
-`-EROFS`, `-EISDIR`, `-EINVAL`, ...).
+Returns the lowest free fd (0, 1, 2, ... are ordinary numbers) or a negative
+errno (`-ENOENT`, `-EACCES`, `-EROFS`, `-EISDIR`, `-EINVAL`, `-EMFILE`, ...).
 
-**14 `readfd(fd, buf, len)`** reads at most `len` bytes from an open file
-handle into `buf` and returns the byte count. Requires
-`fd > 0`, a writable buffer and `len > 0`.
+**14 `readfd(fd, buf, len)`** reads at most `len` bytes from an open
+descriptor into `buf` and returns the byte count. Requires `fd >= 0`, a
+writable buffer and `len > 0`. `read(0, ...)` reads console input when fd 0
+is the console object, or whatever fd 0 has been redirected to (a file, a
+pipe, ...).
 
-**15 `writefd(fd, buf, len)`** writes `len` bytes. `fd == 1` and `fd == 2`
-are the console special cases: the bytes go to the console and the full
-length is written (in bounded chunks). Any other positive `fd` must be a
-writable handle. Returns the byte count or a negative errno.
+**15 `writefd(fd, buf, len)`** writes `len` bytes through the descriptor.
+There is no console special case: fd 1 and 2 are ordinary descriptors that
+normally refer to console objects (installed at user-mode entry), so
+`write(1, ...)` prints and `dup2(file, 1)` redirects it. Returns the byte
+count or a negative errno.
 
-**16 `closefd(fd)`** closes any handle (file, endpoint, shm, restricted
-capability). Returns `0`, or `-EBADF` for an invalid/stale handle. Double
-close fails with `-EBADF`.
+**16 `closefd(fd)`** closes any descriptor (file, endpoint, shm, pipe end,
+console, restricted capability). Returns `0`, or `-EBADF` for an invalid
+descriptor. Double close fails with `-EBADF`.
 
 **17 `ps()` / 18 `meminfo()`** print kernel state to the console. Their
 output is human-readable text, not machine-readable: **EXPERIMENTAL**.
@@ -335,99 +338,96 @@ open directory's path cannot be reconstructed. Use `chdir(path)`.
   thread-local errno needs TLS and is future work.
 * An unknown syscall number prints one diagnostic line to the console and
   returns `-ENOSYS`.
-* Success values that are not `0` are documented per syscall: handles,
+* Success values that are not `0` are documented per syscall: descriptors,
   byte counts, pids, ids, and the single byte read by syscall 11.
-* Because handles are `int` and carry a generation in the high bits
-  (section 5), a handle can become negative after enough slot reuses. The
-  current encoding is documented as EXPERIMENTAL beyond that point.
+* A descriptor is a small non-negative integer.  The kernel keeps a
+  generation-protected handle behind each fd (section 5), but that encoding
+  is no longer part of the user-visible ABI: an fd stays a plain `int`.
 
 ---
 
 ## 5. Handles and file descriptors
 
-### 5.1 Encoding (FROZEN)
+### 5.1 Encoding
 
-A handle is an unsigned 32-bit value stored in an `int`:
+The user-visible descriptor is a **small non-negative integer**:
 
-```
- 31              16 15               0
-+------------------+-----------------+
-|   generation     |   slot index    |
-+------------------+-----------------+
-```
+* fds are indices `0 .. FD_MAX-1` (`FD_MAX` = 64) into the per-process
+  descriptor table `sched_task_t::fd_map[]`;
+* allocation returns the **lowest free** number, so fds start at 0 and are
+  reused the POSIX way (a closed fd number is the next one handed out);
+* the value is opaque: use it only as an argument to fd syscalls and compare
+  it with other fds or with `< 0`. Never encode meaning in it.
 
-* Low 16 bits: slot index. High 16 bits: slot generation.
-* Slot 0 is never allocated; handle `0` is the invalid handle.
-* A table has 64 slots (`OBJECT_HANDLE_TABLE_CAPACITY`).
-* A slot's generation starts at 1 and is incremented on every close, so a
-  stale handle does not resolve to a reused slot.
-* Generation is 16 bits: correctness is guaranteed until it wraps after
-  65535 closes of one slot. In addition, once the generation reaches
-  0x8000 the `int` value is negative and the usual `fd < 0` test misfires;
-  the libc errno translation (section 4) treats such a value as an error
-  too. The practical reuse limit is therefore 32767. Widening the encoding
-  is a later extension. **EXPERIMENTAL** at the limit.
+Behind each entry sits an object handle with a slot index and a 16-bit
+generation (`kernel/object/object.c`). That encoding is **kernel-internal**:
+it protects against a stale handle resolving to a reused slot, but
+userspace never sees it. Slot 0 is never allocated, so handle `0` is the
+invalid handle.
 
 ### 5.2 Table model
 
-* Each process owns one handle table (`sched_task_t::objects`), created
-  lazily. Kernel-only tasks may have none.
-* Handles are only meaningful to the process that owns them; the numeric
-  value must never be stored in a file or compared to anything but `< 0`.
-* The table is kept across `exec` and destroyed at reap.
+* Each process owns one descriptor table (`sched_task_t::fd_map`) plus the
+  handle table (`sched_task_t::objects`) it indexes. Both are created
+  lazily. Kernel-only tasks may have neither.
+* Handles are only meaningful to the process that owns them; the fd is
+  only meaningful to the process that owns the table.
+* The table is kept across `exec` and destroyed at reap; `fd_map` is inline
+  in the task descriptor, so reap just drops the handles.
 * `close` is generic: it works for files, endpoints, pipes, shared-memory
-  objects and restricted capabilities alike.
-* Each slot also carries the per-descriptor status bits: `FD_CLOEXEC`
-  and `O_NONBLOCK` live in two 64-bit bitmaps in the task descriptor
-  (`sched_task_t::fd_cloexec`, `fd_nonblock`), indexed by slot. `fcntl`
-  manipulates them; they are inherited by `fork` and travel with the
+  objects, console objects and restricted capabilities alike.
+* Each fd also carries the per-descriptor status bits: `FD_CLOEXEC` and
+  `O_NONBLOCK` live in two 64-bit bitmaps in the task descriptor
+  (`sched_task_t::fd_cloexec`, `fd_nonblock`), indexed by **fd number**.
+  `fcntl` manipulates them; they are inherited by `fork` and travel with the
   descriptor through `dup`/`dup2`.
 
 ### 5.3 Inheritance and sharing
 
-* `fork` duplicates **every** handle into a new table with the same granted
-  access. The slots are independent; the referenced object is shared with
-  one extra reference. The numeric handle value is preserved in the child
-  (same slot index and generation), so an inherited descriptor is literally
-  the same `int`.
+* `fork` duplicates the handle table and copies `fd_map` (and the two
+  bitmaps) verbatim into the child. The fd entries are independent slots
+  referencing the same objects with one extra reference each.
 * For files the shared object is the `vfs_file_t`, so parent and child
   share the **read/write offset**, exactly like POSIX `fork`.
-* Closing one side drops only that handle; the object is destroyed when the
+* Closing one side drops only that entry; the object is destroyed when the
   last handle is closed (or the table is destroyed at reap).
 * `exec` keeps the table but closes every descriptor marked `FD_CLOEXEC`
-  (section 5.4).
+  (section 5.4). Missing fds 0/1/2 are re-created as console objects at
+  user-mode entry; existing ones (including a redirection) are kept.
 
 ### 5.4 Close-on-exec
 
 * `FD_CLOEXEC` (value 1) is the per-descriptor close-on-exec flag, read
   and written with `fcntl` `F_GETFD`/`F_SETFD`.
 * `execve` closes every descriptor whose flag is set, through the normal
-  close path, before the new image is entered. The rest of the table
-  survives exec, as before.
+  close path, before the new image is entered. The rest survives exec.
 * `dup`/`dup2`/`F_DUPFD` clear the flag on the new descriptor;
   `dup3(O_CLOEXEC)`, `F_DUPFD_CLOEXEC` and `open(O_CLOEXEC)` set it.
 
 ### 5.5 dup, dup2, dup3
 
-* `dup(fd)` installs the same object with the same rights in the lowest
-  free slot. The new descriptor shares the open file (and therefore its
-  offset) with the original, exactly like POSIX `dup`.
-* `dup2(oldfd, newfd)` closes the slot selected by `newfd` if it is
-  occupied, then installs a duplicate of `oldfd` there. `dup2(fd, fd)`
-  does nothing and returns `fd`.
+* `dup(fd)` installs a duplicate of `fd` in the lowest free number. The new
+  descriptor shares the open file (and therefore its offset) with the
+  original, exactly like POSIX `dup`.
+* `dup2(oldfd, newfd)` closes `newfd` if it is occupied, then installs a
+  duplicate of `oldfd` there and returns `newfd`. `dup2(fd, fd)` does
+  nothing and returns `fd`.
 * `dup3(oldfd, newfd, flags)` is `dup2` except that `oldfd == newfd` is
   `-EINVAL` and `flags` may only contain `O_CLOEXEC`.
-* Because a handle embeds its slot generation, the **returned** descriptor
-  may differ numerically from the `newfd` passed in (the target slot's
-  generation is bumped when it is replaced). Always use the return value.
+* The returned value is the fd number (`newfd` for dup2/dup3), never an
+  internal handle.
 
 ### 5.6 Standard descriptors
 
-* fd 0 is never allocated (slot 0), and there is no stdin stream: console
-  input is syscall 11.
-* fd 1 and fd 2 are **not handles**. They are console special cases
-  recognized only by `writefd` (15). They cannot be read, closed or passed
-  as an endpoint/shm handle.
+* fds 0, 1 and 2 are ordinary table entries. At user-mode entry the kernel
+  installs console objects on any that are missing: fd 0 granted read,
+  fds 1 and 2 granted write.
+* `read(0, ...)` reads console input; `write(1/2, ...)` prints. `close(1)`
+  actually closes it, and `dup2(file, 1)` redirects output, exactly like
+  POSIX. Syscall 11 ("read one key") remains available as a separate
+  console-input path.
+* The console object's read blocks (yields) until a character arrives, on
+  platforms that have console input.
 
 ---
 
@@ -538,7 +538,7 @@ Implemented in `kernel/mm/shmem.c`.
 * `shm_create(size)` (33): `1 <= size <= 1048576` (1 MiB = 256 frames).
   The size is rounded up to a 4096-byte page; `0` or more than 1 MiB fails.
   The object is a contiguous run of zeroed physical frames. The returned
-  handle grants `ACCESS_READ | ACCESS_WRITE`.
+  fd grants `ACCESS_READ | ACCESS_WRITE`.
 * `shm_map(fd, vaddr, flags)` (34): maps the object's frames into the
   caller's address space at `vaddr`.
   * `vaddr` must be page-aligned.
@@ -555,13 +555,13 @@ Implemented in `kernel/mm/shmem.c`.
 * Shared memory also has a single failure value internally, so the
   boundary maps every failure to `-EINVAL`.
 * Lifetime:
-  * A mapping keeps the frames alive even if every handle is closed.
+  * A mapping keeps the frames alive even if every handle/fd is closed.
   * Frames are freed only when the last handle **and** the last mapping are
     gone.
   * `exec` and process reap release all mappings; `fork` does **not**
     inherit them (a mapping belongs to one address space).
-  * Sharing between processes works by transferring the shm handle over
-    IPC and mapping it on the other side (the same physical frames).
+  * Sharing between processes works by transferring the shm fd over IPC
+    and mapping it on the other side (the same physical frames).
 * There is no syscall to query an object's size: the size is out-of-band
   (typically sent as one of the four IPC words). **UNSPECIFIED** beyond the
   creator's knowledge.
@@ -816,8 +816,10 @@ may change at any time.
   returns is EXPERIMENTAL: it may gain detail in a minor release, but a
   failure stays negative. The libc-level `-1` + `errno` presentation is
   part of the same convention.
-* The handle encoding: low 16 bits slot, high 16 bits generation, slot 0
-  invalid, 64-slot table.
+* The descriptor numbering: fds are small non-negative integers allocated
+  lowest-free-first from a 64-entry per-process table, reused after close.
+  The handle encoding behind them is kernel-internal and not part of the
+  ABI.
 * `struct mupix_stat` field order, sizes, offsets and the type values 0/1.
 * `O_*` flag values.
 * Four machine words per IPC message and one capability per `send`.
@@ -829,8 +831,8 @@ may change at any time.
   `dmesg`, `clear` and `exit`; the exact text of diagnostics.
 * Scheduling and wakeup order; FIFO order of waiters (explicitly not part
   of the IPC contract).
-* Handle generation wraparound behaviour and the point at which handles
-  become negative.
+* Handle generation wraparound behaviour (internal; fds themselves are
+  plain small integers).
 * FAT32/MUPIXFS ownership and mode policy; mount options.
 * `getrandom`'s 4096-byte cap.
 * `shm_map` behavior for flag bits other than bit 0.
@@ -854,7 +856,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.5`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.6`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.

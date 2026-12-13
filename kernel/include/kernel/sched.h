@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <kernel/types.h>
+#include <kernel/fd.h>
 #include <kernel/vfs.h>
 
 /*
@@ -174,19 +175,29 @@ typedef struct sched_task
     struct object_handle_table *objects;
 
     /*
-     * Per-descriptor status bits, indexed by handle SLOT (bit i is slot
-     * i; the table has OBJECT_HANDLE_TABLE_CAPACITY = 64 slots, so one
-     * uint64_t each holds them all):
+     * Per-process descriptor table (kernel/include/kernel/fd.h).
+     *
+     * fd_map[fd] is the object handle behind descriptor @fd, or 0 when the
+     * descriptor is free.  Userspace only ever sees the index, never the
+     * handle.  fork copies the array verbatim (the handle table duplicate
+     * keeps the handle values identical), dup/dup2 install a new handle in
+     * another slot, close clears it.
+     */
+    handle_t fd_map[FD_MAX];
+
+    /*
+     * Per-descriptor status bits, indexed by fd NUMBER (bit i is fd i; the
+     * table has FD_MAX = 64 entries, so one uint64_t each holds them all):
      *
      *   fd_cloexec  - FD_CLOEXEC: close this descriptor at execve
      *                 (fd_close_cloexec in kernel/fs/fd.c).
      *   fd_nonblock - O_NONBLOCK: a pipe read/write returns -EAGAIN
      *                 instead of blocking.
      *
-     * They live in the task, next to the handle table they describe, and
-     * are inherited by fork with the table.  fcntl (F_GETFD/F_SETFD,
-     * F_GETFL/F_SETFL) is the userspace interface; dup/dup2 clear
-     * cloexec, dup3 and F_DUPFD_CLOEXEC set it.
+     * They live in the task, next to the descriptor table they describe,
+     * and are inherited by fork.  fcntl (F_GETFD/F_SETFD, F_GETFL/F_SETFL)
+     * is the userspace interface; dup/dup2 clear cloexec, dup3 and
+     * F_DUPFD_CLOEXEC set it.
      */
     uint64_t fd_cloexec;
     uint64_t fd_nonblock;

@@ -160,7 +160,9 @@ int task_fork(struct regs *parent_regs)
     /* The working directory is inherited by fork (exec keeps it too). */
     strcpy(child->cwd, parent->cwd);
 
-    /* Per-descriptor status bits follow the inherited handle table. */
+    /* Per-descriptor status bits follow the inherited handle table; the
+     * child's handle values are identical, so fd_map is copied verbatim. */
+    memcpy(child->fd_map, parent->fd_map, sizeof(child->fd_map));
     child->fd_cloexec = parent->fd_cloexec;
     child->fd_nonblock = parent->fd_nonblock;
 
@@ -434,6 +436,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      * through the normal close path, so pipe ends are accounted for).
      */
     fd_close_cloexec();
+
+    /*
+     * Keep fds 0/1/2 usable: existing ones (including a shell dup2
+     * redirection) survive exec, missing ones are re-created as console
+     * objects.
+     */
+    fd_install_console_std();
 
     /* Never returns: the frame is placed on the kernel stack and sret'd. */
     arch_resume_user_frame(&frame, current->kernel_stack_top);

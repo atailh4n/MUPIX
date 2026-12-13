@@ -1,5 +1,6 @@
 #include <kernel/shmem.h>
 
+#include <kernel/fd.h>
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/pmm.h>
@@ -76,17 +77,8 @@ static void shm_destroy(object_header_t *object)
 /* Resolve @fd to a shm object, requiring @access on the handle. */
 static object_header_t *shm_from_fd(int fd, uint32_t access)
 {
-    object_handle_table_t *table;
-    object_header_t *object;
+    object_header_t *object = fd_get_object(fd, access);
 
-    if (fd <= 0)
-        return NULL;
-
-    table = task_handle_table();
-    if (!table)
-        return NULL;
-
-    object = object_from_handle(table, (handle_t)fd, access);
     if (!object || object->type != &shm_object_type)
         return NULL;
 
@@ -96,15 +88,14 @@ static object_header_t *shm_from_fd(int fd, uint32_t access)
 int shm_create(size_t size)
 {
     task_t *current = task_get_current();
-    object_handle_table_t *table = task_handle_table();
     object_security_t security;
     object_header_t *object;
     shm_body_t *shm;
     phys_addr_t first_frame;
-    handle_t handle;
+    int fd;
     size_t rounded;
 
-    if (!current || !table || size == 0)
+    if (!current || size == 0)
         return -1;
 
     if (size > SHM_MAX_SIZE)
@@ -139,15 +130,15 @@ int shm_create(size_t size)
     /* Zero through the direct map: user pages must never leak old data. */
     memset(phys_to_virt(first_frame), 0, rounded);
 
-    if (object_insert_handle(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE,
-                             current->uid, table, &handle, NULL) != OBJ_OK)
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    if (fd < 0)
     {
         /* destroy callback frees the frames at ref_count == 0 */
         object_dereference(object);
         return -1;
     }
 
-    return (int)handle;
+    return fd;
 }
 
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags)

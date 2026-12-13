@@ -16,9 +16,11 @@ int sleep(int ticks);
 int wait(int *status);
 void gets(char *buf, int max);
 /*
- * File descriptors are per-process object handles: non-sequential values
- * whose high 16 bits carry a slot generation.  Treat an fd as opaque:
- * test only fd < 0 for errors and pass the value back unchanged.
+ * File descriptors are small non-negative integers (0, 1, 2, ...) naming
+ * entries in the per-process descriptor table.  Numbers are reused the
+ * POSIX way (lowest free first); the kernel keeps a generation-protected
+ * object handle behind each one, but that is not visible here.  Treat an
+ * fd as opaque: only compare it with other fds and test `< 0` for errors.
  *
  * On failure the syscall wrappers return -1 and set errno (libc/include/
  * errno.h); test `< 0` and consult errno for the reason.
@@ -35,9 +37,8 @@ int close(int fd);
 
 /*
  * Descriptor operations (syscalls 42..49).  On failure they return -1 and
- * set errno, like every libc wrapper.  A descriptor is an opaque handle
- * with a generation in its high bits: never assume small sequential
- * numbers, only test fd < 0.
+ * set errno, like every libc wrapper.  A descriptor is a small non-negative
+ * integer: never assume it is stable across close/open, only pass it back.
  *
  *   lseek(fd, off, whence)  SEEK_SET(0)/SEEK_CUR(1)/SEEK_END(2)
  *   fstat(fd, st)          stat the open file

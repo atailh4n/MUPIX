@@ -4,28 +4,37 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <kernel/object.h>
 #include <kernel/vfs.h>
+
+/* Descriptors are indices 0..FD_MAX-1 into sched_task_t.fd_map. */
+#define FD_MAX 64
+
+struct sched_task;
 
 /**
  * File-descriptor layer.
  *
- * A descriptor is an object handle (kernel/object.h) in the current
- * process's handle table.  Every open descriptor owns exactly one
- * "vfs_file" object whose body holds one vfs_file_t.
+ * A descriptor is a SMALL NON-NEGATIVE INTEGER (0..FD_MAX-1) indexing the
+ * per-task descriptor table.  Each entry maps to an object handle
+ * (kernel/object.h) in the same process's handle table; the handle value
+ * (with its slot generation) is never exposed to userland again.  Generation
+ * protection now lives at the handle layer: a closed descriptor's number is
+ * reused, but the stale handle behind it never resolves to a new object.
  *
- * Sharing: the object, not the handle slot, is the unit of sharing.  fork
- * duplicates the handle into a new table (a fresh slot holding one more
- * reference to the SAME object), so parent and child share the same
- * vfs_file_t and therefore the same read offset, exactly like POSIX
- * fork/dup inheritance.  The slots are independent: closing one side only
- * drops its handle.  The vfs_file_t is closed by the object's destroy
- * callback when the last handle is closed, or when the process's handle
- * table is destroyed at reap -- exactly once.
+ * Allocation follows POSIX: the lowest free fd number is returned, so 0, 1
+ * and 2 are the standard descriptors and dup2 can install any object onto
+ * them.  The table is `sched_task_t.fd_map` (0 = free) plus the
+ * fd_cloexec/fd_nonblock bitmaps, all indexed by fd NUMBER.
  *
- * Handle values carry a slot generation in the high 16 bits, so fds are
- * not sequential.  Userspace treats them as opaque: only fd < 0 means an
- * error.  Slot 0 is never allocated; fds 1 and 2 are not handles here,
- * they stay console special cases in the write syscall.
+ * Every open descriptor owns exactly one "vfs_file" object whose body holds
+ * one vfs_file_t (or a pipe/endpoint/shm/console object).
+ *
+ * Sharing: the object, not the fd slot, is the unit of sharing.  fork
+ * duplicates the handle table and copies fd_map verbatim, so parent and child
+ * share the same vfs_file_t and therefore the same read offset, exactly like
+ * POSIX fork inheritance.  dup/dup2 duplicate the underlying handle, which
+ * shares the same object (and file offset).
  *
  * Buffers passed to fd_read()/fd_write() must be memory the kernel can
  * access.  For user buffers the syscall layer validates the whole range
@@ -84,11 +93,12 @@ struct mupix_stat {
 /**
  * fd_open - Resolve @path through the VFS and install a descriptor
  *
- * @flags uses the VFS_O_* bits from vfs.h.  Returns the descriptor (a
- * positive handle value) or a NEGATIVE ERRNO (kernel/errno.h), e.g.
- * -ENOENT for a missing path, -EACCES for a permission denial or -EBADF
- * when the process has no handle table.  On every error path the opened
- * vfs_file_t is closed and no object is left behind.
+ * @flags uses the VFS_O_* bits from vfs.h.  Returns the descriptor (a small
+ * non-negative fd number) or a NEGATIVE ERRNO (kernel/errno.h), e.g.
+ * -ENOENT for a missing path, -EACCES for a permission denial, -EBADF
+ * when the process has no handle table or -EMFILE when the fd table is full.
+ * On every error path the opened vfs_file_t is closed and no object is left
+ * behind.
  */
 int fd_open(const char *path, uint32_t flags);
 
@@ -150,15 +160,15 @@ int fd_lseek(int fd, int offset, int whence);
 /** fd_fstat - Stat the open file behind @fd into @out; 0 or -errno. */
 int fd_fstat(int fd, struct mupix_stat *out);
 
-/** fd_dup - Duplicate @fd into the lowest free slot; new fd or -errno. */
+/** fd_dup - Duplicate @fd into the lowest free fd; new fd or -errno. */
 int fd_dup(int fd);
 
 /**
  * fd_dup2 - Make @newfd a duplicate of @oldfd
  *
  * @newfd is closed first when its slot is occupied.  If both name the same
- * slot nothing happens and @oldfd is returned.  Returns the installed
- * handle (its generation may differ from @newfd's) or -errno.
+ * fd nothing happens and @oldfd is returned.  The returned fd is always
+ * @newfd (POSIX); the underlying handle is private.
  */
 int fd_dup2(int oldfd, int newfd);
 
@@ -206,5 +216,60 @@ int fd_fcntl(int fd, int cmd, int arg);
  * accounted for and blocked peers are woken.
  */
 void fd_close_cloexec(void);
+
+/*
+ * Object-table bridge.
+ *
+ * fd_get_object() is the ONE translation from an fd number to the object
+ * behind it (the handle table itself stays private to this layer).  The
+ * other subsystems that used to treat an fd as a handle -- IPC, shared
+ * memory and the restrict syscall -- resolve through it.
+ */
+
+/**
+ * fd_get_object - Resolve @fd to a borrowed object
+ *
+ * @access is the required access mask (OBJECT_ACCESS_*).  Returns NULL for
+ * an out-of-range/free fd or when the handle lacks @access.
+ */
+object_header_t *fd_get_object(int fd, uint32_t access);
+
+/**
+ * fd_install_object - Install @object in the lowest free fd
+ *
+ * @object must carry one reference owned by the caller; on success the fd
+ * table takes ownership of it (like object_handle_insert_granted).  @granted
+ * is the access mask stored on the handle.  Returns the fd or a negative
+ * errno (-EMFILE when full); on failure the caller still owns @object.
+ */
+int fd_install_object(object_header_t *object, uint32_t granted_access);
+
+/**
+ * fd_restrict - Install a rights-reduced duplicate of @fd
+ *
+ * Same as fd_get_object() for validation, then object_handle_restrict()
+ * and a fresh fd for the result.  Returns the new fd or -errno.
+ */
+int fd_restrict(int fd, uint32_t mask);
+
+/**
+ * fd_capability_transfer - Move @cap_fd from this task to @receiver
+ *
+ * @cap_fd is -1 for "no capability".  On success *out_fd receives the
+ * receiver's new fd (or -1).  Used by IPC send/recv.
+ */
+int fd_capability_transfer(int cap_fd, struct sched_task *receiver,
+                           int *out_fd);
+
+/**
+ * fd_install_console_std - Ensure fds 0/1/2 are console objects
+ *
+ * Called at user-mode entry (i386 enter_user_mode, riscv64 task_execve).
+ * Installs only the missing ones: fd 0 granted READ, fd 1 and 2 granted
+ * WRITE.  exec therefore KEEPS existing 0/1/2 and re-creates any that are
+ * missing (a deliberate deviation from POSIX close-on-exec semantics for
+ * the standard descriptors, so the shell and libc always have a console).
+ */
+void fd_install_console_std(void);
 
 #endif /* KERNEL_FD_H */

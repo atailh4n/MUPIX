@@ -1,5 +1,6 @@
 #include <kernel/fd.h>
 
+#include <kernel/console.h>
 #include <kernel/errno_map.h>
 #include <kernel/object.h>
 #include <kernel/pipe.h>
@@ -11,22 +12,26 @@
 #include <string.h>
 
 /**
- * Descriptor layer: one "vfs_file" object per open descriptor.
+ * Descriptor layer: a small-integer fd table in front of the object handles.
  *
- * The object body owns the vfs_file_t.  Its destroy callback is the single
- * place a vfs_file_t is closed, which makes the lifetime exact: the last
- * handle close (or the table destroy at reap) closes the file once, and
- * fork's duplicated handles share the same object without closing it.
+ * sched_task_t.fd_map[] maps an fd number (0..FD_MAX-1) to one object
+ * handle; 0 means free.  The handle value is an implementation detail of
+ * this file: userland only ever sees the index, so fds are sequential-ish,
+ * start at 0 and are reused the POSIX way.  Generation protection stays at
+ * the handle layer (a stale handle never resolves to a reused slot).
+ *
+ * Every subsystem that used to treat an fd as a handle resolves through
+ * fd_get_object() (or the fd_* helpers built on it) instead.
  *
  * Errors are returned as NEGATIVE ERRNO (kernel/errno.h): the VFS and
  * object-manager statuses are translated here, at the fd boundary, so the
  * syscall layer can pass them through unchanged.  Success values (a
  * descriptor, a byte count, 0) are unchanged.
  *
- * SMP: a handle table belongs to one process and is only touched by the
- * task that owns it (plus fork/reap, which run in that same parent), so the
- * table needs no lock.  The shared vfs_file_t behind duplicated handles is
- * protected by its own lock in the VFS.
+ * SMP: a descriptor table belongs to one process and is only touched by the
+ * task that owns it (plus fork/reap, which run in that same parent, and the
+ * capability handoff, where the receiver is blocked).  The shared
+ * vfs_file_t behind duplicated handles is protected by its own lock.
  */
 
 typedef struct vfs_file_body {
@@ -50,85 +55,91 @@ static object_type_t vfs_file_object_type = {
     .destroy = vfs_file_destroy,
 };
 
-/* Per-descriptor status bits live in the task, indexed by handle slot
- * (sched_task_t.fd_cloexec / fd_nonblock).  Slot 0 is never allocated. */
-static int fd_slot_ok(int fd)
-{
-    const uint32_t slot = OBJECT_HANDLE_INDEX((handle_t)fd);
+/* ------------------------------------------------------------------ */
+/* fd table helpers                                                    */
+/* ------------------------------------------------------------------ */
 
-    return slot > 0 && slot < OBJECT_HANDLE_TABLE_CAPACITY;
+static int fd_in_range(int fd)
+{
+    return fd >= 0 && fd < FD_MAX;
 }
 
 static int fd_cloexec_get(int fd)
 {
     task_t *task = task_get_current();
 
-    if (!task || !fd_slot_ok(fd))
+    if (!task || !fd_in_range(fd))
         return 0;
-    return (int)((task->fd_cloexec >> OBJECT_HANDLE_INDEX((handle_t)fd)) & 1u);
+    return (int)((task->fd_cloexec >> (uint32_t)fd) & 1u);
 }
 
 static void fd_cloexec_set(int fd, int on)
 {
     task_t *task = task_get_current();
-    const uint32_t slot = OBJECT_HANDLE_INDEX((handle_t)fd);
 
-    if (!task || !fd_slot_ok(fd))
+    if (!task || !fd_in_range(fd))
         return;
     if (on)
-        task->fd_cloexec |= (uint64_t)1 << slot;
+        task->fd_cloexec |= (uint64_t)1 << (uint32_t)fd;
     else
-        task->fd_cloexec &= ~((uint64_t)1 << slot);
+        task->fd_cloexec &= ~((uint64_t)1 << (uint32_t)fd);
 }
 
 static int fd_nonblock_get(int fd)
 {
     task_t *task = task_get_current();
 
-    if (!task || !fd_slot_ok(fd))
+    if (!task || !fd_in_range(fd))
         return 0;
-    return (int)((task->fd_nonblock >> OBJECT_HANDLE_INDEX((handle_t)fd)) & 1u);
+    return (int)((task->fd_nonblock >> (uint32_t)fd) & 1u);
 }
 
 static void fd_nonblock_set(int fd, int on)
 {
     task_t *task = task_get_current();
-    const uint32_t slot = OBJECT_HANDLE_INDEX((handle_t)fd);
 
-    if (!task || !fd_slot_ok(fd))
+    if (!task || !fd_in_range(fd))
         return;
     if (on)
-        task->fd_nonblock |= (uint64_t)1 << slot;
+        task->fd_nonblock |= (uint64_t)1 << (uint32_t)fd;
     else
-        task->fd_nonblock &= ~((uint64_t)1 << slot);
+        task->fd_nonblock &= ~((uint64_t)1 << (uint32_t)fd);
 }
 
-/* Drop both status bits of a slot (the descriptor is gone). */
-static void fd_slot_flags_clear(int fd)
+/* Drop both status bits of an fd (the descriptor is gone). */
+static void fd_flags_clear(int fd)
 {
     fd_cloexec_set(fd, 0);
     fd_nonblock_set(fd, 0);
 }
 
-/* Resolve @fd to a borrowed object, requiring @access on the handle. */
-static object_header_t *fd_object(int fd, uint32_t access)
+/* Lowest free fd number, or -1 when the table is full. */
+static int fd_slot_alloc(task_t *task)
 {
-    object_handle_table_t *table;
+    for (int fd = 0; fd < FD_MAX; fd++)
+    {
+        if (task->fd_map[fd] == OBJECT_HANDLE_INVALID)
+            return fd;
+    }
+    return -1;
+}
 
-    if (fd <= 0)
+object_header_t *fd_get_object(int fd, uint32_t access)
+{
+    task_t *task = task_get_current();
+
+    if (!task || !task->objects || !fd_in_range(fd))
+        return NULL;
+    if (task->fd_map[fd] == OBJECT_HANDLE_INVALID)
         return NULL;
 
-    table = task_handle_table();
-    if (!table)
-        return NULL;
-
-    return object_from_handle(table, (handle_t)fd, access);
+    return object_from_handle(task->objects, task->fd_map[fd], access);
 }
 
 /* Resolve @fd to its VFS file body, requiring @access on the handle. */
 static vfs_file_body_t *fd_body(int fd, uint32_t access)
 {
-    object_header_t *object = fd_object(fd, access);
+    object_header_t *object = fd_get_object(fd, access);
     vfs_file_body_t *body;
 
     if (!object || object->type != &vfs_file_object_type)
@@ -138,6 +149,86 @@ static vfs_file_body_t *fd_body(int fd, uint32_t access)
     if (!body || !body->file)
         return NULL;
     return body;
+}
+
+int fd_install_object(object_header_t *object, uint32_t granted_access)
+{
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
+    handle_t handle;
+    int fd;
+    int rc;
+
+    if (!task || !object)
+        return -EINVAL;
+
+    table = task_handle_table();
+    if (!table)
+        return -EBADF;
+
+    fd = fd_slot_alloc(task);
+    if (fd < 0)
+        return -EMFILE;
+
+    rc = object_handle_insert_granted(table, object, granted_access, &handle);
+    if (rc != OBJ_OK)
+        return errno_from_object(rc);
+
+    task->fd_map[fd] = handle;
+    fd_flags_clear(fd);
+    return fd;
+}
+
+/* Install @object at exactly @fd if that slot is free (console setup). */
+static int fd_install_at(task_t *task, int fd, object_header_t *object,
+                         uint32_t granted_access)
+{
+    object_handle_table_t *table = task_handle_table();
+    handle_t handle;
+    int rc;
+
+    if (!table || !fd_in_range(fd) || task->fd_map[fd] != OBJECT_HANDLE_INVALID)
+        return 0;
+
+    object_reference(object);
+    rc = object_handle_insert_granted(table, object, granted_access, &handle);
+    if (rc != OBJ_OK)
+    {
+        object_dereference(object);
+        return -1;
+    }
+
+    task->fd_map[fd] = handle;
+    fd_flags_clear(fd);
+    return 0;
+}
+
+void fd_install_console_std(void)
+{
+    task_t *task = task_get_current();
+    object_security_t security;
+    object_header_t *object;
+
+    if (!task)
+        return;
+    if (task->fd_map[0] != OBJECT_HANDLE_INVALID &&
+        task->fd_map[1] != OBJECT_HANDLE_INVALID &&
+        task->fd_map[2] != OBJECT_HANDLE_INVALID)
+        return;
+
+    security.owner_id = task->uid;
+    security.mode = OBJECT_ACCESS_ALL;
+
+    object = object_create(console_object_type(), 0, &security);
+    if (!object)
+        return;
+
+    fd_install_at(task, 0, object, OBJECT_ACCESS_READ);
+    fd_install_at(task, 1, object, OBJECT_ACCESS_WRITE);
+    fd_install_at(task, 2, object, OBJECT_ACCESS_WRITE);
+
+    /* The creation reference; installed handles hold their own. */
+    object_dereference(object);
 }
 
 /*
@@ -159,7 +250,6 @@ static int fd_resolve_path(const char *path, char *out, size_t cap)
 
 int fd_open(const char *path, uint32_t flags)
 {
-    object_handle_table_t *table;
     task_t *current;
     vfs_file_t *file = NULL;
     object_header_t *object;
@@ -167,7 +257,7 @@ int fd_open(const char *path, uint32_t flags)
     object_security_t security;
     char resolved[VFS_PATH_MAX];
     uint32_t access = 0;
-    handle_t handle;
+    int fd;
     int rc;
 
     if (!path || flags == 0)
@@ -176,10 +266,6 @@ int fd_open(const char *path, uint32_t flags)
     rc = fd_resolve_path(path, resolved, sizeof(resolved));
     if (rc < 0)
         return rc;
-
-    table = task_handle_table();
-    if (!table)
-        return -EBADF;
 
     rc = vfs_open(resolved, flags, &file);
     if (rc != VFS_OK)
@@ -215,25 +301,24 @@ int fd_open(const char *path, uint32_t flags)
     if (file->flags & VFS_O_WRONLY)
         access |= OBJECT_ACCESS_WRITE;
 
-    rc = object_insert_handle(object, access, current ? current->uid : 0,
-                              table, &handle, NULL);
-    if (rc != OBJ_OK)
+    fd = fd_install_object(object, access);
+    if (fd < 0)
     {
         /*
-         * The table owns nothing on failure; drop our reference.  The
+         * The fd table owns nothing on failure; drop our reference.  The
          * destroy callback closes the vfs_file_t, so nothing leaks.
          */
         object_dereference(object);
-        return errno_from_object(rc);
+        return fd;
     }
 
-    return (int)handle;
+    return fd;
 }
 
 /*
  * Read/write dispatch on the object type: a vfs_file goes to the VFS, a
- * pipe end to the pipe (which may block), anything else is not readable or
- * writable through a descriptor.
+ * pipe end to the pipe (which may block), a console to the console object,
+ * anything else is not readable or writable through a descriptor.
  */
 int fd_read(int fd, void *buf, size_t len, size_t *done)
 {
@@ -246,12 +331,15 @@ int fd_read(int fd, void *buf, size_t len, size_t *done)
     if (!buf || !done)
         return -EINVAL;
 
-    object = fd_object(fd, OBJECT_ACCESS_READ);
+    object = fd_get_object(fd, OBJECT_ACCESS_READ);
     if (!object)
         return -EBADF;
 
     if (object->type == pipe_object_type())
         return pipe_read(object, buf, len, fd_nonblock_get(fd), done);
+
+    if (object->type == console_object_type())
+        return console_object_read(object, buf, len, done);
 
     if (object->type != &vfs_file_object_type)
         return -EBADF;
@@ -275,12 +363,15 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
     if (!buf || !done)
         return -EINVAL;
 
-    object = fd_object(fd, OBJECT_ACCESS_WRITE);
+    object = fd_get_object(fd, OBJECT_ACCESS_WRITE);
     if (!object)
         return -EBADF;
 
     if (object->type == pipe_object_type())
         return pipe_write(object, buf, len, fd_nonblock_get(fd), done);
+
+    if (object->type == console_object_type())
+        return console_object_write(object, buf, len, done);
 
     if (object->type != &vfs_file_object_type)
         return -EBADF;
@@ -295,33 +386,29 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
 
 int fd_close(int fd)
 {
-    object_handle_table_t *table;
-    object_header_t *object;
+    task_t *task = task_get_current();
+    handle_t handle;
     int rc;
 
-    if (fd <= 0)
+    if (!task || !fd_in_range(fd))
         return -EBADF;
 
-    table = task_handle_table();
-    if (!table)
+    handle = task->fd_map[fd];
+    if (handle == OBJECT_HANDLE_INVALID)
         return -EBADF;
 
     /*
      * Every descriptor is an object handle, so close is generic over the
      * type: a vfs_file closes through its destroy callback, a pipe end
      * through its handle_remove hook, an endpoint (kernel/ipc/ipc.c)
-     * through its own.  Only a stale/invalid handle is refused, and the
-     * resolve below never consumes it.
+     * through its own.
      */
-    object = object_from_handle(table, (handle_t)fd, 0);
-    if (!object)
-        return -EBADF;
-
-    rc = object_close(table, (handle_t)fd);
+    rc = object_close(task->objects, handle);
     if (rc == OBJ_OK)
     {
-        /* A later handle in this slot starts with clean status bits. */
-        fd_slot_flags_clear(fd);
+        task->fd_map[fd] = OBJECT_HANDLE_INVALID;
+        /* A later descriptor in this slot starts with clean status bits. */
+        fd_flags_clear(fd);
     }
 
     return errno_from_object(rc);
@@ -421,7 +508,7 @@ int fd_fchdir(int fd)
 
 int fd_lseek(int fd, int offset, int whence)
 {
-    object_header_t *object = fd_object(fd, 0);
+    object_header_t *object = fd_get_object(fd, 0);
     vfs_file_body_t *body;
     vfs_file_t *file;
     uint32_t irq;
@@ -431,7 +518,7 @@ int fd_lseek(int fd, int offset, int whence)
     if (!object)
         return -EBADF;
 
-    /* Not a file: pipes and endpoints are not seekable. */
+    /* Not a file: pipes, consoles and endpoints are not seekable. */
     if (object->type != &vfs_file_object_type)
         return -ESPIPE;
 
@@ -489,7 +576,7 @@ int fd_lseek(int fd, int offset, int whence)
 
 int fd_fstat(int fd, struct mupix_stat *out)
 {
-    object_header_t *object = fd_object(fd, 0);
+    object_header_t *object = fd_get_object(fd, 0);
     vfs_file_body_t *body;
     vfs_stat_t st;
     int rc;
@@ -518,73 +605,110 @@ int fd_fstat(int fd, struct mupix_stat *out)
 
 int fd_dup(int fd)
 {
-    object_handle_table_t *table = task_handle_table();
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
     handle_t new_handle;
+    int newfd;
     int rc;
 
+    if (!task || !fd_in_range(fd) || task->fd_map[fd] == OBJECT_HANDLE_INVALID)
+        return -EBADF;
+
+    table = task->objects;
     if (!table)
         return -EBADF;
 
-    rc = object_handle_dup(table, (handle_t)fd, &new_handle);
+    rc = object_handle_dup(table, task->fd_map[fd], &new_handle);
     if (rc != OBJ_OK)
         return errno_from_object(rc);
 
+    newfd = fd_slot_alloc(task);
+    if (newfd < 0)
+    {
+        object_close(table, new_handle);
+        return -EMFILE;
+    }
+
+    task->fd_map[newfd] = new_handle;
     /* Like POSIX dup(): FD_CLOEXEC is cleared, O_NONBLOCK is shared. */
-    fd_cloexec_set((int)new_handle, 0);
-    fd_nonblock_set((int)new_handle, fd_nonblock_get(fd));
-    return (int)new_handle;
+    fd_cloexec_set(newfd, 0);
+    fd_nonblock_set(newfd, fd_nonblock_get(fd));
+    return newfd;
 }
 
 int fd_dup2(int oldfd, int newfd)
 {
-    object_handle_table_t *table = task_handle_table();
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
     handle_t new_handle;
     int rc;
 
-    if (!table)
+    if (!task || !fd_in_range(oldfd) || !fd_in_range(newfd))
         return -EBADF;
-
-    /* The source must be open even for dup2(fd, fd) (POSIX: EBADF). */
-    if (!object_from_handle(table, (handle_t)oldfd, 0))
+    if (task->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
         return -EBADF;
 
     /* dup2(fd, fd): a no-op that keeps FD_CLOEXEC as it is. */
-    if (OBJECT_HANDLE_INDEX((handle_t)oldfd) ==
-        OBJECT_HANDLE_INDEX((handle_t)newfd))
-        return oldfd;
+    if (oldfd == newfd)
+        return newfd;
 
-    rc = object_handle_dup_to(table, (handle_t)oldfd, (handle_t)newfd,
-                              &new_handle);
+    table = task->objects;
+    if (!table)
+        return -EBADF;
+
+    /* Replace, dup2-style: close whatever occupies the target first. */
+    if (task->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    {
+        rc = fd_close(newfd);
+        if (rc < 0)
+            return rc;
+    }
+
+    rc = object_handle_dup(table, task->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
         return errno_from_object(rc);
 
-    fd_cloexec_set((int)new_handle, 0);
-    fd_nonblock_set((int)new_handle, fd_nonblock_get(oldfd));
-    return (int)new_handle;
+    task->fd_map[newfd] = new_handle;
+    fd_cloexec_set(newfd, 0);
+    fd_nonblock_set(newfd, fd_nonblock_get(oldfd));
+    return newfd;
 }
 
 int fd_dup3(int oldfd, int newfd, int flags)
 {
-    object_handle_table_t *table = task_handle_table();
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
     handle_t new_handle;
     int rc;
 
-    if (!table)
+    if (!task || !fd_in_range(oldfd) || !fd_in_range(newfd))
         return -EBADF;
     if (flags & ~FD_O_CLOEXEC)
         return -EINVAL;
-    if (OBJECT_HANDLE_INDEX((handle_t)oldfd) ==
-        OBJECT_HANDLE_INDEX((handle_t)newfd))
+    if (oldfd == newfd)
         return -EINVAL;
+    if (task->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
+        return -EBADF;
 
-    rc = object_handle_dup_to(table, (handle_t)oldfd, (handle_t)newfd,
-                              &new_handle);
+    table = task->objects;
+    if (!table)
+        return -EBADF;
+
+    if (task->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    {
+        rc = fd_close(newfd);
+        if (rc < 0)
+            return rc;
+    }
+
+    rc = object_handle_dup(table, task->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
         return errno_from_object(rc);
 
-    fd_cloexec_set((int)new_handle, (flags & FD_O_CLOEXEC) ? 1 : 0);
-    fd_nonblock_set((int)new_handle, fd_nonblock_get(oldfd));
-    return (int)new_handle;
+    task->fd_map[newfd] = new_handle;
+    fd_cloexec_set(newfd, (flags & FD_O_CLOEXEC) ? 1 : 0);
+    fd_nonblock_set(newfd, fd_nonblock_get(oldfd));
+    return newfd;
 }
 
 int fd_pipe2(int fds[2], int flags)
@@ -636,7 +760,7 @@ struct linux_dirent64
 
 int fd_getdents64(int fd, void *buf, size_t len)
 {
-    object_header_t *object = fd_object(fd, OBJECT_ACCESS_READ);
+    object_header_t *object = fd_get_object(fd, OBJECT_ACCESS_READ);
     vfs_file_body_t *body;
     vfs_file_t *file;
     uint8_t *out = (uint8_t *)buf;
@@ -712,11 +836,16 @@ int fd_getdents64(int fd, void *buf, size_t len)
 
 int fd_fcntl(int fd, int cmd, int arg)
 {
-    object_handle_table_t *table = task_handle_table();
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
     object_header_t *object;
     handle_t new_handle;
     int rc;
 
+    if (!task || !fd_in_range(fd) || task->fd_map[fd] == OBJECT_HANDLE_INVALID)
+        return -EBADF;
+
+    table = task->objects;
     if (!table)
         return -EBADF;
 
@@ -725,30 +854,43 @@ int fd_fcntl(int fd, int cmd, int arg)
     case FD_F_DUPFD:
     case FD_F_DUPFD_CLOEXEC:
     {
-        if (arg < 0 || (uint32_t)arg >= OBJECT_HANDLE_TABLE_CAPACITY)
+        int newfd = -1;
+
+        if (arg < 0 || arg >= FD_MAX)
             return -EINVAL;
 
-        object = object_from_handle(table, (handle_t)fd, 0);
+        object = fd_get_object(fd, 0);
         if (!object)
             return -EBADF;
 
-        rc = object_handle_dup_from(table, (handle_t)fd, (uint32_t)arg,
-                                    &new_handle);
+        for (int i = arg; i < FD_MAX; i++)
+        {
+            if (task->fd_map[i] == OBJECT_HANDLE_INVALID)
+            {
+                newfd = i;
+                break;
+            }
+        }
+        if (newfd < 0)
+            return -EMFILE;
+
+        rc = object_handle_dup(table, task->fd_map[fd], &new_handle);
         if (rc != OBJ_OK)
             return errno_from_object(rc);
 
-        fd_cloexec_set((int)new_handle, cmd == FD_F_DUPFD_CLOEXEC);
-        fd_nonblock_set((int)new_handle, fd_nonblock_get(fd));
-        return (int)new_handle;
+        task->fd_map[newfd] = new_handle;
+        fd_cloexec_set(newfd, cmd == FD_F_DUPFD_CLOEXEC);
+        fd_nonblock_set(newfd, fd_nonblock_get(fd));
+        return newfd;
     }
 
     case FD_F_GETFD:
-        if (!fd_object(fd, 0))
+        if (!fd_get_object(fd, 0))
             return -EBADF;
         return fd_cloexec_get(fd) ? FD_CLOEXEC : 0;
 
     case FD_F_SETFD:
-        if (!fd_object(fd, 0))
+        if (!fd_get_object(fd, 0))
             return -EBADF;
         fd_cloexec_set(fd, (arg & FD_CLOEXEC) != 0);
         return 0;
@@ -757,7 +899,7 @@ int fd_fcntl(int fd, int cmd, int arg)
     {
         int fl = 0;
 
-        object = fd_object(fd, 0);
+        object = fd_get_object(fd, 0);
         if (!object)
             return -EBADF;
 
@@ -774,7 +916,7 @@ int fd_fcntl(int fd, int cmd, int arg)
         {
             uint32_t granted = 0;
 
-            if (object_handle_lookup(table, (handle_t)fd, NULL,
+            if (object_handle_lookup(table, task->fd_map[fd], NULL,
                                      &granted) != OBJ_OK)
                 return -EBADF;
             if (granted & OBJECT_ACCESS_READ)
@@ -789,7 +931,7 @@ int fd_fcntl(int fd, int cmd, int arg)
     }
 
     case FD_F_SETFL:
-        if (!fd_object(fd, 0))
+        if (!fd_get_object(fd, 0))
             return -EBADF;
         /* Only O_NONBLOCK can change; every other bit is ignored. */
         fd_nonblock_set(fd, (arg & FD_O_NONBLOCK) != 0);
@@ -803,15 +945,13 @@ int fd_fcntl(int fd, int cmd, int arg)
 void fd_close_cloexec(void)
 {
     task_t *task = task_get_current();
-    object_handle_table_t *table = task ? task->objects : NULL;
 
-    if (!task || !table)
+    if (!task)
         return;
 
-    for (uint32_t slot = 1; slot < OBJECT_HANDLE_TABLE_CAPACITY; slot++)
+    for (int fd = 0; fd < FD_MAX; fd++)
     {
-        const uint64_t bit = (uint64_t)1 << slot;
-        handle_t handle;
+        const uint64_t bit = (uint64_t)1 << (uint32_t)fd;
 
         if ((task->fd_cloexec & bit) == 0)
             continue;
@@ -823,11 +963,95 @@ void fd_close_cloexec(void)
         task->fd_cloexec &= ~bit;
         task->fd_nonblock &= ~bit;
 
-        if (!table->slots[slot].object)
+        if (task->fd_map[fd] == OBJECT_HANDLE_INVALID || !task->objects)
             continue;
 
-        handle = ((handle_t)(table->slots[slot].generation & 0xFFFFu) << 16) |
-                 slot;
-        object_close(table, handle);
+        object_close(task->objects, task->fd_map[fd]);
+        task->fd_map[fd] = OBJECT_HANDLE_INVALID;
     }
+}
+
+int fd_restrict(int fd, uint32_t mask)
+{
+    task_t *task = task_get_current();
+    handle_t handle;
+    handle_t new_handle;
+    int newfd;
+    int rc;
+
+    if (!task || !fd_in_range(fd) || task->fd_map[fd] == OBJECT_HANDLE_INVALID)
+        return -EBADF;
+    if (!task->objects)
+        return -EBADF;
+
+    handle = task->fd_map[fd];
+    rc = object_handle_restrict(task->objects, handle, mask, &new_handle);
+    if (rc != OBJ_OK)
+        return errno_from_object(rc);
+
+    newfd = fd_slot_alloc(task);
+    if (newfd < 0)
+    {
+        object_close(task->objects, new_handle);
+        return -EMFILE;
+    }
+
+    task->fd_map[newfd] = new_handle;
+    fd_flags_clear(newfd);
+    return newfd;
+}
+
+int fd_capability_transfer(int cap_fd, struct sched_task *receiver, int *out_fd)
+{
+    task_t *self = task_get_current();
+    object_header_t *object;
+    uint32_t granted;
+    handle_t new_handle;
+    int newfd;
+    int rc;
+
+    if (!out_fd)
+        return -EINVAL;
+
+    /* -1 is "no capability" (any machine-word width). */
+    if (cap_fd == -1)
+    {
+        *out_fd = -1;
+        return 0;
+    }
+
+    if (!self || !receiver || !self->objects || !receiver->objects)
+        return -1;
+    if (!fd_in_range(cap_fd) ||
+        self->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
+        return -1;
+
+    rc = object_handle_lookup(self->objects, self->fd_map[cap_fd], &object,
+                              &granted);
+    if (rc != OBJ_OK)
+        return -1;
+
+    /* insert_granted takes ownership of one reference on success. */
+    object_reference(object);
+    rc = object_handle_insert_granted(receiver->objects, object, granted,
+                                      &new_handle);
+    if (rc != OBJ_OK)
+    {
+        object_dereference(object);
+        return -1;
+    }
+
+    newfd = fd_slot_alloc(receiver);
+    if (newfd < 0)
+    {
+        object_close(receiver->objects, new_handle);
+        return -1;
+    }
+
+    receiver->fd_map[newfd] = new_handle;
+    receiver->fd_cloexec &= ~((uint64_t)1 << (uint32_t)newfd);
+    receiver->fd_nonblock &= ~((uint64_t)1 << (uint32_t)newfd);
+
+    *out_fd = newfd;
+    return 0;
 }

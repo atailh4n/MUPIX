@@ -1,5 +1,6 @@
 #include <kernel/ipc.h>
 
+#include <kernel/fd.h>
 #include <kernel/object.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
@@ -94,13 +95,12 @@ static void endpoint_destroy(object_header_t *object)
 int ipc_endpoint_create(void)
 {
     task_t *current = task_get_current();
-    object_handle_table_t *table = task_handle_table();
     object_security_t security;
     object_header_t *object;
     endpoint_body_t *ep;
-    handle_t handle;
+    int fd;
 
-    if (!current || !table)
+    if (!current)
         return -1;
 
     security.owner_id = current->uid;
@@ -118,30 +118,21 @@ int ipc_endpoint_create(void)
     ep->receivers = (wait_queue_t)WAIT_QUEUE_INIT;
     ep->reply_waiters = (wait_queue_t)WAIT_QUEUE_INIT;
 
-    if (object_insert_handle(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE,
-                             current->uid, table, &handle, NULL) != OBJ_OK)
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    if (fd < 0)
     {
         object_dereference(object);
         return -1;
     }
 
-    return (int)handle;
+    return fd;
 }
 
 /* Resolve @fd to an endpoint object, requiring @access on the handle. */
 static object_header_t *endpoint_object_from_fd(int fd, uint32_t access)
 {
-    object_handle_table_t *table;
-    object_header_t *object;
+    object_header_t *object = fd_get_object(fd, access);
 
-    if (fd <= 0)
-        return NULL;
-
-    table = task_handle_table();
-    if (!table)
-        return NULL;
-
-    object = object_from_handle(table, (handle_t)fd, access);
     if (!object || object->type != &endpoint_object_type)
         return NULL;
 
@@ -170,52 +161,6 @@ static void ipc_copy_cap_out(int *cap_out, int value)
     arch_user_access_end(old);
 }
 
-/* A cap argument of -1 (any width) means "no capability". */
-static int ipc_cap_none(uintptr_t cap)
-{
-    return (uint32_t)cap == 0xFFFFFFFFu;
-}
-
-/*
- * Transfer one capability from @from to @to.
- *
- * The sender's granted access is copied verbatim: no amplification, and no
- * reduction in this stage.  On success *out_handle is the new handle and
- * the receiver table owns one reference; on failure nothing is inserted
- * and *out_handle is left alone.
- */
-static int ipc_cap_transfer(object_handle_table_t *from,
-                            object_handle_table_t *to,
-                            uintptr_t cap, int *out_handle)
-{
-    object_header_t *object;
-    uint32_t granted;
-    handle_t handle;
-
-    if (ipc_cap_none(cap))
-    {
-        *out_handle = -1;
-        return 0;
-    }
-
-    if (!from || !to)
-        return -1;
-
-    if (object_handle_lookup(from, (handle_t)cap, &object, &granted) != OBJ_OK)
-        return -1;
-
-    /* insert_granted takes ownership of one reference on success. */
-    object_reference(object);
-    if (object_handle_insert_granted(to, object, granted, &handle) != OBJ_OK)
-    {
-        object_dereference(object);
-        return -1;
-    }
-
-    *out_handle = (int)handle;
-    return 0;
-}
-
 int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
              uintptr_t cap)
 {
@@ -235,8 +180,7 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     if (receiver)
     {
         /* Capability first: a failed transfer must not deliver anything. */
-        if (ipc_cap_transfer(self->objects, receiver->objects, cap,
-                             &cap_handle) < 0)
+        if (fd_capability_transfer((int)cap, receiver, &cap_handle) < 0)
         {
             /*
              * Nothing was delivered: put the receiver back so it keeps
@@ -313,8 +257,8 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
             break;
 
         /* Transfer the capability before committing the message. */
-        if (ipc_cap_transfer(sender->objects, self->objects, sender->ipc_cap,
-                             &cap_handle) < 0)
+        if (fd_capability_transfer((int)sender->ipc_cap, self,
+                                   &cap_handle) < 0)
         {
             sched_wake(sender, -1);
             continue;

@@ -1,9 +1,8 @@
 /*
  * user/ls/ls.c - list directories.
  *
- * Honours the shell's output-override convention: fd 3, when open, is the
- * stdout of a pipeline stage or redirection (the kernel treats fd 1 as the
- * console, so it cannot be redirected).
+ * Output goes to fd 1, so the shell's classic redirection and pipelines
+ * (`ls > f`, `ls | cat`) work without any inherited-fd convention.
  */
 #include <unistd.h>
 #include <fcntl.h>
@@ -11,43 +10,36 @@
 #define ARG_STORE 512
 #define ARG_MAX   33
 
-static int handle_at(int slot);
-
 /*
  * The shell passes the argument vector over fd 7 because i386 execve()
  * ignores argv.  When fd 7 is open, read the NUL-separated strings and
- * rebuild argc/argv; otherwise validate the real argv (which may be
- * garbage on i386 when the channel is absent).
+ * rebuild argc/argv; otherwise use the real argv.
  */
 static void resolve_args(int argc, char **argv, int *out_argc, char ***out_argv,
                          char *store, int storecap, char **vec, int maxvec)
 {
-    {
-        int h = handle_at(7);
+    if (fcntl(7, F_GETFD, 0) >= 0) {
+        int n = 0;
+        int r;
+        int count = 0;
+        int i = 0;
 
-        if (h >= 0) {
-            int n = 0;
-            int r;
-            int count = 0;
-            int i = 0;
+        while (n < storecap - 1 &&
+               (r = read(7, store + n, storecap - 1 - n)) > 0)
+            n += r;
+        store[n] = '\0';
+        close(7);
 
-            while (n < storecap - 1 &&
-                   (r = read(h, store + n, storecap - 1 - n)) > 0)
-                n += r;
-            store[n] = '\0';
-            close(h);
-
-            while (i < n && count < maxvec - 1) {
-                vec[count++] = &store[i];
-                while (i < n && store[i])
-                    i++;
+        while (i < n && count < maxvec - 1) {
+            vec[count++] = &store[i];
+            while (i < n && store[i])
                 i++;
-            }
-            vec[count] = 0;
-            *out_argc = count;
-            *out_argv = vec;
-            return;
+            i++;
         }
+        vec[count] = 0;
+        *out_argc = count;
+        *out_argv = vec;
+        return;
     }
 
     if (!argv || argc < 0 || argc > 32) {
@@ -56,25 +48,6 @@ static void resolve_args(int argc, char **argv, int *out_argc, char ***out_argv,
     }
     *out_argc = argc;
     *out_argv = argv;
-}
-
-/* Handles embed a slot generation, so scan for the valid handle at a slot. */
-static int handle_at(int slot)
-{
-    for (int gen = 1; gen < 512; gen++) {
-        int h = (gen << 16) | slot;
-
-        if (fcntl(h, F_GETFD, 0) >= 0)
-            return h;
-    }
-    return -1;
-}
-
-static int out_fd(void)
-{
-    int h = handle_at(3);
-
-    return h >= 0 ? h : 1;
 }
 
 static void put(int fd, const char *s)
@@ -136,7 +109,7 @@ int main(int argc, char *argv[])
 {
     char store[ARG_STORE];
     char *vec[ARG_MAX];
-    const int out = out_fd();
+    const int out = 1;
     int status = 0;
 
     resolve_args(argc, argv, &argc, &argv, store, sizeof(store), vec, ARG_MAX);
