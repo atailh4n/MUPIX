@@ -15,8 +15,8 @@
  * hart's descriptor into another.
  *
  * Only fields the generic kernel (scheduler, PMM, console) actually uses
- * are present; there is no TSS/GDT/page directory here because riscv64
- * has a single kernel address space until user mode lands.
+ * are present.  page_dir/page_dir_phys mirror the Sv39 root currently in
+ * satp on this hart (the equivalent of i386's CR3 tracking).
  */
 
 #define MAX_CPUS 8
@@ -29,6 +29,14 @@ struct cpu
     uint32_t hartid;             /* hardware hart id (diagnostics) */
     volatile uint32_t online;
     uintptr_t kernel_stack_top;
+
+    /*
+     * Address space loaded in this hart's satp.  Page tables are shared
+     * through root entries 256..511 (the kernel half), so only the user
+     * half and the root frame differ between address spaces.
+     */
+    uint64_t *page_dir;
+    phys_addr_t page_dir_phys;
 
     /* ---- per-CPU scheduler state (kernel/mm/sched.c) ---- */
     struct sched_task *current;   /* running right now */

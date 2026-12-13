@@ -3,7 +3,9 @@
 #include <arch/console.h>
 #include <arch/fdt.h>
 #include <arch/paging.h>
+#include <arch/percpu.h>
 #include <arch/sbi.h>
+#include <kernel/pmm.h>
 
 /*
  * Sv39 paging for riscv64.
@@ -453,4 +455,189 @@ uintptr_t arch_kernel_phys_end(void)
 {
     return (uintptr_t)kernel_phys_base +
            ((uintptr_t)__kernel_end - (uintptr_t)__kernel_start);
+}
+
+/* ------------------------------------------------------------------ */
+/* User address spaces (R6a)                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Root index that separates the two Sv39 halves.  Everything below is
+ * user space, everything at or above is the shared kernel mapping
+ * (direct map at 256, kernel image at 510).
+ */
+#define USER_ROOT_ENTRIES 256
+
+/*
+ * Allocate one zeroed user page table from the PMM (the boot arena is
+ * gone by the time user address spaces exist) and return its physical
+ * address through @out_virt.
+ */
+static uint64_t user_table_alloc(uint64_t **out_virt)
+{
+    phys_addr_t pa = pmm_alloc();
+
+    if (!pa)
+        paging_panic("out of memory for user page tables");
+    *out_virt = table_at(pa);
+    memzero(*out_virt, PAGE_SIZE);
+    return (uint64_t)pa;
+}
+
+phys_addr_t paging_create_user_dir(void)
+{
+    phys_addr_t dir_pa = pmm_alloc();
+    uint64_t *dir;
+    uint64_t *kroot;
+
+    if (!dir_pa)
+        return 0;
+
+    dir = table_at(dir_pa);
+    memzero(dir, PAGE_SIZE);
+
+    /*
+     * The kernel half is shared, never copied: user address spaces only
+     * own root entries below USER_ROOT_ENTRIES.
+     */
+    kroot = table_at(root_pa);
+    for (uint64_t i = USER_ROOT_ENTRIES; i < 512; i++)
+        dir[i] = kroot[i];
+
+    return dir_pa;
+}
+
+void paging_destroy_dir(phys_addr_t dir_phys)
+{
+    uint64_t *dir;
+
+    if (!dir_phys)
+        return;
+
+    if ((uint64_t)dir_phys == root_pa)
+        paging_panic("refusing to destroy the kernel root");
+    if (this_cpu()->page_dir_phys == (uint64_t)dir_phys)
+        paging_panic("refusing to destroy the active directory");
+
+    dir = table_at(dir_phys);
+
+    /* Only the private lower half belongs to this address space. */
+    for (uint64_t i = 0; i < USER_ROOT_ENTRIES; i++)
+    {
+        uint64_t *l1;
+        uint64_t e = dir[i];
+
+        if (!(e & PTE_V))
+            continue;
+
+        /* A 1 GiB user leaf would own the frame directly. */
+        if (e & (PTE_R | PTE_W | PTE_X))
+        {
+            pmm_free(PTE_PA(e));
+            dir[i] = 0;
+            continue;
+        }
+
+        l1 = table_at(PTE_PA(e));
+        for (uint64_t j = 0; j < 512; j++)
+        {
+            uint64_t *l0;
+            uint64_t e1 = l1[j];
+
+            if (!(e1 & PTE_V))
+                continue;
+
+            /* A 2 MiB user leaf would own the frame directly. */
+            if (e1 & (PTE_R | PTE_W | PTE_X))
+            {
+                pmm_free(PTE_PA(e1));
+                l1[j] = 0;
+                continue;
+            }
+
+            l0 = table_at(PTE_PA(e1));
+            for (uint64_t k = 0; k < 512; k++)
+            {
+                if (l0[k] & PTE_V)
+                    pmm_free(PTE_PA(l0[k]));
+            }
+
+            pmm_free(PTE_PA(e1));
+            l1[j] = 0;
+        }
+
+        pmm_free(PTE_PA(e));
+        dir[i] = 0;
+    }
+
+    pmm_free(dir_phys);
+}
+
+void paging_switch(phys_addr_t dir_phys)
+{
+    struct cpu *cpu = this_cpu();
+    uint64_t target = dir_phys ? (uint64_t)dir_phys : root_pa;
+
+    if (cpu->page_dir_phys == target && cpu->page_dir == table_at(target))
+        return;
+
+    cpu->page_dir = table_at(target);
+    cpu->page_dir_phys = target;
+
+    asm volatile("csrw satp, %0" : : "r"(SATP_SV39 | (target >> 12)) : "memory");
+    tlb_flush();
+}
+
+void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
+{
+    struct cpu *cpu = this_cpu();
+    uint64_t *l2 = cpu->page_dir;
+    uint64_t *l1;
+    uint64_t *l0;
+    uint64_t e;
+
+    if (!l2)
+        paging_panic("map_user_page: no user address space active");
+    if (vaddr >= USER_TOP)
+        paging_panic("map_user_page: address in the kernel half");
+
+    /* W implies R on RISC-V. */
+    if ((flags & PTE_W) && !(flags & PTE_R))
+        flags |= PTE_R;
+
+    e = l2[L2_INDEX(vaddr)];
+    if (!(e & PTE_V))
+    {
+        uint64_t pa = user_table_alloc(&l1);
+        l2[L2_INDEX(vaddr)] = make_pte(pa, PTE_V);
+    }
+    else
+    {
+        if (e & (PTE_R | PTE_W | PTE_X))
+            paging_panic("user address already mapped by a larger page");
+        l1 = table_at(PTE_PA(e));
+    }
+
+    e = l1[L1_INDEX(vaddr)];
+    if (!(e & PTE_V))
+    {
+        uint64_t pa = user_table_alloc(&l0);
+        l1[L1_INDEX(vaddr)] = make_pte(pa, PTE_V);
+    }
+    else
+    {
+        if (e & (PTE_R | PTE_W | PTE_X))
+            paging_panic("user address already mapped by a megapage");
+        l0 = table_at(PTE_PA(e));
+    }
+
+    if (l0[L0_INDEX(vaddr)] & PTE_V)
+        paging_panic("user page mapped twice");
+
+    /*
+     * Non-leaf entries carry V only (U is reserved there); the leaf gets
+     * U plus A/D, which the kernel sets in software (see the top comment).
+     */
+    l0[L0_INDEX(vaddr)] = make_pte(paddr, flags | PTE_V | PTE_U | PTE_A | PTE_D);
+    tlb_flush();
 }

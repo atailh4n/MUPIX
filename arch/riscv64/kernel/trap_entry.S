@@ -1,33 +1,82 @@
 #include <arch/trap.h>
 
 /*
- * Supervisor trap entry.
+ * Supervisor trap entry / exit.
  *
  * stvec is programmed in direct mode (low two bits zero), so this must
  * be 4-byte aligned.  Every GPR except x0 is saved, then the four CSRs,
  * then C runs with a pointer to the frame.  sret restores sepc and
  * sstatus from the frame.
  *
- * R2 has no user mode, so traps always come from S-mode and the kernel
- * stack is already the right stack.  R3 (user mode) must add the
- * sscratch stack swap here: user traps arrive on the user stack, and
- * the kernel stack pointer would be exchanged with sscratch before the
- * frame is pushed (and sscratch restored on the way out).
+ * sscratch invariant
+ * ------------------
+ *  - In U-mode sscratch holds this task's kernel stack pointer.
+ *  - In S-mode sscratch is ZERO (except for the few instructions just
+ *    before sret to U-mode).
+ *
+ * Why zero and not SPP?
+ * ---------------------
+ * Deciding "did this trap come from U or S?" normally reads sstatus.SPP,
+ * but doing that needs a scratch GPR, and every GPR still holds a live
+ * user value at that point (clobbering one would need a stack to save it
+ * on -- which is exactly what we do not have yet in the U case).
+ * Instead the swap itself is the test, exactly like Linux's RISC-V entry:
+ *
+ *     csrrw t0, sscratch, t0     # t0 <- sscratch, sscratch <- old t0
+ *     bnez  t0, from_u
+ *
+ * From U, sscratch is the (non-zero) kernel stack pointer, so t0 becomes
+ * that pointer and the user t0 is safe in sscratch.  From S, sscratch is
+ * zero, so t0 becomes zero and the swap is undone immediately -- no GPR
+ * value is ever lost.  SPP is still what the C handler uses (it is saved
+ * in the frame) to decide user vs kernel semantics.
+ *
+ * The frame is 16-byte aligned: kernel stack tops are 16-byte aligned
+ * and TF_SIZE is a multiple of 16.
+ *
+ * tp is the per-CPU pointer in S-mode (arch/percpu.h).  U-mode owns tp,
+ * so a U trap saves it in the frame and reloads the boot hart's CPU
+ * descriptor.  Only one hart runs the kernel in this bring-up (the
+ * secondaries are parked in head.S), so &cpus[0] is the running CPU.
  */
 
     .section .text
     .globl trap_entry
     .balign 4
 trap_entry:
-    addi    sp, sp, -TF_SIZE
+    csrrw   t0, sscratch, t0
+    bnez    t0, .Lfrom_u
 
-    sd      x1, TF_RA(sp)
-    /* x2 is reconstructed on return; record the pre-trap value. */
+    /* ---- from S-mode: undo the probe swap, t0 is intact ---- */
+    csrrw   t0, sscratch, t0
+    addi    sp, sp, -TF_SIZE
+    sd      x5, TF_T0(sp)
+    sd      x4, TF_TP(sp)
     addi    t0, sp, TF_SIZE
     sd      t0, TF_SP(sp)
+    j       .Lsave
+
+.Lfrom_u:
+    /*
+     * t0 = kernel stack pointer, sscratch = user t0, sp = user sp.
+     * Park the user sp just below the stack top (the slot is reused for
+     * stval once it has been moved into the frame), then switch stacks.
+     */
+    sd      sp, -8(t0)
+    mv      sp, t0
+    addi    sp, sp, -TF_SIZE
+
+    ld      t0, TF_SIZE-8(sp)       /* parked user sp */
+    sd      t0, TF_SP(sp)
+    sd      x4, TF_TP(sp)           /* user tp */
+    csrr    t0, sscratch            /* user t0 */
+    sd      t0, TF_T0(sp)
+    csrw    sscratch, zero         /* canonical while in S-mode */
+    la      tp, cpus               /* kernel tp = &cpus[0] */
+
+.Lsave:
+    sd      x1, TF_RA(sp)
     sd      x3, TF_GP(sp)
-    sd      x4, TF_TP(sp)
-    sd      x5, TF_T0(sp)
     sd      x6, TF_T1(sp)
     sd      x7, TF_T2(sp)
     sd      x8, TF_S0(sp)
@@ -71,9 +120,52 @@ trap_entry:
     /* The handler may have advanced sepc (breakpoint, ecall, probe). */
     ld      t0, TF_SEPC(sp)
     csrw    sepc, t0
-    ld      t0, TF_SSTATUS(sp)
-    csrw    sstatus, t0
+    ld      t1, TF_SSTATUS(sp)
+    csrw    sstatus, t1
+    andi    t1, t1, 0x100          /* SSTATUS_SPP */
+    bnez    t1, .Lreturn_s
 
+    /* ---- return to U-mode ---- */
+    ld      x1, TF_RA(sp)
+    ld      x3, TF_GP(sp)
+    ld      x4, TF_TP(sp)
+    ld      x6, TF_T1(sp)
+    ld      x7, TF_T2(sp)
+    ld      x8, TF_S0(sp)
+    ld      x9, TF_S1(sp)
+    ld      x10, TF_A0(sp)
+    ld      x11, TF_A1(sp)
+    ld      x12, TF_A2(sp)
+    ld      x13, TF_A3(sp)
+    ld      x14, TF_A4(sp)
+    ld      x15, TF_A5(sp)
+    ld      x16, TF_A6(sp)
+    ld      x17, TF_A7(sp)
+    ld      x18, TF_S2(sp)
+    ld      x19, TF_S3(sp)
+    ld      x20, TF_S4(sp)
+    ld      x21, TF_S5(sp)
+    ld      x22, TF_S6(sp)
+    ld      x23, TF_S7(sp)
+    ld      x24, TF_S8(sp)
+    ld      x25, TF_S9(sp)
+    ld      x26, TF_S10(sp)
+    ld      x27, TF_S11(sp)
+    ld      x28, TF_T3(sp)
+    ld      x29, TF_T4(sp)
+    ld      x30, TF_T5(sp)
+    ld      x31, TF_T6(sp)
+
+    /* t0 is the last GPR: stage the user sp in sscratch, restore t0,
+     * drop the frame, then swap sp/sscratch back. */
+    ld      t0, TF_SP(sp)
+    csrw    sscratch, t0
+    ld      t0, TF_T0(sp)
+    addi    sp, sp, TF_SIZE
+    csrrw   sp, sscratch, sp        /* sp = user sp, sscratch = kernel sp */
+    sret
+
+.Lreturn_s:
     ld      x1, TF_RA(sp)
     ld      x3, TF_GP(sp)
     ld      x4, TF_TP(sp)
@@ -108,6 +200,34 @@ trap_entry:
     /* Restores x2 exactly: it was sp + TF_SIZE at entry. */
     addi    sp, sp, TF_SIZE
     sret
+
+/*
+ * arch_enter_user(entry, user_sp, kernel_sp)
+ *
+ * First entry into U-mode from a kernel task.  sstatus is set to
+ * SPP=0 (sret goes to U), SPIE=1 (interrupts enabled after sret),
+ * SIE=0 (no S interrupt between here and sret) and SUM=0.
+ */
+    .globl arch_enter_user
+    .type arch_enter_user, @function
+arch_enter_user:
+    /* No interrupt may land between here and sret: sscratch and sp are
+     * only valid for U-mode once the setup below is complete. */
+    li      t1, 0x2                /* SIE */
+    csrrc   zero, sstatus, t1
+
+    csrw    sscratch, a2
+    csrw    sepc, a0
+    mv      sp, a1
+
+    /* Clear SPP and SUM, then set SPIE. */
+    li      t1, 0x40100            /* SPP | SUM */
+    csrrc   zero, sstatus, t1
+    li      t1, 0x20               /* SPIE */
+    csrs    sstatus, t1
+
+    sret
+    .size arch_enter_user, . - arch_enter_user
 
 /*
  * Deliberate breakpoint used by the trap demo.  Keeping it a named

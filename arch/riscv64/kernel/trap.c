@@ -3,6 +3,8 @@
 #include <arch/sbi.h>
 #include <arch/trap.h>
 #include <arch/timer.h>
+#include <arch/user.h>
+#include <kernel/panic.h>
 
 extern void trap_entry(void);
 extern uint64_t boot_hartid;
@@ -25,7 +27,8 @@ static const char *exception_name(uint64_t code)
     case EXC_LOAD_FAULT:             return "load access fault";
     case EXC_STORE_MISALIGNED:       return "store address misaligned";
     case EXC_STORE_FAULT:            return "store access fault";
-    case EXC_ECALL_S:                return "ecall from S-mode";
+    case EXC_ECALL_U:               return "ecall from U-mode";
+    case EXC_ECALL_S:               return "ecall from S-mode";
     case EXC_INSTRUCTION_PAGE_FAULT: return "instruction page fault";
     case EXC_LOAD_PAGE_FAULT:        return "load page fault";
     case EXC_STORE_PAGE_FAULT:       return "store page fault";
@@ -38,8 +41,7 @@ static void print_trap(struct trap_frame *f)
     console_puts("[trap] hart ");
     console_putdec(boot_hartid);
     console_puts(", from ");
-    /* sstatus.SPP: 1 = trapped from S-mode, 0 = from U-mode.  Only
-     * S-mode traps exist until user mode lands in R3. */
+    /* sstatus.SPP: 1 = trapped from S-mode, 0 = from U-mode. */
     console_puts((f->sstatus & SSTATUS_SPP) ? "S-mode" : "U-mode");
     console_putc('\n');
 
@@ -62,6 +64,11 @@ static void print_trap(struct trap_frame *f)
     console_putc('\n');
 }
 
+static int from_user(struct trap_frame *f)
+{
+    return (f->sstatus & SSTATUS_SPP) == 0;
+}
+
 /*
  * Called from trap_entry with a fully saved frame on the kernel stack.
  * Interrupts are disabled here (sstatus.SIE is cleared on trap entry)
@@ -71,6 +78,7 @@ void trap_handler(struct trap_frame *f)
 {
     uint64_t cause = f->scause;
     uint64_t code = SCAUSE_CODE(cause);
+    int user = from_user(f);
 
     if (cause & SCAUSE_INTERRUPT)
     {
@@ -85,10 +93,33 @@ void trap_handler(struct trap_frame *f)
         sbi_shutdown();
     }
 
+    if (user)
+    {
+        switch (code)
+        {
+        case EXC_ECALL_U:
+            /* Temporary R6a dispatcher; R6b replaces it. */
+            user_syscall(f);
+            return;
+
+        case EXC_INSTRUCTION_PAGE_FAULT:
+        case EXC_LOAD_PAGE_FAULT:
+        case EXC_STORE_PAGE_FAULT:
+            /* A user fault kills only that task; the kernel keeps running. */
+            user_task_abort(code, f->sepc, f->stval);
+
+        default:
+            /*
+             * Any other exception from U-mode (illegal instruction,
+             * misaligned access, ...) is equally fatal to that task.
+             */
+            user_task_abort(code, f->sepc, f->stval);
+        }
+    }
+
     switch (code)
     {
     case EXC_BREAKPOINT:
-    case EXC_ECALL_S:
     {
         /*
          * Recoverable: skip over the trapping instruction and return.
@@ -107,6 +138,20 @@ void trap_handler(struct trap_frame *f)
         f->sepc += len;
         return;
     }
+
+    case EXC_ECALL_S:
+        /* SBI ecalls go to M-mode; one reaching S-mode here is a kernel bug. */
+        print_trap(f);
+        panic("ecall from S-mode");
+        break;
+
+    case EXC_INSTRUCTION_PAGE_FAULT:
+    case EXC_LOAD_PAGE_FAULT:
+    case EXC_STORE_PAGE_FAULT:
+        /* Only U-mode faults are recoverable; in the kernel they are fatal. */
+        print_trap(f);
+        panic("page fault from S-mode");
+        break;
 
     case EXC_ILLEGAL_INSTRUCTION:
         /* The only legal-instruction probe we run is rdtime. */

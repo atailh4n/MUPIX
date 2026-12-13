@@ -15,9 +15,11 @@ void switch_to_task(uintptr_t *old_sp, uintptr_t new_sp);
 
 /*
  * Trap-stack hook.  On i386 this programs TSS.esp0 so a ring-3 trap has a
- * kernel stack.  riscv64 has no user mode yet: traps from S-mode already
- * run on the kernel stack, so this is deliberately a no-op.  It becomes
- * real when user mode lands (sscratch-based stack swap).
+ * kernel stack.  riscv64 does not need it here: sscratch is loaded with
+ * the kernel stack pointer by arch_enter_user() and by the trap return
+ * path exactly when control leaves for U-mode, and is zero while in
+ * S-mode (see the invariant in trap_entry.S).  Writing it on every
+ * scheduler switch would break traps taken from S-mode tasks.
  */
 static inline void tss_set_stack(uintptr_t stack)
 {

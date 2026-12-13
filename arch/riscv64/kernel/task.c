@@ -13,9 +13,8 @@
  *
  * This is the kernel-only subset of the i386 task.c: create a task,
  * bootstrap it on first switch, yield and exit, plus the on-demand
- * handle table the fd layer needs.  There is no user mode and no address
- * space on riscv64 yet (R6 adds those), so nothing here touches a trap
- * frame.
+ * handle table the fd layer needs.  U-mode entry and user address spaces
+ * live in user.c (R6a); nothing here touches a trap frame.
  */
 
 void task_bootstrap(void)
@@ -52,7 +51,15 @@ void task_create(void (*entry)(void))
     task->entry = entry;
     task->page_dir = 0; /* kernel address space */
     task->stack_base = (uintptr_t)stack;
-    task->kernel_stack_top = (uintptr_t)stack + TASK_KERNEL_STACK_SIZE;
+
+    /*
+     * The trap frame is TF_SIZE below kernel_stack_top, so the top must
+     * be 16-byte aligned for the RISC-V ABI (kmalloc only guarantees
+     * 4-byte alignment).  stack_base stays the original pointer for
+     * kfree().
+     */
+    task->kernel_stack_top =
+        ((uintptr_t)stack + TASK_KERNEL_STACK_SIZE) & ~(uintptr_t)15;
 
     /*
      * First-switch stack image, matching switch.S: 13 slots, ra last

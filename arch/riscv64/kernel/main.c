@@ -9,6 +9,7 @@
 #include <arch/sbi.h>
 #include <arch/timer.h>
 #include <arch/trap.h>
+#include <arch/user.h>
 #include <arch/virtio_blk.h>
 #include <kernel/block.h>
 #include <kernel/console.h>
@@ -225,33 +226,7 @@ static uint64_t read_timebase(void)
 /* Kernel tasks                                                        */
 /* ------------------------------------------------------------------ */
 
-static volatile int demo_done;
 static int idle_printed;
-
-/*
- * A demo kernel task: proves preemption, sleep/wake and context switches
- * between this task and the idle task.  It never exits (sched_exit would
- * leave no runnable task), it sleeps forever once done.
- */
-static void demo_task(void)
-{
-    sched_task_t *self = sched_get_current();
-
-    console_puts("[demo] kernel task running, pid ");
-    console_putdec(self ? self->pid : 0);
-    console_puts("\n");
-
-    sched_sleep(3);
-    console_puts("[demo] woke from sleep\n");
-
-    sched_sleep(2);
-    console_puts("[demo] second wake\n");
-
-    demo_done = 1;
-    console_puts("[demo] done; sleeping forever\n");
-    for (;;)
-        sched_sleep(100);
-}
 
 /* ------------------------------------------------------------------ */
 /* Boot mounts and VFS self-test                                       */
@@ -450,6 +425,10 @@ static void higher_half_main(void)
     /* tp = &cpus[0] (the boot hart is CPU index 0). */
     percpu_init((uint32_t)boot_hartid);
 
+    /* The final Sv39 root is already active (paging_init ran earlier). */
+    this_cpu()->page_dir = (uint64_t *)phys_to_virt(paging_root_pa());
+    this_cpu()->page_dir_phys = paging_root_pa();
+
     /* The boot flow becomes CPU 0's idle task; its stack top is here. */
     uintptr_t sp;
     asm volatile("mv %0, sp" : "=r"(sp));
@@ -515,14 +494,21 @@ static void higher_half_main(void)
      * handle table, so the self-test runs after sched_init(). */
     vfs_self_test();
 
-    task_create(demo_task);
+    /*
+     * R6a demos: one task runs the hello user program, one runs a program
+     * that faults on an unmapped address.  Both enter U-mode and are torn
+     * down by the trap path (exit/fault), leaving the idle task running.
+     */
+    task_create(user_demo_task);
+    task_create(user_fault_task);
 
     timer_init(read_timebase());
     timer_enable();
 
     /*
-     * Idle loop.  Nothing else runs on this hart once the demo task is
-     * asleep; wait for a couple of printed timer ticks and shut down.
+     * Idle loop.  It runs whenever both user demos are preempted, blocked
+     * or have been torn down; once both have finished (exit and fault)
+     * and a few timer ticks have been observed, shut down.
      */
     for (;;)
     {
@@ -534,9 +520,17 @@ static void higher_half_main(void)
             idle_printed = 1;
         }
 
-        if (demo_done && sched_get_ticks() >= 20)
+        if (user_demo_done && user_fault_done && sched_get_ticks() >= 20)
         {
-            console_puts("[main] demo finished at tick ");
+            /* Reap both zombies (frees their address spaces and stacks). */
+            int status;
+            int reaped = 0;
+            while (sched_wait_child(&status) >= 0)
+                reaped++;
+
+            console_puts("[main] reaped ");
+            console_putdec((uint64_t)reaped);
+            console_puts(" user task(s), finished at tick ");
             console_putdec(sched_get_ticks());
             console_puts(", shutting down\n");
             sbi_shutdown();

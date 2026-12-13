@@ -2,6 +2,7 @@
 #define __ARCH_RISCV64_PAGING_H
 
 #include <stdint.h>
+#include <kernel/types.h>
 
 /*
  * Sv39 virtual layout (39-bit virtual addresses, 4 KiB granules).
@@ -81,24 +82,65 @@ uint64_t paging_table_pages(void);
 uint64_t paging_arena_used_end(void);
 
 /*
- * Address-space switch.  riscv64 has a single kernel address space (no
- * user mode yet), so this is a no-op until R6 introduces per-task
- * directories; the scheduler still calls it so the interface is the same
- * as i386.
+ * User address space.
+ *
+ * Sv39 virtual addresses are 39-bit and sign-extended.  The lower
+ * canonical half is [0, 0x4000000000) (root index 0..255): user space.
+ * The upper half (root index 256..511) holds the direct map and the
+ * kernel image.  A user address space is a private Sv39 root whose
+ * entries 256..511 are copied from the kernel root and whose entries
+ * 0..255 are private.
  */
-static inline void paging_switch(uintptr_t dir_phys)
-{
-    (void)dir_phys;
-}
+#define USER_TOP 0x4000000000ULL
 
 /*
- * No user address spaces exist on riscv64 yet (R6), so there is nothing
- * to destroy.  The declaration is needed by the generic scheduler's reap
- * path, which is unreachable without user tasks.
+ * Leaf permission bits accepted by map_user_page().  The implementation
+ * always adds V, U, A and D (and R when W is requested, as the ISA
+ * requires).
  */
-static inline void paging_destroy_dir(uintptr_t dir_phys)
-{
-    (void)dir_phys;
-}
+#define PAGING_PAGE_R (1ULL << 1)
+#define PAGING_PAGE_W (1ULL << 2)
+#define PAGING_PAGE_X (1ULL << 3)
+
+/*
+ * paging_switch - Load an address space
+ * @dir_phys: Sv39 root physical address, or 0 for the kernel root
+ *
+ * Writes satp and flushes the TLB (sfence.vma), and keeps this CPU's
+ * page_dir/page_dir_phys fields in sync.  Skips both when the target is
+ * already active on this CPU.
+ */
+void paging_switch(phys_addr_t dir_phys);
+
+/*
+ * paging_create_user_dir - Allocate a fresh user address space
+ *
+ * Returns the physical address of a zeroed Sv39 root whose upper half is
+ * shared with the kernel root, or 0 on failure.
+ */
+phys_addr_t paging_create_user_dir(void);
+
+/*
+ * paging_destroy_dir - Free a user address space
+ * @dir_phys: Root from paging_create_user_dir()
+ *
+ * Frees every user page table and user frame reachable from root
+ * entries 0..255, then the root frame itself.  Never touches the shared
+ * kernel half.  A no-op for 0 (the kernel address space); refuses to
+ * destroy the kernel root or the currently active directory.
+ */
+void paging_destroy_dir(phys_addr_t dir_phys);
+
+/*
+ * map_user_page - Map one U=1 page in the active address space
+ * @vaddr: user virtual address (must be below USER_TOP)
+ * @paddr: physical frame
+ * @flags: PAGING_PAGE_R/W/X
+ *
+ * Allocates the missing intermediate tables from the PMM and installs a
+ * leaf PTE with U, V, A and D set.  The caller must have switched to the
+ * target address space first (paging_switch).
+ */
+void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags);
 
 #endif /* __ARCH_RISCV64_PAGING_H */

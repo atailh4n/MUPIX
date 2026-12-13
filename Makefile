@@ -79,6 +79,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/percpu.o \
 	arch/riscv64/kernel/switch.o \
 	arch/riscv64/kernel/task.o \
+	arch/riscv64/kernel/user.o \
 	arch/riscv64/kernel/panic.o \
 	arch/riscv64/kernel/sbi.o \
 	arch/riscv64/kernel/fdt.o \
@@ -169,8 +170,16 @@ R64_INITRD_IMG     = $(R64_INITRD_DIR)/mupixfs.img
 R64_INITRD_SRC     = $(BARCH)/embedded_initrd.c
 R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
 
+# riscv64 user-mode demos (R6a).  Each .S is assembled by the generic .S
+# rule, linked at the fixed user code VA, flattened with objcopy and
+# embedded as a const array; the kernel copies it into the user code page
+# (see arch/riscv64/include/arch/user.h).
+R64_USER_DIR       = $(BARCH)/user
+R64_USER_HELLO_OBJ = $(R64_USER_DIR)/hello_blob.o
+R64_USER_FAULT_OBJ = $(R64_USER_DIR)/fault_blob.o
+
 ifeq ($(ARCH),riscv64)
-BUILD_OBJS += $(R64_INITRD_OBJ)
+BUILD_OBJS += $(R64_INITRD_OBJ) $(R64_USER_HELLO_OBJ) $(R64_USER_FAULT_OBJ)
 endif
 
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
@@ -233,6 +242,42 @@ $(R64_INITRD_SRC): $(R64_INITRD_IMG)
 		-e 's/^unsigned int .*_len =/const unsigned int embedded_initrd_len =/' > $@
 
 $(R64_INITRD_OBJ): $(R64_INITRD_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# riscv64 user demo pipeline: .S -> .o (generic rule) -> ELF at the user
+# VA -> raw binary -> C array.
+$(R64_USER_DIR)/hello.elf: $(BARCH)/arch/riscv64/user/hello.o
+	@mkdir -p $(dir $@)
+	$(LD) -m elf64lriscv -Ttext=0x10000 -o $@ $<
+
+$(R64_USER_DIR)/hello.bin: $(R64_USER_DIR)/hello.elf
+	llvm-objcopy -O binary $< $@
+
+$(R64_USER_DIR)/hello_blob.c: $(R64_USER_DIR)/hello.bin
+	@mkdir -p $(dir $@)
+	@xxd -i $< | sed \
+		-e 's/^unsigned char .*\[\] =/const unsigned char user_hello_blob[] __attribute__((aligned(16))) =/' \
+		-e 's/^unsigned int .*_len =/const unsigned int user_hello_blob_len =/' > $@
+
+$(R64_USER_HELLO_OBJ): $(R64_USER_DIR)/hello_blob.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(R64_USER_DIR)/fault.elf: $(BARCH)/arch/riscv64/user/fault.o
+	@mkdir -p $(dir $@)
+	$(LD) -m elf64lriscv -Ttext=0x10000 -o $@ $<
+
+$(R64_USER_DIR)/fault.bin: $(R64_USER_DIR)/fault.elf
+	llvm-objcopy -O binary $< $@
+
+$(R64_USER_DIR)/fault_blob.c: $(R64_USER_DIR)/fault.bin
+	@mkdir -p $(dir $@)
+	@xxd -i $< | sed \
+		-e 's/^unsigned char .*\[\] =/const unsigned char user_fault_blob[] __attribute__((aligned(16))) =/' \
+		-e 's/^unsigned int .*_len =/const unsigned int user_fault_blob_len =/' > $@
+
+$(R64_USER_FAULT_OBJ): $(R64_USER_DIR)/fault_blob.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

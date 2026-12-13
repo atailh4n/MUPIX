@@ -80,9 +80,11 @@ _Static_assert(__builtin_offsetof(struct trap_frame, scause) == TF_SCAUSE,
 _Static_assert(__builtin_offsetof(struct trap_frame, stval) == TF_STVAL,
                "TF_STVAL out of sync with struct trap_frame");
 
-/* sstatus bits used by the trap code. */
-#define SSTATUS_SIE (1ULL << 1)
-#define SSTATUS_SPP (1ULL << 8)
+/* sstatus bits used by the trap and user-entry code. */
+#define SSTATUS_SIE  (1ULL << 1)
+#define SSTATUS_SPIE (1ULL << 5)
+#define SSTATUS_SPP  (1ULL << 8)
+#define SSTATUS_SUM  (1ULL << 18)
 
 /* scause: interrupt bit and the exception/interrupt codes we handle. */
 #define SCAUSE_INTERRUPT (1ULL << 63)
@@ -96,6 +98,7 @@ _Static_assert(__builtin_offsetof(struct trap_frame, stval) == TF_STVAL,
 #define EXC_LOAD_FAULT            5
 #define EXC_STORE_MISALIGNED       6
 #define EXC_STORE_FAULT           7
+#define EXC_ECALL_U               8
 #define EXC_ECALL_S               9
 #define EXC_INSTRUCTION_PAGE_FAULT 12
 #define EXC_LOAD_PAGE_FAULT       13
