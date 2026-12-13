@@ -295,6 +295,31 @@ iso:
 	@exit 1
 endif
 
+# Raw FAT32 disk image, for testing /disk or as a data disk.
+# Host tools: mkfs.fat (dosfstools) and mcopy (mtools).
+DISK_IMG = $(BARCH)/disk.img
+DISK_MB ?= 64
+
+disk: $(KERNEL_BIN) $(if $(filter i386,$(ARCH)),$(INITRD))
+	@mkdir -p $(BUILD_DIR)
+	@rm -f $(DISK_IMG)
+	@truncate -s $(DISK_MB)M $(DISK_IMG)
+	@mkfs.fat -F 32 $(DISK_IMG) >/dev/null
+	@mcopy -i $(DISK_IMG) $(KERNEL_BIN) ::/kernel.bin
+	@if [ "$(ARCH)" = "i386" ]; then mcopy -i $(DISK_IMG) $(INITRD) ::/mupixfs.img; fi
+	@echo "Created $(DISK_IMG) ($(DISK_MB) MiB, FAT32)"
+
+# i386 can use the disk today (/disk); riscv64 has no block driver yet.
+ifeq ($(ARCH),i386)
+run-disk: disk
+	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) \
+		-drive file=$(DISK_IMG),format=raw,if=ide \
+		-serial stdio -display none -no-reboot
+else
+run-disk: disk
+	@echo "run-disk: $(ARCH) has no block driver yet; the image is at $(DISK_IMG)"
+endif
+
 # Test targets
 test: test-build test-host
 
@@ -310,4 +335,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless iso test test-build test-host check
+.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check
