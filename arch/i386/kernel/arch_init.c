@@ -6,6 +6,7 @@
 #include <arch/multiboot.h>
 #include <arch/paging.h>
 #include <arch/ata.h>
+#include <arch/acpi.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/kmalloc.h>
@@ -55,6 +56,8 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     paging_init(&memmap);
 
     vm_init();
+
+    acpi_init();
 
     kmalloc_init(KMALLOC_DEFAULT_SIZE);
 

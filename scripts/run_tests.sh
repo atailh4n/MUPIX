@@ -45,6 +45,10 @@ echo "  Building test_vfs..."
 # arch/idt.h; the test provides a sched_get_current() stub.
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_vfs.c kernel/fs/vfs.c -o "$BUILD_DIR/test_vfs"
 
+# Test 9: ACPI \_S5 AML parser (pure function, no arch dependencies)
+echo "  Building test_acpi_aml..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_aml.c arch/i386/acpi/acpi_aml.c -o "$BUILD_DIR/test_acpi_aml"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -72,6 +76,7 @@ run_test "Object manager" "$BUILD_DIR/test_object"
 run_test "Block layer" "$BUILD_DIR/test_block"
 run_test "FAT32" "$BUILD_DIR/test_fat32"
 run_test "VFS" "$BUILD_DIR/test_vfs"
+run_test "ACPI AML" "$BUILD_DIR/test_acpi_aml"
 
 echo ""
 echo "================"

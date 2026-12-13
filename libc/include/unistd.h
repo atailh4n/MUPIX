@@ -65,4 +65,6 @@ int getuid(void);
 int getgid(void);
 int setuid(int uid);
 int setgid(int gid);
+/* Power off (ACPI \_S5).  Returns only if the platform cannot shut down. */
+int shutdown(void);
 #endif

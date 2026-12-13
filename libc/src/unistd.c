@@ -139,3 +139,8 @@ int setgid(int gid)
 {
     return syscall(26, (uint32_t)gid, 0, 0);
 }
+
+int shutdown(void)
+{
+    return syscall(27, 0, 0, 0);
+}

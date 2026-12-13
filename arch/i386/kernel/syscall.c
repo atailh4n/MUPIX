@@ -16,6 +16,7 @@
 #include <kernel/elf.h>
 #include <kernel/panic.h>
 #include <arch/io.h>
+#include <arch/acpi.h>
 #include <kernel/task.h>
 
 
@@ -246,11 +247,27 @@ static void sys_sleep(struct regs *r)
  */
 static void sys_reboot(struct regs *r)
 {
+    (void)r;
     console_puts("System rebooting..."); console_putc('\n');
-    // Keyboard controller reboot
-    outb(0x64, 0xFE);
+    acpi_reboot();
+    /* acpi_reboot() never returns; keep a hard stop if it somehow does. */
     while (1)
         asm volatile("hlt");
+}
+
+/**
+ * sys_shutdown - Power the system off
+ *
+ * Returns -1 when the platform has no usable \_S5 package, so the shell
+ * can report it instead of hanging.
+ */
+static void sys_shutdown(struct regs *r)
+{
+    console_puts("System shutting down..."); console_putc('\n');
+    acpi_shutdown();
+
+    /* Only reached when \_S5 is missing or the platform ignored it. */
+    r->eax = -1;
 }
 
 /**
@@ -751,6 +768,7 @@ static syscall_ptr syscall_table[] = {
     sys_getgid,  // 24 - effective group id
     sys_setuid,  // 25 - set effective user id
     sys_setgid,  // 26 - set effective group id
+    sys_shutdown, // 27 - power off
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_ptr))

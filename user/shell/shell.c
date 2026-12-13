@@ -289,7 +289,7 @@ int main(int argc, char *argv[])
 
         if (strcmp(cmd, "help") == 0)
         {
-            printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, exit\n");
+            printf("Commands: help, version, printf, clear, ps, mem, dmesg, reboot, shutdown, exit\n");
             printf("          ls [path], cat <path>\n");
             printf("          mkdir <path>, rm <path>, touch <path>\n");
             printf("          echo <text> [> <path>], id\n");
@@ -334,6 +334,11 @@ int main(int argc, char *argv[])
             syscall(8, 30, 0, 0); // sleep
             syscall(9, 0, 0, 0);
             return 0;
+        }
+        else if (strcmp(cmd, "shutdown") == 0)
+        {
+            if (shutdown() < 0)
+                printf("shutdown: not supported on this platform\n");
         }
         else if (strcmp(cmd, "dmesg") == 0)
         {
