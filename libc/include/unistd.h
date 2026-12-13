@@ -67,4 +67,13 @@ int setuid(int uid);
 int setgid(int gid);
 /* Power off (ACPI \_S5).  Returns only if the platform cannot shut down. */
 int shutdown(void);
+/*
+ * IPC-1: synchronous endpoints carrying four machine words.
+ * endpoint_create returns a descriptor (close it with close), send/recv
+ * return 0 or -1.  A blocked sender/receiver returns -1 if the endpoint
+ * is destroyed while it waits.
+ */
+int endpoint_create(void);
+int send(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
+int recv(int ep, uintptr_t buf[4]);
 #endif

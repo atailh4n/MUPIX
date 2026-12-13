@@ -8,6 +8,7 @@
 #include <kernel/config.h>
 #include <kernel/console.h>
 #include <kernel/fd.h>
+#include <kernel/ipc.h>
 #include <kernel/kmsg.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -729,6 +730,32 @@ static intptr_t sys_meminfo(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return 0;
 }
 
+/*
+ * IPC-1 syscalls.  send takes the endpoint and four message words:
+ * a0 = fd, a1..a4 = words (i386 ebx, ecx, edx, esi, edi).  recv takes
+ * a0 = fd, a1 = user buffer of four machine words.
+ */
+static intptr_t sys_endpoint_create(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                    uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return ipc_endpoint_create();
+}
+
+static intptr_t sys_send(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a5;
+    return ipc_send((int)a0, a1, a2, a3, a4);
+}
+
+static intptr_t sys_recv(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return ipc_recv((int)a0, (uintptr_t *)a1);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {
     NULL,           // 0  - invalid
@@ -759,6 +786,9 @@ static const syscall_fn_t syscall_table[] = {
     sys_setuid,     // 25 - set effective user id
     sys_setgid,     // 26 - set effective group id
     sys_shutdown,   // 27 - power off
+    sys_endpoint_create, // 28 - create an IPC endpoint
+    sys_send,       // 29 - send four words to an endpoint
+    sys_recv,       // 30 - receive four words from an endpoint
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

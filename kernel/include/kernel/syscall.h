@@ -49,6 +49,15 @@
 #define SYS_SETUID   25
 #define SYS_SETGID   26
 #define SYS_SHUTDOWN 27
+/*
+ * IPC-1 (kernel/ipc/ipc.c).  send carries five words on i386:
+ *   eax=29, ebx=endpoint fd, ecx/edx/esi/edi = m0..m3
+ *   recv: eax=30, ebx=endpoint fd, ecx=user buffer (4 machine words)
+ * On riscv64: a7=number, a0=fd, a1..a4 = words (send) / a1 = buffer (recv).
+ */
+#define SYS_ENDPOINT_CREATE 28
+#define SYS_SEND            29
+#define SYS_RECV            30
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

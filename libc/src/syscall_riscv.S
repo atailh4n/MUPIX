@@ -18,3 +18,23 @@ syscall:
     ecall
     ret
     .size syscall, . - syscall
+
+/*
+ * Five-argument form (IPC send): number plus five words, mapped onto the
+ * kernel ABI's a0..a4 argument registers.
+ *
+ * uintptr_t syscall5(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c,
+ *                    uintptr_t d, uintptr_t e);
+ */
+    .globl syscall5
+    .type syscall5, @function
+syscall5:
+    mv      a7, a0
+    mv      a0, a1
+    mv      a1, a2
+    mv      a2, a3
+    mv      a3, a4
+    mv      a4, a5
+    ecall
+    ret
+    .size syscall5, . - syscall5

@@ -138,6 +138,124 @@ static sched_task_t *take_next(struct cpu *self)
 }
 
 /* ------------------------------------------------------------------ */
+/* Wait queues                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The wait-queue list is protected by sched_state_lock (see sched.h).
+ * These helpers assume the caller holds it; the public wrappers take it.
+ */
+static void wq_append(wait_queue_t *wq, sched_task_t *t)
+{
+    t->wait_next = NULL;
+    t->wait_queue = wq;
+    if (wq->tail)
+        wq->tail->wait_next = t;
+    else
+        wq->head = t;
+    wq->tail = t;
+}
+
+/* Caller holds sched_state_lock. */
+static void wq_remove(wait_queue_t *wq, sched_task_t *t)
+{
+    sched_task_t **pp = &wq->head;
+    sched_task_t *prev = NULL;
+
+    while (*pp && *pp != t)
+    {
+        prev = *pp;
+        pp = &(*pp)->wait_next;
+    }
+    if (!*pp)
+        return;
+
+    *pp = t->wait_next;
+    if (wq->tail == t)
+        wq->tail = prev;
+    t->wait_next = NULL;
+    t->wait_queue = NULL;
+}
+
+void sched_block_prepare(wait_queue_t *wq)
+{
+    sched_task_t *cur = this_cpu()->current;
+    uint32_t flags;
+
+    if (!cur || !wq)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    cur->ipc_status = 0;
+    cur->state = TASK_BLOCKED;
+    wq_append(wq, cur);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+int sched_block_finish(void)
+{
+    sched_task_t *cur = this_cpu()->current;
+
+    /*
+     * The caller has already released its condition lock.  A waker may
+     * have run in between and set ipc_status / moved us back to READY;
+     * sched_schedule() handles that (it only marks a RUNNING task READY).
+     */
+    sched_schedule();
+    return cur ? (int)cur->ipc_status : -1;
+}
+
+int sched_block_on(wait_queue_t *wq)
+{
+    sched_block_prepare(wq);
+    return sched_block_finish();
+}
+
+sched_task_t *sched_wq_pop(wait_queue_t *wq)
+{
+    sched_task_t *t;
+    uint32_t flags;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    t = wq->head;
+    if (t)
+    {
+        wq->head = t->wait_next;
+        if (!wq->head)
+            wq->tail = NULL;
+        t->wait_next = NULL;
+        t->wait_queue = NULL;
+    }
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return t;
+}
+
+void sched_wake(sched_task_t *t, int status)
+{
+    uint32_t flags;
+
+    if (!t)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    t->ipc_status = (uint32_t)status;
+
+    if (t->state == TASK_BLOCKED)
+        t->state = TASK_READY;
+
+    /*
+     * A task still on a CPU is enqueued by sched_finish_switch() once it
+     * has actually switched away; enqueueing it now would let another CPU
+     * run it twice.
+     */
+    if (t->state == TASK_READY && t->on_cpu == 0)
+        enqueue_on(pick_cpu(), t);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+/* ------------------------------------------------------------------ */
 /* Init                                                                */
 /* ------------------------------------------------------------------ */
 
@@ -493,6 +611,15 @@ void sched_exit(int status)
 
     uint32_t flags;
     spin_lock_irqsave(&sched_state_lock, &flags);
+
+    /*
+     * Never leave a dead task linked in a wait queue: a waker would pop
+     * it and wake a zombie.  A task normally exits RUNNING, but this also
+     * covers a task killed while blocked (no kill exists yet).
+     */
+    if (cur->wait_queue && cur->state == TASK_BLOCKED)
+        wq_remove(cur->wait_queue, cur);
+
     cur->exit_status = status;
     cur->has_exited = 1;
     cur->state = TASK_ZOMBIE;

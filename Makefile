@@ -104,6 +104,7 @@ KERNEL_OBJS = \
 	kernel/mm/vm.o \
 	kernel/mm/sched.o \
 	kernel/object/object.o \
+	kernel/ipc/ipc.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \
@@ -126,6 +127,7 @@ KERNEL_OBJS = \
 	kernel/mm/kmalloc.o \
 	kernel/mm/sched.o \
 	kernel/object/object.o \
+	kernel/ipc/ipc.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \

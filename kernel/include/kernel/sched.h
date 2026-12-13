@@ -30,6 +30,29 @@ typedef enum
 struct object_handle_table;
 
 /*
+ * Wait queue: a FIFO of blocked tasks (kernel/include/kernel/sched.h).
+ *
+ * LOCKING: the list itself (head/tail and every task's wait_next) is
+ * protected by sched_state_lock, exactly like the run and sleep lists.
+ * A subsystem that owns a wait queue (the endpoint in kernel/ipc/ipc.c)
+ * additionally serializes "check the queue and act" with its own lock,
+ * giving the order
+ *
+ *     endpoint lock -> sched_state_lock
+ *
+ * The reverse is never taken: no scheduler code acquires an endpoint
+ * lock.  A task is linked into at most one wait queue at a time.
+ */
+struct wait_queue;
+typedef struct wait_queue
+{
+    struct sched_task *head;
+    struct sched_task *tail;
+} wait_queue_t;
+
+#define WAIT_QUEUE_INIT { NULL, NULL }
+
+/*
  * Kernel stack size for one task.
  *
  * Not one page: a syscall can descend through the fd layer into the VFS
@@ -111,6 +134,13 @@ typedef struct sched_task
 
     struct sched_task *all_next;   /* global task list (ps, wait) */
     struct sched_task *sleep_next; /* global sleep list */
+
+    /* ---- wait queues / synchronous IPC (kernel/ipc/ipc.c) ---- */
+    struct sched_task *wait_next;  /* wait-queue link */
+    struct wait_queue *wait_queue; /* queue we are blocked on, or NULL */
+    uintptr_t ipc_msg[4];           /* staged/delivered message words */
+    uint32_t ipc_status;           /* 0 = delivered, negative = error */
+    uintptr_t *ipc_user_buf;        /* receiver's user buffer (validated) */
 } sched_task_t;
 
 /**
@@ -213,6 +243,42 @@ void sched_sleep(uint32_t ticks);
 uint64_t sched_get_ticks(void);
 uint32_t sched_alloc_pid(void);
 void sched_dump(void);
+
+/*
+ * Wait-queue / blocking primitives.
+ *
+ * A caller that owns a condition lock (the endpoint lock in IPC) uses the
+ * split form:
+ *
+ *     lock(condition);
+ *     ... check the condition; if it cannot be satisfied:
+ *     sched_block_prepare(&wq);   // state = BLOCKED, append to wq
+ *     unlock(condition);          // never switch while holding it
+ *     status = sched_block_finish(); // sched_schedule(), then ipc_status
+ *
+ * sched_block_on() is the same thing for a caller with no outer lock.
+ */
+void sched_block_prepare(wait_queue_t *wq);
+int sched_block_finish(void);
+int sched_block_on(wait_queue_t *wq);
+
+/*
+ * sched_wq_pop - Remove and return the first task of @wq (NULL if empty)
+ *
+ * The caller must already hold the lock that serializes access to @wq
+ * (for IPC: the endpoint lock).  Clears the task's wait_queue pointer.
+ */
+sched_task_t *sched_wq_pop(wait_queue_t *wq);
+
+/*
+ * sched_wake - Wake @t with @status
+ *
+ * Sets @t->ipc_status, moves a BLOCKED task to READY and enqueues it when
+ * it is no longer on a CPU.  A task still on a CPU is enqueued by its
+ * finisher after the context switch, never twice.  The caller must have
+ * removed @t from its wait queue first (sched_wq_pop).
+ */
+void sched_wake(sched_task_t *t, int status);
 
 /*
  * sched_finish_switch - Complete the switch that brought this task in

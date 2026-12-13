@@ -179,9 +179,14 @@ int fd_close(int fd)
     if (!table)
         return -1;
 
-    /* Type-check before closing so a non-file handle is never consumed. */
+    /*
+     * Every descriptor is an object handle, so close is generic over the
+     * type: a vfs_file closes through its destroy callback, an endpoint
+     * (kernel/ipc/ipc.c) through its own.  Only a stale/invalid handle is
+     * refused, and the resolve below never consumes it.
+     */
     object = object_from_handle(table, (handle_t)fd, 0);
-    if (!object || object->type != &vfs_file_object_type)
+    if (!object)
         return -1;
 
     return object_close(table, (handle_t)fd) == OBJ_OK ? 0 : -1;

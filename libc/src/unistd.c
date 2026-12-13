@@ -2,6 +2,9 @@
 #include "unistd.h"
 
 extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
+/* Five-argument form: send needs the endpoint plus four message words. */
+extern uintptr_t syscall5(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c,
+                          uintptr_t d, uintptr_t e);
 
 int fork(void)
 {
@@ -143,4 +146,19 @@ int setgid(int gid)
 int shutdown(void)
 {
     return syscall(27, 0, 0, 0);
+}
+
+int endpoint_create(void)
+{
+    return syscall(28, 0, 0, 0);
+}
+
+int send(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
+{
+    return syscall5(29, (uintptr_t)ep, m0, m1, m2, m3);
+}
+
+int recv(int ep, uintptr_t buf[4])
+{
+    return syscall(30, (uintptr_t)ep, (uintptr_t)buf, 0);
 }
