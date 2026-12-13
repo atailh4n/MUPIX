@@ -13,6 +13,15 @@ AS      = nasm
 LD      = ld.lld
 HOSTCC  = clang
 
+# Optional alternate C compiler for the userland programs only.  The
+# default is the normal compiler, so the clang build is unchanged.  TinyCC
+# is supported as a proof-of-concept on i386:
+#   make ARCH=i386 USER_CC=tcc TCC_DIR=build/tools/tcc
+# The libc objects and crt0 stay on clang/NASM: tcc cannot parse
+# libc/include/stdarg.h (__builtin_va_list), and crt0 is NASM.
+USER_CC ?= $(CC)
+TCC_DIR ?= build/tools/tcc
+
 # Cross-compilation target for kernel/userspace.  riscv64 carries its
 # --target in ARCH_CFLAGS (see arch/riscv64/make.config).
 ifeq ($(ARCH),i386)
@@ -32,6 +41,36 @@ LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 # builds RV64GC ELF64 with user/user64.ld.
 USER_CFLAGS   = $(ARCH_USER_CFLAGS)
 USER_LDFLAGS  = $(ARCH_USER_LDFLAGS)
+
+# Alternate userland compiler selection.  USER_CFLAGS_EFF/USER_DEPFLAGS
+# expand to the historical values when USER_CC is the default compiler.
+USER_CC_CMD = $(USER_CC)
+ifeq ($(USER_CC),tcc)
+USER_CC_CMD = $(or $(wildcard $(TCC_DIR)/i386-tcc),tcc)
+endif
+USER_CFLAGS_EFF = $(USER_CFLAGS)
+USER_DEPFLAGS   = $(DEPFLAGS)
+ifneq ($(findstring tcc,$(USER_CC_CMD)),)
+ifeq ($(ARCH),riscv64)
+$(error USER_CC=tcc is only supported for ARCH=i386)
+endif
+# tcc rejects the clang freestanding flags and predates the compiler type
+# macros used by libc/include/stdint.h, so supply those on the command line.
+# -m32 makes a native tcc defer to its i386 cross compiler.
+TCC_TYPE_DEFS = \
+	-D__INT8_TYPE__="signed char" \
+	-D__UINT8_TYPE__="unsigned char" \
+	-D__INT16_TYPE__=short \
+	-D__UINT16_TYPE__="unsigned short" \
+	-D__INT32_TYPE__=int \
+	-D__UINT32_TYPE__="unsigned int" \
+	-D__INT64_TYPE__="long long" \
+	-D__UINT64_TYPE__="unsigned long long" \
+	-D__INTPTR_TYPE__=int \
+	-D__UINTPTR_TYPE__="unsigned int"
+USER_CFLAGS_EFF = -B$(TCC_DIR) -m32 -Ilibc/include $(TCC_TYPE_DEFS)
+USER_DEPFLAGS   =
+endif
 
 # Host tool flags
 HOST_CFLAGS   = -O2 -Wall -Wextra
@@ -321,23 +360,23 @@ $(BARCH)/%.o: %.c
 # Userspace C compilation with dependency generation
 $(BARCH)/user/init/init.o: user/init/init.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/shell/shell.o: user/shell/shell.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/dmesg/dmesg.o: user/dmesg/dmesg.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/ps/ps.o: user/ps/ps.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/mem/mem.o: user/mem/mem.c
 	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 # crt0 assembly
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
