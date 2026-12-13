@@ -1,0 +1,252 @@
+#ifndef KERNEL_VFS_H
+#define KERNEL_VFS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <kernel/block.h>
+
+/**
+ * Virtual filesystem switch (core).
+ *
+ * A filesystem registers a vfs_fs_type.  Mounting it creates a vfs_super
+ * (one mounted instance) whose root is a vfs_inode.  Inodes carry a small
+ * generic header (type, size, mode, link count, reference count) plus a
+ * pointer to filesystem-private data and a table of inode operations.
+ *
+ * The VFS owns the namespace policy: path normalization, mount traversal
+ * and reference counting.  Filesystems own everything below an inode:
+ * they allocate inodes (with kmalloc), fill them in and implement the
+ * inode operations.
+ *
+ * Ownership rule (the single allocation rule of this layer):
+ *   - vfs.c allocates exactly two things with kmalloc: a vfs_super at
+ *     mount time and a vfs_file at open time.  It never allocates inode
+ *     storage.
+ *   - Filesystems allocate inode structs with kmalloc.  When an inode's
+ *     reference count reaches zero the VFS calls
+ *     sb->ops->destroy_inode(inode) so the filesystem can release
+ *     inode->data, and then frees the inode struct itself.  A filesystem
+ *     must therefore NOT free the inode struct in destroy_inode.
+ *   - The VFS allocates the superblock.  At unmount it calls
+ *     sb->ops->destroy_super(sb) so the filesystem can release sb->data,
+ *     and then frees the superblock.
+ *
+ * Reference counting: lookup returns a REFERENCED inode (the filesystem
+ * either increments the count or hands over the reference of a freshly
+ * created inode).  A superblock's root inode holds one reference for the
+ * whole life of the mount.  Callers release references with
+ * vfs_inode_dereference().
+ *
+ * Paths are absolute, '/'-separated and normalized lexically before the
+ * walk: repeated '/' and trailing '/' collapse, "." is skipped and ".."
+ * pops a component (never above "/").  Components are at most
+ * VFS_NAME_MAX bytes, the whole path is shorter than VFS_PATH_MAX and at
+ * most VFS_MAX_DEPTH components deep.  Symlinks do not exist yet, so the
+ * lexical resolution is exact.  Because ".." is resolved before the walk,
+ * ".." at a mount root returns to the mount point's parent, not to the
+ * mounted filesystem's internal parent.
+ *
+ * Permissions: mode is stored on every inode but NOT enforced.  Tasks
+ * carry no uid/gid yet; access checks arrive with process credentials.
+ */
+
+/* Limits. */
+#define VFS_NAME_MAX 255   /* longest single path component, in bytes */
+#define VFS_PATH_MAX 1024  /* path buffer size; a path is shorter than this */
+#define VFS_MAX_DEPTH 32   /* maximum number of components after normalization */
+
+/* Status codes (all errors are negative). */
+#define VFS_OK             0   /* success */
+#define VFS_ERR_INVALID  (-1)   /* bad argument / inode lacks the operation */
+#define VFS_ERR_NOT_FOUND (-2) /* no such name, or end of a directory */
+#define VFS_ERR_NOT_DIR  (-3)   /* a non-directory was used as a directory */
+#define VFS_ERR_IS_DIR   (-4)   /* a directory was used as a regular file */
+#define VFS_ERR_NO_MOUNT (-5)   /* no filesystem mounted on the path */
+#define VFS_ERR_EXISTS   (-6)   /* a filesystem is already mounted there */
+#define VFS_ERR_BUSY     (-7)   /* unmount refused: files or inodes are open */
+#define VFS_ERR_NO_MEMORY (-8)  /* allocation failed */
+#define VFS_ERR_IO       (-9)   /* backing store failed / corrupt data */
+#define VFS_ERR_NAME    (-10)   /* component or path exceeds the limits */
+#define VFS_ERR_TOO_DEEP (-11)  /* more than VFS_MAX_DEPTH components */
+#define VFS_ERR_READ_ONLY (-12) /* write attempted on a read-only filesystem */
+#define VFS_ERR_NOT_EMPTY (-13) /* reserved for the unlink/mkdir phase */
+
+/* Open flags.  Exactly one of the three forms is used per open. */
+#define VFS_O_RDONLY 0x1u
+#define VFS_O_WRONLY 0x2u
+#define VFS_O_RDWR   (VFS_O_RDONLY | VFS_O_WRONLY)
+
+/* Node types. */
+typedef enum {
+    VFS_FILE,
+    VFS_DIR
+} vfs_node_type_t;
+
+struct vfs_super;
+struct vfs_inode;
+
+/** Generic stat result, filled by an inode's stat operation. */
+typedef struct vfs_stat {
+    uint32_t ino;
+    vfs_node_type_t type;
+    uint32_t size;
+    uint32_t mode;
+    uint32_t nlink;
+} vfs_stat_t;
+
+/**
+ * Inode operations.
+ *
+ * lookup:  resolve @name inside directory @dir; returns a REFERENCED inode.
+ * readdir: entry @index of @dir (0-based, "." and ".." excluded); copies the
+ *          name into @name (at most @cap bytes including the NUL) and the
+ *          inode number into @ino.  VFS_ERR_NOT_FOUND past the last entry.
+ * read:    read at most @len bytes at @pos; @done receives the byte count.
+ * write:   write at most @len bytes at @pos; @done receives the byte count.
+ * stat:    fill @out; may be NULL if the generic fields are enough.
+ *
+ * create/unlink/mkdir are deliberately left as NULL hooks for the next
+ * phase (writable namespace).  This task implements no mutation.
+ */
+typedef struct vfs_inode_ops {
+    int (*lookup)(struct vfs_inode *dir, const char *name,
+                  struct vfs_inode **out);
+    int (*readdir)(struct vfs_inode *dir, uint32_t index, char *name,
+                   size_t cap, uint32_t *ino);
+    int (*read)(struct vfs_inode *inode, void *buf, size_t len, uint32_t pos,
+                size_t *done);
+    int (*write)(struct vfs_inode *inode, const void *buf, size_t len,
+                 uint32_t pos, size_t *done);
+    int (*stat)(struct vfs_inode *inode, vfs_stat_t *out);
+    int (*create)(struct vfs_inode *dir, const char *name, uint32_t mode,
+                  struct vfs_inode **out); /* next phase; NULL for now */
+    int (*unlink)(struct vfs_inode *dir, const char *name); /* next phase */
+    int (*mkdir)(struct vfs_inode *dir, const char *name, uint32_t mode,
+                 struct vfs_inode **out); /* next phase */
+} vfs_inode_ops_t;
+
+/**
+ * Superblock operations.
+ *
+ * destroy_inode: release inode->data (filesystem-private).  The VFS frees
+ *                the inode struct afterwards.
+ * destroy_super: release sb->data.  The VFS frees the superblock afterwards.
+ */
+typedef struct vfs_super_ops {
+    void (*destroy_inode)(struct vfs_inode *inode);
+    void (*destroy_super)(struct vfs_super *sb);
+} vfs_super_ops_t;
+
+/** Generic inode header.  @data is owned by the filesystem. */
+typedef struct vfs_inode {
+    uint32_t ino;
+    vfs_node_type_t type;
+    uint32_t size;
+    uint32_t mode;
+    uint32_t nlink;
+    uint32_t refcount;
+    struct vfs_super *sb;
+    const vfs_inode_ops_t *ops;
+    void *data;
+} vfs_inode_t;
+
+/** One mounted filesystem instance. */
+typedef struct vfs_super {
+    const struct vfs_fs_type *type;
+    block_device_t *dev;
+    vfs_inode_t *root;
+    const vfs_super_ops_t *ops;
+    void *data;
+    struct vfs_super *next;
+    char mount_path[VFS_PATH_MAX];
+    uint32_t open_files;
+} vfs_super_t;
+
+/** One open file (or directory) handle. */
+typedef struct vfs_file {
+    vfs_inode_t *inode;
+    uint32_t pos;
+    uint32_t flags;
+} vfs_file_t;
+
+/** A filesystem type, registered once and mounted any number of times. */
+typedef struct vfs_fs_type {
+    const char *name;
+    int (*mount)(vfs_super_t *sb, block_device_t *dev);
+} vfs_fs_type_t;
+
+/**
+ * vfs_init - Reset the mount table.
+ *
+ * Must be called once before the first mount (or after every filesystem
+ * has been unmounted in tests).  Returns VFS_OK.
+ */
+int vfs_init(void);
+
+/**
+ * vfs_mount - Mount @type at @path
+ *
+ * The path is normalized.  A duplicate mount path is rejected.  "/" must
+ * be the first mount.  For any other path the parent directory must exist
+ * (the final component may be absent: directories cannot be created in
+ * the root filesystem yet, so a mount point is allowed to not exist).
+ *
+ * Returns VFS_OK, VFS_ERR_EXISTS, VFS_ERR_NO_MOUNT, VFS_ERR_NOT_FOUND,
+ * VFS_ERR_NOT_DIR, VFS_ERR_NO_MEMORY or a status from type->mount.
+ */
+int vfs_mount(const char *path, const vfs_fs_type_t *type,
+              block_device_t *dev);
+
+/**
+ * vfs_umount - Unmount @path
+ *
+ * Refused with VFS_ERR_BUSY while any file is open or the root inode is
+ * referenced elsewhere.  Otherwise the root reference is released, the
+ * filesystem is told to destroy the superblock and the VFS frees it.
+ */
+int vfs_umount(const char *path);
+
+/**
+ * vfs_lookup - Resolve @path to a REFERENCED inode
+ *
+ * Normalizes lexically, then walks from the root mount, switching to a
+ * mounted filesystem whenever the accumulated path equals a mount path.
+ * The caller must release the result with vfs_inode_dereference().
+ */
+int vfs_lookup(const char *path, vfs_inode_t **out);
+
+/** vfs_open - Resolve @path and open it.  A directory opens as a file. */
+int vfs_open(const char *path, uint32_t flags, vfs_file_t **out);
+
+/** vfs_read - Read from an open file; updates file->pos. */
+int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done);
+
+/** vfs_write - Write to an open file; updates file->pos. */
+int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done);
+
+/**
+ * vfs_readdir - Read entry file->pos of an open directory
+ *
+ * On success file->pos advances by one.  Returns VFS_ERR_NOT_FOUND at the
+ * end of the directory.
+ */
+int vfs_readdir(vfs_file_t *file, char *name, size_t cap, uint32_t *ino);
+
+/** vfs_close - Close an open file and release its inode reference. */
+int vfs_close(vfs_file_t *file);
+
+/** vfs_stat - Stat an inode through its stat operation (or generic fields). */
+int vfs_stat(vfs_inode_t *inode, vfs_stat_t *out);
+
+/** vfs_inode_reference - Add one reference to @inode. */
+void vfs_inode_reference(vfs_inode_t *inode);
+
+/**
+ * vfs_inode_dereference - Drop one reference
+ *
+ * At zero: call sb->ops->destroy_inode() (if any), then kfree() the inode.
+ */
+void vfs_inode_dereference(vfs_inode_t *inode);
+
+#endif /* KERNEL_VFS_H */

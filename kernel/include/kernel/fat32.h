@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include <kernel/block.h>
+#include <kernel/vfs.h>
 
 /**
  * Read-only FAT32 driver core.
@@ -122,15 +123,40 @@ int fat32_read(fat32_file_t *file, void *buf, size_t len, size_t *out_read);
 int fat32_readdir(fat32_volume_t *vol, const char *path,
                   fat32_dir_entry_t *entries, size_t max, size_t *out_count);
 
-/**
- * fat32_mount_boot - Mount the boot disk into the static boot volume
- *
- * Kept for later phases and for the boot probe.  Returns the same statuses
- * as fat32_mount().
+/*
+ * Cluster-level entry points used by the VFS adapter.  The adapter keeps
+ * a directory's first cluster in its inode data, so it never needs the
+ * path-based resolver.
  */
-int fat32_mount_boot(block_device_t *dev);
 
-/** fat32_boot_volume - The boot volume if mounted, else NULL. */
-fat32_volume_t *fat32_boot_volume(void);
+/** fat32_lookup_in - Look up @name inside the directory at @dir_cluster. */
+int fat32_lookup_in(fat32_volume_t *vol, uint32_t dir_cluster,
+                    const char *name, fat32_dir_entry_t *out);
+
+/**
+ * fat32_readdir_in - Entry @index of a directory, skipping "." and "..".
+ * Returns FAT32_ERR_NOT_FOUND past the last entry.
+ */
+int fat32_readdir_in(fat32_volume_t *vol, uint32_t dir_cluster,
+                     uint32_t index, fat32_dir_entry_t *out);
+
+/**
+ * fat32_open_at - Position a read cursor on an existing file
+ * @vol: volume, @first_cluster: first cluster, @size: file size
+ * @pos: initial offset, @file: cursor to fill
+ *
+ * Walks the cluster chain to the cluster containing @pos so
+ * fat32_read() can continue from an arbitrary offset (the VFS read
+ * operation receives a position, not a persistent cursor).
+ */
+int fat32_open_at(fat32_volume_t *vol, uint32_t first_cluster, uint32_t size,
+                  uint32_t pos, fat32_file_t *file);
+
+/*
+ * VFS adapter for FAT32.  It lives in kernel/fs/fat32_vfs.c, a companion
+ * file, so the on-disk core above stays free of VFS types; the adapter is
+ * built on the public cluster-level API and fat32_read().
+ */
+extern const vfs_fs_type_t fat32_fs_type;
 
 #endif /* KERNEL_FAT32_H */

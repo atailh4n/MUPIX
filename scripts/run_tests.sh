@@ -39,6 +39,10 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_block.c kernel/
 echo "  Building test_fat32..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
 
+# Test 8: VFS core (compiles the real kernel/fs/vfs.c against a RAM FS)
+echo "  Building test_vfs..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_vfs.c kernel/fs/vfs.c -o "$BUILD_DIR/test_vfs"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -65,6 +69,7 @@ run_test "PMM allocator" "$BUILD_DIR/test_pmm"
 run_test "Object manager" "$BUILD_DIR/test_object"
 run_test "Block layer" "$BUILD_DIR/test_block"
 run_test "FAT32" "$BUILD_DIR/test_fat32"
+run_test "VFS" "$BUILD_DIR/test_vfs"
 
 echo ""
 echo "================"

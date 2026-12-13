@@ -9,6 +9,49 @@
 #include <kernel/fs.h>
 #include <kernel/elf.h>
 #include <kernel/object.h>
+#include <kernel/vfs.h>
+#include <kernel/block.h>
+#include <kernel/fat32.h>
+
+/*
+ * Boot mounts: the initrd at "/" and, when the first block device holds
+ * a FAT32 volume, that disk at "/disk".  Exactly one line is printed per
+ * mount point.  The old standalone FAT32 probe is gone: the VFS mount is
+ * now the only place the boot disk is mounted, so it is never mounted
+ * twice.
+ */
+static void boot_mounts(void)
+{
+    block_device_t *disk;
+    int rc;
+
+    vfs_init();
+
+    rc = vfs_mount("/", &mupixfs_fs_type, NULL);
+    if (rc == VFS_OK)
+    {
+        console_puts("[OK] vfs: / (mupixfs)\n");
+    }
+    else
+    {
+        console_puts("[--] vfs: /: not mounted\n");
+        console_puts("[--] vfs: /disk: no mount point\n");
+        return;
+    }
+
+    disk = block_first();
+    if (!disk)
+    {
+        console_puts("[--] vfs: /disk: no disk\n");
+        return;
+    }
+
+    rc = vfs_mount("/disk", &fat32_fs_type, disk);
+    if (rc == VFS_OK)
+        console_puts("[OK] vfs: /disk (fat32)\n");
+    else
+        console_puts("[--] vfs: /disk: not FAT32\n");
+}
 
 void init_wrapper()
 {
@@ -61,9 +104,10 @@ void kmain(void)
         console_puts("[OK] object manager init"); console_putc('\n');
     }
 
+    boot_mounts();
+
     console_puts("Kernel loaded.\n");
     console_puts("[MUPIX - Microkernel, Unified, POSIX]\n");
-
     console_puts("Copyright (C) 2026 Ata Ilhan Kokturk\n");
     console_puts("\n");
     console_puts("This program is free software; you can redistribute it and/or modify\n");

@@ -616,6 +616,17 @@ int fat32_lookup(fat32_volume_t *vol, const char *path,
     return FAT32_OK;
 }
 
+int fat32_lookup_in(fat32_volume_t *vol, uint32_t dir_cluster,
+                    const char *name, fat32_dir_entry_t *out)
+{
+    if (!vol || !name || !out || name[0] == '\0')
+        return FAT32_ERR_INVALID;
+    if (dir_cluster < 2 || dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    return dir_lookup(vol, dir_cluster, name, out);
+}
+
 /* ------------------------------------------------------------------ */
 /* Mount                                                              */
 /* ------------------------------------------------------------------ */
@@ -806,6 +817,55 @@ int fat32_open(fat32_volume_t *vol, const char *path, fat32_file_t *file)
     return FAT32_OK;
 }
 
+int fat32_open_at(fat32_volume_t *vol, uint32_t first_cluster, uint32_t size,
+                  uint32_t pos, fat32_file_t *file)
+{
+    uint32_t cluster;
+    uint32_t index;
+    uint32_t steps = 0;
+
+    if (!vol || !file)
+        return FAT32_ERR_INVALID;
+    if (pos > size)
+        return FAT32_ERR_INVALID;
+
+    memset(file, 0, sizeof(*file));
+    file->volume = vol;
+    file->first_cluster = first_cluster;
+    file->size = size;
+    file->pos = pos;
+
+    if (size == 0 || pos == size)
+    {
+        file->cluster = first_cluster;
+        return FAT32_OK;
+    }
+
+    if (first_cluster < 2 || first_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CORRUPT;
+
+    cluster = first_cluster;
+    index = pos / vol->cluster_bytes;
+    for (uint32_t i = 0; i < index; i++)
+    {
+        uint32_t next;
+        bool end;
+        int rc = chain_next(vol, cluster, &next, &end);
+
+        if (rc != FAT32_OK)
+            return rc;
+        if (end)
+            return FAT32_ERR_CORRUPT;
+        cluster = next;
+        if (++steps >= vol->cluster_count)
+            return FAT32_ERR_CORRUPT;
+    }
+
+    file->cluster = cluster;
+    file->cluster_index = index;
+    return FAT32_OK;
+}
+
 int fat32_read(fat32_file_t *file, void *buf, size_t len, size_t *out_read)
 {
     fat32_volume_t *vol;
@@ -925,21 +985,55 @@ int fat32_readdir(fat32_volume_t *vol, const char *path,
 }
 
 /* ------------------------------------------------------------------ */
-/* Boot volume                                                        */
+/* Cluster-level readdir (VFS adapter)                                 */
 /* ------------------------------------------------------------------ */
 
-static fat32_volume_t boot_volume;
-static bool boot_volume_mounted;
+typedef struct readdir_in_ctx {
+    uint32_t index;
+    uint32_t seen;
+    fat32_dir_entry_t *out;
+    bool found;
+} readdir_in_ctx_t;
 
-int fat32_mount_boot(block_device_t *dev)
+static int readdir_in_cb(void *ctx, const fat32_dir_entry_t *entry)
 {
-    int rc = fat32_mount(&boot_volume, dev);
+    readdir_in_ctx_t *list = ctx;
 
-    boot_volume_mounted = (rc == FAT32_OK);
-    return rc;
+    if (strcmp(entry->name, ".") == 0 || strcmp(entry->name, "..") == 0 ||
+        strcmp(entry->short_name, ".") == 0 ||
+        strcmp(entry->short_name, "..") == 0)
+        return 0;
+
+    if (list->seen == list->index)
+    {
+        *list->out = *entry;
+        list->found = true;
+        return 1;
+    }
+
+    list->seen++;
+    return 0;
 }
 
-fat32_volume_t *fat32_boot_volume(void)
+int fat32_readdir_in(fat32_volume_t *vol, uint32_t dir_cluster,
+                     uint32_t index, fat32_dir_entry_t *out)
 {
-    return boot_volume_mounted ? &boot_volume : NULL;
+    readdir_in_ctx_t list;
+    int rc;
+
+    if (!vol || !out)
+        return FAT32_ERR_INVALID;
+    if (dir_cluster < 2 || dir_cluster >= vol->cluster_count + 2)
+        return FAT32_ERR_CLUSTER;
+
+    list.index = index;
+    list.seen = 0;
+    list.out = out;
+    list.found = false;
+
+    rc = dir_scan(vol, dir_cluster, readdir_in_cb, &list);
+    if (rc != FAT32_OK)
+        return rc;
+
+    return list.found ? FAT32_OK : FAT32_ERR_NOT_FOUND;
 }

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <kernel/types.h>
 #include <kernel/object.h>
+#include <kernel/vfs.h>
 
 #define MUPIXFS_MAGIC "MFF1"
 #define MUPIXFS_MAX_FILENAME 64
@@ -44,5 +45,13 @@ object_header_t *mupixfs_open_file(const char *path);
 
 /* The file object's type descriptor (for type checks at syscall entry). */
 object_type_t *mupixfs_file_type(void);
+
+/*
+ * VFS adapter: the initrd as a single root directory holding every entry.
+ * The adapter lives in mupixfs.c because it reads the same static initrd
+ * state (header/entries/base) that the parser owns; a companion file would
+ * only need accessors back into this one.
+ */
+extern const vfs_fs_type_t mupixfs_fs_type;
 
 #endif

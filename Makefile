@@ -63,6 +63,8 @@ KERNEL_OBJS = \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
+	kernel/fs/fat32_vfs.o \
+	kernel/fs/vfs.o \
 	kernel/process/elf.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
