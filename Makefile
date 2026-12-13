@@ -491,9 +491,44 @@ test-build: all
 test-host:
 	@./scripts/run_tests.sh
 
+# SDK staging.  The staging directory is generated: public headers are
+# copied from libc/include (their only source) together with the ABI
+# contract and the examples.
+SDK_DIR      = $(BUILD_DIR)/sdk
+SDK_BUILD    = $(BARCH)/sdk-examples
+SDK_PROGRAMS = hello file-io abi_check
+SDK_IPC_OBJS = ipc-server ipc-client
+
+sdk:
+	@rm -rf $(SDK_DIR)
+	@mkdir -p $(SDK_DIR)/include $(SDK_DIR)/examples
+	@cp libc/include/*.h $(SDK_DIR)/include/
+	@cp sdk/ABI.md sdk/VERSION $(SDK_DIR)/
+	@cp sdk/examples/*.c $(SDK_DIR)/examples/
+	@echo "SDK staged in $(SDK_DIR)"
+
+# Build the staged examples with the project's userland flags.  The
+# staged include directory comes first so the staged headers are what is
+# compiled against.
+sdk-examples: sdk $(BUILD_LIBC)
+	@mkdir -p $(SDK_BUILD)
+	@for ex in $(SDK_PROGRAMS); do \
+		$(USER_CC_CMD) -I$(SDK_DIR)/include $(USER_CFLAGS_EFF) \
+			-c $(SDK_DIR)/examples/$$ex.c -o $(SDK_BUILD)/$$ex.o || exit 1; \
+		$(LD) $(USER_LDFLAGS) -o $(SDK_BUILD)/$$ex \
+			$(BUILD_LIBC) $(SDK_BUILD)/$$ex.o || exit 1; \
+	done
+	@for ex in $(SDK_IPC_OBJS); do \
+		$(USER_CC_CMD) -I$(SDK_DIR)/include $(USER_CFLAGS_EFF) \
+			-c $(SDK_DIR)/examples/$$ex.c -o $(SDK_BUILD)/$$ex.o || exit 1; \
+	done
+	$(LD) $(USER_LDFLAGS) -o $(SDK_BUILD)/ipc-pingpong $(BUILD_LIBC) \
+		$(SDK_BUILD)/ipc-server.o $(SDK_BUILD)/ipc-client.o
+	@echo "SDK examples built in $(SDK_BUILD)"
+
 # Lint/check target (broken: kept for compatibility)
 check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check
+.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check sdk sdk-examples

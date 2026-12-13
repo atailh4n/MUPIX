@@ -1,0 +1,708 @@
+# MUPIX Application Binary Interface
+
+**ABI version: 0.1** (see `sdk/VERSION`)
+
+This document is the authoritative contract between the MUPIX kernel and
+userland programs, and therefore between MUPIX and an external developer or
+ecosystem partner. It is derived from the implementation, not from a wish
+list: every statement below is traceable to the sources named in
+Appendix B. Where the code does not pin something down, the item is marked
+**EXPERIMENTAL** or **UNSPECIFIED** instead of being guessed.
+
+`FROZEN` items may not change without a major ABI version bump. Everything
+else may change in a minor release. See "Stability policy" at the end.
+
+---
+
+## 1. Scope and terminology
+
+MUPIX is a 32/64-bit OS with an i386 kernel and a riscv64 port. The ABI is
+defined in terms of **machine words**:
+
+| Term | Meaning |
+|------|---------|
+| machine word | `uintptr_t`: 32 bits on i386, 64 bits on riscv64 |
+| handle / fd | an opaque `int` naming an object in the process handle table |
+| user pointer | an address in the caller's user-accessible mapping |
+| interface | syscalls, handle encoding, `struct mupix_stat`, open flags |
+
+The syscall layer is architecture-independent (`kernel/syscall/syscall.c`);
+each architecture only translates its trap frame into the generic
+convention (`arch/i386/kernel/syscall.c`, `arch/riscv64/kernel/trap.c`).
+
+---
+
+## 2. Supported platforms and calling convention
+
+### 2.1 i386 (ILP32)
+
+* 32-bit kernel and 32-bit freestanding userland (ELF32), built with
+  `--target=i386-elf` / `-m32`.
+* Instruction: `int 0x80` (vector 0x80).
+* Registers:
+
+  | Role | Register |
+  |------|----------|
+  | syscall number | `eax` |
+  | argument 0..5 | `ebx`, `ecx`, `edx`, `esi`, `edi`, `ebp` |
+  | result | `eax` |
+
+* All six argument registers are part of the ABI. `send` and `call` use all
+  six (the last argument travels in `ebp`), `reply` uses four, everything
+  else uses at most three.
+* The kernel saves and restores the general registers around the call
+  (`popad`); only `eax` is changed by the ABI.
+
+### 2.2 riscv64 (LP64 kernel, LP64D userland)
+
+* Kernel: RV64GC, `-mabi=lp64`, ELF64.
+* Userland: RV64GC, `-mabi=lp64d`, ELF64 (`user/user64.ld`).
+* Instruction: `ecall` from U-mode.
+* Registers:
+
+  | Role | Register |
+  |------|----------|
+  | syscall number | `a7` |
+  | argument 0..5 | `a0`..`a5` |
+  | result | `a0` |
+
+* The trap handler returns to `sepc + 4` (the `ecall` encoding is 4 bytes on
+  RV64GC).
+
+### 2.3 Common rules
+
+* At most six machine-word arguments; exactly one machine-word result.
+* Arguments are positional and unsigned machine words; pointers, lengths,
+  descriptors and flags are all passed this way.
+* The ABI does not constrain the stack alignment or the contents of
+  registers other than the result register at syscall entry/exit.
+  **UNSPECIFIED**.
+* User pointers must point into user-accessible mappings. The kernel
+  validates every range before accessing it
+  (`paging_user_range_ok()`), so a bad pointer yields `-1`, never a kernel
+  fault. Kernel addresses and unmapped pages are rejected.
+* Strings are NUL-terminated and copied with a bound:
+  * `print` (1): 1024 bytes including the terminator.
+  * path arguments (`execve`, `open`, `stat`, `unlink`, `mkdir`): a
+    256-byte buffer. A string longer than 255 bytes is **truncated**, not
+    rejected (the copy helper always terminates).
+  * `execve` on riscv64 additionally limits `argv`/`envp` to 32 entries
+    each, 2048 argument bytes and 1024 environment bytes.
+
+---
+
+## 3. Syscall table
+
+Numbers are defined in `kernel/include/kernel/syscall.h` and dispatched by
+the table in `kernel/syscall/syscall.c`. Number `0` is reserved as invalid.
+The table is **append-only**: a number is never reused or renumbered.
+
+Legend: *(no wrapper)* means the in-tree libc has no named function; callers
+use the raw `syscall()` helper.
+
+| # | Name | libc wrapper | Arguments (a0..a5) | Success | Failure |
+|---|------|--------------|--------------------|---------|---------|
+| 1 | `print` | *(no wrapper)* | string | `0` | `-1` |
+| 2 | `clear` | *(no wrapper)* | — | `0` | — |
+| 3 | `yield` | *(no wrapper)* | — | `0` | — |
+| 4 | `fork` | `fork` | — | child pid (parent) / `0` (child) | `-1` |
+| 5 | `exit` | `exit` | status | does not return | does not return |
+| 6 | `execve` | `execve` | path, argv, envp | does not return | `-1` |
+| 7 | `getpid` | `getpid` | — | pid | — |
+| 8 | `sleep` | `sleep` | ticks | `0` | — |
+| 9 | `reboot` | *(no wrapper)* | — | does not return | — |
+| 10 | `wait` | `wait` | `int *status` (may be NULL) | child pid | `-1` |
+| 11 | `read` (key) | none (used by `gets`) | buf, size | `1` | `-1` |
+| 12 | `dmesg` | `dmesg` | buf, capacity | bytes copied | `-1` |
+| 13 | `open` | `open` | path, flags | handle | `-1` |
+| 14 | `readfd` | `read` | fd, buf, len | bytes read | `-1` |
+| 15 | `writefd` | `write` | fd, buf, len | bytes written | `-1` |
+| 16 | `closefd` | `close` | fd | `0` | `-1` |
+| 17 | `ps` | `ps` | — | `0` | — |
+| 18 | `meminfo` | `meminfo` | — | `0` | — |
+| 19 | `readdir` | `readdir` | fd, name, cap | `0` | `-1` |
+| 20 | `stat` | `stat` | path, `struct mupix_stat *` | `0` | `-1` |
+| 21 | `unlink` | `unlink` | path | `0` | `-1` |
+| 22 | `mkdir` | `mkdir` | path (mode ignored) | `0` | `-1` |
+| 23 | `getuid` | `getuid` | — | uid | — |
+| 24 | `getgid` | `getgid` | — | gid | — |
+| 25 | `setuid` | `setuid` | uid | `0` | `-1` |
+| 26 | `setgid` | `setgid` | gid | `0` | `-1` |
+| 27 | `shutdown` | `shutdown` | — | does not return | `-1` |
+| 28 | `endpoint_create` | `endpoint_create` | — | handle | `-1` |
+| 29 | `send` | `send` | ep, m0..m3, cap | `0` | `-1` |
+| 30 | `recv` | `recv` | ep, buf[4], cap_out | `0` | `-1` |
+| 31 | `call` | `call` | ep, m0..m3, out[4] | `0` | `-1` |
+| 32 | `reply` | `reply` | m0..m3 | `0` | `-1` |
+| 33 | `shm_create` | `shm_create` | size | handle | `-1` |
+| 34 | `shm_map` | `shm_map` | fd, vaddr, flags | `0` | `-1` |
+| 35 | `shm_unmap` | `shm_unmap` | vaddr | `0` | `-1` |
+| 36 | `restrict` | `cap_restrict` | fd, mask | new handle | `-1` |
+| 37 | `getrandom` | `getrandom` | buf, len | bytes written | `-1` |
+
+### 3.1 Per-syscall details
+
+**1 `print(string)`** writes a NUL-terminated user string to the console.
+Arguments `a1`/`a2` are ignored (historical color/newline hints).
+
+**2 `clear()`** clears the console. On i386 it clears VGA; on riscv64 it is a
+documented no-op that still returns `0`.
+
+**3 `yield()`** yields the CPU to the next runnable task.
+
+**4 `fork()`** duplicates the calling process. The parent receives the
+child's pid, the child receives `0`. The child's handle table is a duplicate
+of the parent's (same objects, independent slots), credentials are copied,
+and shared-memory mappings are **not** inherited.
+
+**5 `exit(status)`** terminates the caller with an `int` status. The task
+becomes a zombie until its parent reaps it with `wait`. It prints a line to
+the console and never returns.
+
+**6 `execve(path, argv, envp)`** replaces the image and never returns on
+success. On i386 the path is looked up by exact basename in MUPIXFS and
+`argv`/`envp` are **ignored**. On riscv64 the path is resolved through the
+VFS and `argv`/`envp` are copied into the new image (see 2.3 for limits).
+Handles survive exec (there is no close-on-exec).
+
+**7 `getpid()`** returns the caller's pid.
+
+**8 `sleep(ticks)`** sleeps for a number of scheduler ticks.
+
+**9 `reboot()`** resets the machine; does not return on a working platform.
+
+**10 `wait(status)`** reaps one exited child. If `status` is non-NULL it must
+be a writable `int` and receives the child's exit status. Returns the child
+pid, or `-1` when the caller has no children. A bad `status` pointer is
+rejected before a child is reaped.
+
+**11 `read(buf, size)`** reads one console character into `buf` (`size >= 1`)
+and returns `1`. It yields while no input is pending. It returns `-1` only
+when the arch hook reports that there is no input source at all; both
+current ports report "nothing pending" as `0`, so the call blocks until a
+byte arrives. On riscv64 input comes from the SBI legacy console and may
+block forever if none is available.
+
+**12 `dmesg(buf, cap)`** copies the kernel log ring into `buf` and returns
+the number of bytes copied (the NUL terminator is included in the copy but
+not in the count). Requires `cap > 1` and a writable range. Returns `-1`
+when the kernel was built without the log ring (`CONFIG_KMSG=0`, which is
+the case for the riscv64 build).
+
+**13 `open(path, flags)`** resolves `path` and installs a descriptor. Flags
+are the `O_*` bits of section 10.3; `flags == 0` is accepted as read-only.
+Returns a positive handle or `-1`.
+
+**14 `readfd(fd, buf, len)`** reads at most `len` bytes from an open file
+handle into `buf` and returns the byte count. Requires
+`fd > 0`, a writable buffer and `len > 0`.
+
+**15 `writefd(fd, buf, len)`** writes `len` bytes. `fd == 1` and `fd == 2`
+are the console special cases: the bytes go to the console and the full
+length is written (in bounded chunks). Any other positive `fd` must be a
+writable handle. Returns the byte count or `-1`.
+
+**16 `closefd(fd)`** closes any handle (file, endpoint, shm, restricted
+capability). Returns `0` or `-1` for an invalid/stale handle. Double close
+fails with `-1`.
+
+**17 `ps()` / 18 `meminfo()`** print kernel state to the console. Their
+output is human-readable text, not machine-readable: **EXPERIMENTAL**.
+
+**19 `readdir(fd, name, cap)`** copies the next directory entry name
+(NUL-terminated) into `name` and returns `0`; returns `-1` at the end of the
+directory or on error. `cap` is clamped to `VFS_NAME_MAX + 1` (256). The
+whole `cap` range must be writable.
+
+**20 `stat(path, st)`** fills `struct mupix_stat` (section 11). Returns `0`
+or `-1`.
+
+**21 `unlink(path)`** removes a file. **22 `mkdir(path)`** creates a
+directory; the mode argument is ignored (FAT32 has no permission bits).
+Both require write and execute permission on the parent directory.
+
+**23/24 `getuid()` / `getgid()`** return the effective ids.
+
+**25/26 `setuid(uid)` / `setgid(gid)`** apply the rule in section 8.
+
+**27 `shutdown()`** powers off; returns `-1` only if the platform cannot.
+
+**28..32 IPC** and **33..36 shared memory / restriction** are specified in
+sections 6 and 7. **37 `getrandom(buf, len)`** fills `buf` from the kernel
+CSPRNG; `len` is capped at 4096, `len == 0` returns `0`, and the whole
+(capped) range must be writable.
+
+---
+
+## 4. Return values and error convention
+
+* The result is one signed machine word (`intptr_t`).
+* **All failures are `-1`.** There is no `errno`, no error pointer and no
+  per-error code: the ABI currently cannot distinguish "no such file" from
+  "permission denied" from "bad pointer".
+* A negative-errno convention (e.g. `-EFAULT`, `-ENOENT`) is **planned** but
+  not implemented; until it is, programs must test `< 0` and use `-1` as the
+  only error value.
+* An unknown syscall number prints one diagnostic line to the console and
+  returns `-1`.
+* Success values that are not `0` are documented per syscall: handles,
+  byte counts, pids, ids, and the single byte read by syscall 11.
+* Because handles are `int` and carry a generation in the high bits
+  (section 5), a handle can become negative after enough slot reuses. The
+  current encoding is documented as EXPERIMENTAL beyond that point.
+
+---
+
+## 5. Handles and file descriptors
+
+### 5.1 Encoding (FROZEN)
+
+A handle is an unsigned 32-bit value stored in an `int`:
+
+```
+ 31              16 15               0
++------------------+-----------------+
+|   generation     |   slot index    |
++------------------+-----------------+
+```
+
+* Low 16 bits: slot index. High 16 bits: slot generation.
+* Slot 0 is never allocated; handle `0` is the invalid handle.
+* A table has 64 slots (`OBJECT_HANDLE_TABLE_CAPACITY`).
+* A slot's generation starts at 1 and is incremented on every close, so a
+  stale handle does not resolve to a reused slot.
+* Generation is 16 bits: correctness is guaranteed until it wraps after
+  65535 closes of one slot. In addition, once the generation reaches
+  0x8000 the `int` value is negative and the usual `fd < 0` test misfires;
+  the practical reuse limit is therefore 32767. Widening the encoding is a
+  later extension. **EXPERIMENTAL** at the limit.
+
+### 5.2 Table model
+
+* Each process owns one handle table (`sched_task_t::objects`), created
+  lazily. Kernel-only tasks may have none.
+* Handles are only meaningful to the process that owns them; the numeric
+  value must never be stored in a file or compared to anything but `< 0`.
+* The table is kept across `exec` and destroyed at reap.
+* `close` is generic: it works for files, endpoints, shared-memory objects
+  and restricted capabilities alike.
+
+### 5.3 Inheritance and sharing
+
+* `fork` duplicates **every** handle into a new table with the same granted
+  access. The slots are independent; the referenced object is shared with
+  one extra reference. The numeric handle value is preserved in the child
+  (same slot index and generation), so an inherited descriptor is literally
+  the same `int`.
+* For files the shared object is the `vfs_file_t`, so parent and child
+  share the **read/write offset**, exactly like POSIX `fork`.
+* Closing one side drops only that handle; the object is destroyed when the
+  last handle is closed (or the table is destroyed at reap).
+* There is no `dup`/`dup2`.
+
+### 5.4 Standard descriptors
+
+* fd 0 is never allocated (slot 0), and there is no stdin stream: console
+  input is syscall 11.
+* fd 1 and fd 2 are **not handles**. They are console special cases
+  recognized only by `writefd` (15). They cannot be read, closed or passed
+  as an endpoint/shm handle.
+
+---
+
+## 6. IPC: endpoints and messages
+
+Implemented in `kernel/ipc/ipc.c`; the endpoint is an object with a send
+queue, a receive queue and a reply queue.
+
+### 6.1 Endpoint creation
+
+`endpoint_create()` (28) creates an endpoint owned by the caller's uid,
+installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
+
+### 6.2 Message shape
+
+* Four **machine words** (`uintptr_t`) of payload: `m0..m3`.
+* Optionally one transferred capability (handle), for `send` only.
+* Words are staged in kernel task descriptors; they are not pointers, and
+  the kernel never dereferences them. Their interpretation is entirely up
+  to the application.
+* Because a word is `uintptr_t`, the payload is 16 bytes on i386 and 32
+  bytes on riscv64. Message contents are **not portable** between
+  architectures.
+
+### 6.3 Operations
+
+| Op | Required right | Behaviour |
+|----|----------------|-----------|
+| `send(ep, m0..m3, cap)` | `ACCESS_WRITE` | deliver to a waiting receiver, else block as a sender |
+| `recv(ep, buf, cap_out)` | `ACCESS_READ` | take a message, else block as a receiver |
+| `call(ep, m0..m3, out)` | `ACCESS_READ \| ACCESS_WRITE` | deliver and block until the server replies |
+| `reply(m0..m3)` | none (no handle) | answer the call this task received |
+
+* `send` returns `0` once the message has been handed to a receiver's
+  kernel staging buffer (before the receiver copies it out), or when a
+  receiver takes a staged message.
+* `recv` copies the four words into `buf[4]` and the transferred handle (or
+  `-1`) into `*cap_out`. Both must be writable user ranges; they are
+  validated before blocking.
+* `call` delivers like `send` (no capability transfer) and blocks on the
+  endpoint's reply queue. On success the reply words are copied into
+  `out[4]` and `0` is returned.
+* `reply` copies four words into the blocked caller and wakes it. It fails
+  with `-1` when the task owes no reply.
+* A task that owes a reply may not `recv` again: `recv` returns `-1` until
+  it replies. This guarantees a caller is never lost.
+* If a server exits while it owes a reply, the caller is woken with an
+  error and `call` returns `-1`.
+
+### 6.4 Capability transfer
+
+* `cap` is a handle in the sender's table, or `-1` (any width; the value
+  `0xFFFFFFFF` is recognized) for none.
+* At handoff the sender's handle is resolved and a **new handle** is
+  installed in the receiver's table with **exactly the sender's granted
+  access** (no amplification, no reduction). The sender's handle is
+  unchanged.
+* The receiver gets the handle through `*cap_out`; `-1` means none.
+* If transfer fails (invalid handle, receiver table full), the message is
+  **not delivered** and the sender gets `-1`. A waiting receiver stays
+  blocked (its FIFO position is not guaranteed).
+* To hand over fewer rights, first derive a restricted handle with
+  `restrict(fd, mask)` (36) and send that.
+* `call` and `reply` never transfer capabilities. One capability per
+  message is the current limit.
+
+### 6.5 Blocking and errors
+
+* Operations are synchronous and have no timeout.
+* Destroying the endpoint (last handle closed, or owning process exits)
+  wakes every blocked sender, receiver and caller with `-1`.
+* `-1` is also returned for an invalid/stale endpoint handle, a wrong
+  object type, missing rights, or an invalid user buffer.
+
+---
+
+## 7. Shared memory
+
+Implemented in `kernel/mm/shmem.c`.
+
+* `shm_create(size)` (33): `1 <= size <= 1048576` (1 MiB = 256 frames).
+  The size is rounded up to a 4096-byte page; `0` or more than 1 MiB fails.
+  The object is a contiguous run of zeroed physical frames. The returned
+  handle grants `ACCESS_READ | ACCESS_WRITE`.
+* `shm_map(fd, vaddr, flags)` (34): maps the object's frames into the
+  caller's address space at `vaddr`.
+  * `vaddr` must be page-aligned.
+  * The whole range must lie in user space and every page must be
+    currently unmapped.
+  * `flags` bit 0 (`SHM_WRITABLE`) requests a writable mapping; a read-only
+    mapping needs `ACCESS_READ`, a writable one `ACCESS_WRITE` too.
+  * Other flag bits are currently ignored. **EXPERIMENTAL**.
+  * The mapping is recorded per task and holds one reference on the
+    object.
+* `shm_unmap(vaddr)` (35): removes **this task's** mapping at exactly
+  `vaddr`, clears the PTEs and drops the reference. A second unmap (or an
+  address that was never mapped by this task) fails with `-1`.
+* Lifetime:
+  * A mapping keeps the frames alive even if every handle is closed.
+  * Frames are freed only when the last handle **and** the last mapping are
+    gone.
+  * `exec` and process reap release all mappings; `fork` does **not**
+    inherit them (a mapping belongs to one address space).
+  * Sharing between processes works by transferring the shm handle over
+    IPC and mapping it on the other side (the same physical frames).
+* There is no syscall to query an object's size: the size is out-of-band
+  (typically sent as one of the four IPC words). **UNSPECIFIED** beyond the
+  creator's knowledge.
+* There is no anonymous `mmap`: the caller chooses the address.
+
+---
+
+## 8. Credentials and permissions
+
+### 8.1 Identity
+
+* Each task carries an effective `uid` and `gid` (no real/effective split,
+  no supplementary groups, no user database).
+* Kernel tasks start as root (uid 0, gid 0). `fork` copies the parent's
+  ids; `exec` keeps them.
+* `getuid`/`getgid` return them.
+
+### 8.2 setuid / setgid
+
+The gate is the **effective uid**, not the current gid:
+
+* uid 0 (root) may set any uid or gid;
+* any other task may only re-set its current value (a no-op);
+* anything else returns `-1`.
+
+Consequences: dropping from root is **irreversible**, and a task that drops
+privileges must call `setgid` first and `setuid` last (after losing uid 0,
+`setgid` to another value is refused).
+
+### 8.3 Permission model
+
+The VFS checks the classic owner/group/other `rwx` bits (read 4, write 2,
+execute 1) against the caller's effective uid/gid:
+
+* root (uid 0) bypasses the check;
+* else owner bits if `inode.uid == uid`;
+* else group bits if `inode.gid == gid`;
+* else other bits.
+
+Creating, removing and making directories requires write + execute on the
+parent. Opening requires read and/or write on the file per the access mode.
+
+Filesystem ownership policy:
+
+| FS | owner | directory mode | file mode |
+|----|-------|----------------|-----------|
+| MUPIXFS (initrd, `/`) | root/root | 0555 | 0444 |
+| FAT32 (`/disk`) | root/root | 0755 | 0644 (0444 if the FAT read-only attribute is set) |
+
+FAT32 has no on-disk ownership; mount options for uid/gid/umask are future
+work. The initrd is intrinsically read-only.
+
+---
+
+## 9. Process model
+
+* **init**: the first user process is created by the kernel
+  (`task_create(init_wrapper)` on i386, `task_create(init_task)` on
+  riscv64), ELF-loads `init` from the initial filesystem, enters user mode,
+  and the init program execs the shell.
+* **fork/exec/wait/exit**: see section 3.1. `wait` reaps a zombie child.
+* **PIDs**: allocated monotonically from 1 (`next_pid` starts at 1); the
+  idle/boot tasks also consume pids. `getpid` returns 0 only when there is
+  no current task. Each child records its parent's pid.
+* **Address space**: each user task has a private page directory; the
+  kernel half is shared. `exec` builds a new address space and releases the
+  old one.
+* **Stacks**: the user stack is set up by the ELF loader (i386: 4 pages
+  just below the user/kernel boundary, with a small random offset;
+  riscv64: 16 KiB just below `USER_TOP`). The **kernel stack** (8 pages,
+  32 KiB) is kernel memory: it lives in the kernel half of the address
+  space (i386) or the supervisor-only direct map (riscv64), is never
+  user-accessible, and holds nothing userland can address.
+
+---
+
+## 10. Filesystem
+
+### 10.1 Mounts
+
+| Path | Filesystem | Notes |
+|------|------------|-------|
+| `/` | MUPIXFS | initrd, read-only, flat (single directory) |
+| `/disk` | FAT32 | only when a block device is present |
+
+Mounts are attached by the kernel at boot; there is no mount syscall.
+
+### 10.2 Paths
+
+* `/`-separated and interpreted from the root mount: a leading `/` is
+  optional and repeated separators are skipped, so `"disk/x"` and
+  `"/disk/x"` name the same file. `""` and `"/"` name the root.
+* Lexically normalized before the walk: repeated `/` and a trailing `/`
+  collapse, `.` is skipped, `..` pops a component (never above `/`).
+* Limits: a component is at most 255 bytes, the whole path is shorter than
+  1024 bytes, and at most 32 components are accepted. At the syscall
+  boundary paths are further limited to 255 bytes (see 2.3).
+* `..` at a mount root returns to the mount point's parent.
+* Case sensitivity: MUPIXFS compares names **byte-exactly**
+  (case-sensitive); FAT32 compares ASCII case-insensitively.
+* Symlinks do not exist; resolution is lexical and exact.
+
+### 10.3 Open flags
+
+The values match the kernel's `VFS_O_*` bits and are FROZEN:
+
+| Flag | Value | Meaning |
+|------|-------|---------|
+| `O_RDONLY` | 0x1 | read access |
+| `O_WRONLY` | 0x2 | write access |
+| `O_RDWR` | 0x3 | both |
+| `O_CREAT` | 0x4 | create if missing |
+| `O_TRUNC` | 0x8 | truncate to zero |
+| `O_APPEND` | 0x10 | write at end |
+
+`flags == 0` is accepted by `open` as read-only. The access field must be
+non-zero after that mapping, and unknown bits are rejected with `-1`.
+
+---
+
+## 11. Struct layouts
+
+### 11.1 `struct mupix_stat` (FROZEN)
+
+Defined identically in `libc/include/unistd.h` and `kernel/include/kernel/fd.h`:
+
+```c
+struct mupix_stat {
+    uint32_t ino;    /* filesystem inode number */
+    uint32_t type;   /* MUPIX_S_IFREG (0) or MUPIX_S_IFDIR (1) */
+    uint32_t size;   /* file size in bytes (0 for directories) */
+    uint32_t mode;   /* Unix permission bits */
+    uint32_t nlink;  /* link count */
+};
+```
+
+Layout on **both** architectures (i386 and riscv64):
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `ino` | 0 | 4 |
+| `type` | 4 | 4 |
+| `size` | 8 | 4 |
+| `mode` | 12 | 4 |
+| `nlink` | 16 | 4 |
+| **total** | | **20** (alignment 4) |
+
+These values are asserted at compile time in
+`sdk/examples/abi_check.c`; the build fails if the header changes.
+
+Other kernel structures (task descriptors, inodes, object headers) are
+internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and
+may change at any time.
+
+---
+
+## 12. Frozen and experimental
+
+### 12.1 FROZEN (no change without a major ABI bump)
+
+* Syscall numbers 1..37 and their argument order; number 0 is invalid;
+  numbering is append-only.
+* The register conventions of section 2 (`int 0x80` / `ecall`, argument and
+  result registers).
+* The all-errors-are-`-1` convention, until a negative-errno convention
+  replaces it in a major release.
+* The handle encoding: low 16 bits slot, high 16 bits generation, slot 0
+  invalid, 64-slot table.
+* `struct mupix_stat` field order, sizes, offsets and the type values 0/1.
+* `O_*` flag values.
+* Four machine words per IPC message and one capability per `send`.
+* `SHM_MAX_SIZE` = 1 MiB and the page granularity of shm.
+
+### 12.2 EXPERIMENTAL (may change in a minor release)
+
+* Everything else, including: console output formats of `ps`, `meminfo`,
+  `dmesg`, `clear` and `exit`; the exact text of diagnostics.
+* Scheduling and wakeup order; FIFO order of waiters (explicitly not part
+  of the IPC contract).
+* Handle generation wraparound behaviour and the point at which handles
+  become negative.
+* FAT32/MUPIXFS ownership and mode policy; mount options.
+* `getrandom`'s 4096-byte cap.
+* `shm_map` behavior for flag bits other than bit 0.
+* Limits of `execve` argv/envp on riscv64 and the i386 "argv ignored"
+  behavior.
+* `read` (11) input behavior on platforms without a console input driver.
+
+### 12.3 UNSPECIFIED
+
+Stack alignment at syscall entry, register state other than the result
+register, message contents across architectures, and anything not stated
+in this document.
+
+---
+
+## 13. Stability policy and deprecation
+
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.1`).
+  * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
+  * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
+    flags or fields.
+* Before 1.0 the ABI is pre-release: `0.MINOR` is treated as a
+  compatibility series, so FROZEN items may still change from `0.1` to
+  `0.2` when the code demands it. Such a change is recorded in this
+  document. From 1.0 on, only a major bump may change a FROZEN item.
+* Additions:
+  * New syscalls are appended with the next number.
+  * New flags use previously unused bits.
+  * New struct fields are appended and require a new stat version or a
+    size field; existing offsets never move.
+* Deprecation: a syscall is marked "deprecated" in this document but keeps
+  its number and behavior until the next major release; numbers are never
+  reused. Programs should stop using it at the next minor release.
+* Handle encoding changes require a major bump.
+
+---
+
+## Appendix A: building examples
+
+The SDK is staged under `build/sdk/` by `make sdk`:
+
+```
+make sdk                 # copies libc/include/*.h, ABI.md, VERSION, examples
+make ARCH=i386 sdk-examples
+make ARCH=riscv64 sdk-examples
+```
+
+`sdk-examples` compiles the staged examples against the staged headers with
+the project's userland flags and links them against the in-tree libc. The
+underlying compiler/linker invocations (for a developer not using the
+Makefile) are:
+
+i386:
+
+```
+clang -m32 -fstack-protector-strong -mstack-protector-guard=global \
+      -fno-builtin -nostdinc -fno-pie -ffreestanding \
+      -Ibuild/sdk/include \
+      -c build/sdk/examples/hello.c -o build/i386/sdk-examples/hello.o
+ld.lld -m elf_i386 -T user/user.ld -o build/i386/sdk-examples/hello \
+      build/i386/libc/src/crt0.o build/i386/libc/src/string.o \
+      build/i386/libc/src/stdlib.o build/i386/libc/src/stack_chk.o \
+      build/i386/libc/src/syscall.o build/i386/libc/src/stdio.o \
+      build/i386/libc/src/unistd.o build/i386/sdk-examples/hello.o
+```
+
+riscv64:
+
+```
+clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d \
+      -fstack-protector-strong -fno-builtin -nostdinc -fno-pie -ffreestanding \
+      -Ibuild/sdk/include \
+      -c build/sdk/examples/hello.c -o build/riscv64/sdk-examples/hello.o
+ld.lld -m elf64lriscv -T user/user64.ld -o build/riscv64/sdk-examples/hello \
+      build/riscv64/userlibc/libc/src/crt0_riscv.o \
+      build/riscv64/userlibc/libc/src/string.o \
+      build/riscv64/userlibc/libc/src/stdlib.o \
+      build/riscv64/userlibc/libc/src/stack_chk.o \
+      build/riscv64/userlibc/libc/src/syscall_riscv.o \
+      build/riscv64/userlibc/libc/src/stdio.o \
+      build/riscv64/userlibc/libc/src/unistd.o \
+      build/riscv64/sdk-examples/hello.o
+```
+
+The exact flag sets live in `arch/i386/make.config` and
+`arch/riscv64/make.config`; the Makefile target always uses the current
+ones.
+
+Only `libc/include/*.h` are needed to build a program: they depend on the
+compiler's predefined types (`__SIZE_TYPE__`, ...), not on any arch header,
+so the staging directory contains exactly those eight headers. Arch headers
+(`arch/<arch>/include`) are kernel-internal and are not part of the SDK.
+
+---
+
+## Appendix B: sources of this contract
+
+| Topic | Source |
+|-------|--------|
+| syscall numbers | `kernel/include/kernel/syscall.h` |
+| dispatch, argument handling, errors | `kernel/syscall/syscall.c` |
+| i386 register mapping | `arch/i386/kernel/syscall.c` |
+| riscv64 register mapping | `arch/riscv64/kernel/trap.c` |
+| handle encoding, access bits | `kernel/include/kernel/object.h`, `kernel/object/object.c` |
+| fd layer | `kernel/include/kernel/fd.h`, `kernel/fs/fd.c` |
+| IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
+| shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
+| VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |
+| credentials, PIDs, process state | `kernel/include/kernel/sched.h`, `kernel/mm/sched.c` |
+| public headers | `libc/include/*.h` |
+| FS ownership policy | `kernel/fs/mupixfs.c`, `kernel/fs/fat32_vfs.c` |
+| mounts | `kernel/main.c` |
+| platform flags | `arch/i386/make.config`, `arch/riscv64/make.config` |
