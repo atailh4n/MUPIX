@@ -1,0 +1,36 @@
+# Host-side test suites
+
+`make test-host` runs `scripts/run_tests.sh`, which builds and runs each
+suite with the host compiler (clang) and the host C library.
+
+There are two kinds of suite, and the distinction matters when a kernel
+change breaks a test:
+
+- **Real code** - the suite compiles the actual kernel source and drives
+  it with fakes. A failure here is a kernel bug.
+- **Mirror / format test** - the suite reimplements the logic on the host
+  (or exercises the host libc) to pin down an on-disk format or an
+  invariant. A failure here means the expected contract changed, but the
+  suite does not run the kernel implementation itself.
+
+| Suite | Source | Kind |
+|-------|--------|------|
+| `test_mupixfs` | `tests/test_mupixfs.c` | Mirror: parses a MUPIXFS image by reimplementing the layout; does not compile `kernel/fs/mupixfs.c`. |
+| `test_elf` | `tests/test_elf.c` | Mirror: validates ELF32 headers/phdrs with its own structs; does not compile `arch/i386/kernel/elf32.c`. |
+| `test_libc_string` | `tests/test_libc_string.c` | Mirror: exercises the **host** libc's `string.h`, not `libc/src/string.c`; it pins down expected semantics only. |
+| `test_pmm` | `tests/test_pmm.c` | Mirror: a simplified bitmap allocator that mirrors `kernel/mm/pmm.c` invariants. |
+| `test_object` | `tests/test_object.c` + `kernel/object/object.c` | Real code (kmalloc/kfree and panic stubbed). |
+| `test_block` | `tests/test_block.c` + `kernel/block/block.c` | Real code (in-memory fake devices). |
+| `test_fat32` | `tests/test_fat32.c` + `kernel/fs/fat32.c`, `kernel/block/block.c` | Real code (in-memory fake block devices, programmatically built FAT32 images). |
+| `test_vfs` | `tests/test_vfs.c` + `kernel/fs/vfs.c` | Real code (RAM filesystem defined by the test). |
+| `test_acpi_aml` | `tests/test_acpi_aml.c` + `kernel/acpi/acpi_aml.c` | Real code (pure parser, synthetic AML blobs). |
+| `test_acpi_madt` | `tests/test_acpi_madt.c` + `kernel/acpi/acpi_madt.c` | Real code (pure parser, synthetic tables). |
+| `test_fdt` | `tests/test_fdt.c` + `kernel/fdt/fdt.c` | Real code (pure parser, hand-built device-tree blobs). |
+| `test_random` | `tests/test_random.c` + `kernel/random/random.c` | Real code (arch entropy hook and kernel symbols stubbed). |
+
+## Adding a suite
+
+`run_tests.sh` does not auto-discover tests: add the compile line *and* the
+`run_test` line by hand. Put the include path that matches the code under
+test (`-Ikernel/include`, and `-Iarch/<arch>/include` only when an arch
+header is genuinely needed).

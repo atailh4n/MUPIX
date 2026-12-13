@@ -1,9 +1,8 @@
 #include <kernel/fs.h>
+#include <kernel/mupixfs_vfs.h>
+#include <kernel/vfs.h>
 #include <kernel/kmalloc.h>
 #include <string.h>
-#ifdef __i386__
-#include <arch/vga.h>
-#endif
 #include <kernel/console.h>
 #include <stdlib.h>
 #include <kernel/types.h>
@@ -20,9 +19,7 @@ void mupixfs_init(void *mmap_addr)
     // Magic control (null terminator is not included as we're searching for MFF1)
     if (memcmp(header->magic, MUPIXFS_MAGIC, 4))
     {
-#ifdef __i386__
-        vga_clear_screen();
-#endif
+        console_clear();
         console_puts("[ERR]: MUPIXFS magic mismatch."); console_putc('\n');
         console_puts("Found instead: ");
         console_put_hex(*(uint32_t *)header->magic);

@@ -1,5 +1,5 @@
 #include <arch/acpi.h>
-#include <arch/acpi_aml.h>
+#include <kernel/acpi_aml.h>
 #include <arch/io.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>

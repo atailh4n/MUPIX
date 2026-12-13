@@ -20,6 +20,11 @@ void arch_console_putc(char c)
     print_char(c, VGA_WHITE);
 }
 
+void arch_console_clear(void)
+{
+    vga_clear_screen();
+}
+
 char arch_console_getc(void)
 {
     if (serial_has_data())

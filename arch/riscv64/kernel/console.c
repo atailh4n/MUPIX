@@ -18,6 +18,11 @@ void arch_console_putc(char c)
     sbi_console_putc(c);
 }
 
+void arch_console_clear(void)
+{
+    /* The SBI console is a raw byte sink: there is nothing to clear. */
+}
+
 char arch_console_getc(void)
 {
     /* No input driver in the bring-up kernel; SBI has no legacy getchar

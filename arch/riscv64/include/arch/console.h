@@ -15,7 +15,11 @@ void arch_console_putc(char c);
 char arch_console_getc(void);
 
 /* Convenience printers used by the riscv64 boot code.  They are built
- * only for riscv64, so the i386 kernel image is unaffected. */
+ * only for riscv64, so the i386 kernel image is unaffected.
+ *
+ * Deliberately distinct from the generic console_put_hex()/console_putdec():
+ * these print a "0x" prefix with lowercase, minimal hex digits (and a full
+ * 64-bit decimal), which the boot transcripts depend on. */
 void console_puthex(uint64_t value);
 void console_putdec64(uint64_t value);
 

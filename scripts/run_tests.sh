@@ -36,9 +36,8 @@ echo "  Building test_block..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_block.c kernel/block/block.c -o "$BUILD_DIR/test_block"
 
 # Test 7: FAT32 core (compiles the real kernel/fs/fat32.c and the block layer)
-# fat32.h pulls vfs.h, which now embeds a spinlock_t from arch/spinlock.h.
 echo "  Building test_fat32..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
 
 # Test 8: VFS core (compiles the real kernel/fs/vfs.c against a RAM FS)
 echo "  Building test_vfs..."
@@ -48,15 +47,15 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/
 
 # Test 9: ACPI \_S5 AML parser (pure function, no arch dependencies)
 echo "  Building test_acpi_aml..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_aml.c arch/i386/acpi/acpi_aml.c -o "$BUILD_DIR/test_acpi_aml"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_acpi_aml.c kernel/acpi/acpi_aml.c -o "$BUILD_DIR/test_acpi_aml"
 
 # Test 10: MADT parser (pure function, no arch dependencies)
 echo "  Building test_acpi_madt..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/i386/include tests/test_acpi_madt.c arch/i386/acpi/acpi_madt.c -o "$BUILD_DIR/test_acpi_madt"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_acpi_madt.c kernel/acpi/acpi_madt.c -o "$BUILD_DIR/test_acpi_madt"
 
-# Test 11: riscv64 FDT parser (compiles the real arch/riscv64/kernel/fdt.c)
+# Test 11: FDT parser (compiles the real kernel/fdt/fdt.c)
 echo "  Building test_fdt..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_fdt.c arch/riscv64/kernel/fdt.c -o "$BUILD_DIR/test_fdt"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fdt.c kernel/fdt/fdt.c -o "$BUILD_DIR/test_fdt"
 
 # Test 12: kernel CSPRNG (compiles the real kernel/random/random.c).
 # The spinlock header comes from the i386 tree (its irqsave path is a

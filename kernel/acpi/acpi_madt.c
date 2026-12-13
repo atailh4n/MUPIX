@@ -1,8 +1,8 @@
-#include <arch/acpi_madt.h>
+#include <kernel/acpi_madt.h>
 #include <string.h>
 
 /**
- * MADT parser (see arch/acpi_madt.h).
+ * MADT parser (see kernel/acpi_madt.h).
  *
  * Layout: the generic SDT header is 36 bytes, then
  *   uint32 local_apic_address;   (offset 36)

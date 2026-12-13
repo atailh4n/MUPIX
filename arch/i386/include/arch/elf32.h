@@ -1,5 +1,5 @@
-#ifndef _KERNEL_ELF_H
-#define _KERNEL_ELF_H
+#ifndef ARCH_I386_ELF32_H
+#define ARCH_I386_ELF32_H
 
 #include <stdint.h>
 #include <stddef.h>

@@ -1,5 +1,5 @@
 /**
- * Host-side tests for the \_S5 AML parser (arch/i386/acpi/acpi_aml.c).
+ * Host-side tests for the \_S5 AML parser (kernel/acpi/acpi_aml.c).
  *
  * The parser is pure (no arch headers), so synthetic AML blobs cover the
  * encodings and the failure paths that matter in the DSDT scan.
@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <arch/acpi_aml.h>
+#include <kernel/acpi_aml.h>
 
 static int tests_passed = 0;
 static int tests_failed = 0;

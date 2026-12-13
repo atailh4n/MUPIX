@@ -6,7 +6,6 @@
 #include <stdint.h>
 
 #include <kernel/block.h>
-#include <kernel/vfs.h>
 
 /**
  * FAT32 driver core (read and write).
@@ -246,12 +245,5 @@ int fat32_truncate(fat32_volume_t *vol, fat32_dir_entry_t *entry);
  * there is no recursive delete in this task.
  */
 int fat32_unlink(fat32_volume_t *vol, uint32_t dir_cluster, const char *name);
-
-/*
- * VFS adapter for FAT32.  It lives in kernel/fs/fat32_vfs.c, a companion
- * file, so the on-disk core above stays free of VFS types; the adapter is
- * built on the public cluster-level API and fat32_read().
- */
-extern const vfs_fs_type_t fat32_fs_type;
 
 #endif /* KERNEL_FAT32_H */

@@ -1,5 +1,5 @@
 #include <kernel/console.h>
-#include <kernel/elf.h>
+#include <arch/elf32.h>
 #include <kernel/vm.h>
 #include <kernel/pmm.h>
 #include <string.h>

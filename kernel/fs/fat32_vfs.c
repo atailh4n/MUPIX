@@ -1,4 +1,5 @@
 #include <kernel/fat32.h>
+#include <kernel/fat32_vfs.h>
 #include <kernel/kmalloc.h>
 #include <kernel/vfs.h>
 

@@ -28,7 +28,7 @@ static int tests_failed = 0;
 #define TEST_ASSERT_EQ(a, b, msg) \
     TEST_ASSERT((a) == (b), msg " (expected " #a " == " #b ")")
 
-// ELF32 structures matching kernel/include/kernel/elf.h
+// ELF32 structures matching arch/i386/include/arch/elf32.h
 #define ELF_MAGIC 0x464C457F
 
 typedef uint32_t Elf32_Addr;

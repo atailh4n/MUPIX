@@ -1,7 +1,9 @@
 #include <kernel/boot.h>
 #include <kernel/console.h>
 #include <kernel/fat32.h>
+#include <kernel/fat32_vfs.h>
 #include <kernel/fs.h>
+#include <kernel/mupixfs_vfs.h>
 #include <kernel/object.h>
 #include <kernel/vfs.h>
 #include <arch/task.h>

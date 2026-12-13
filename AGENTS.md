@@ -7,7 +7,7 @@
 - Build kernel + initrd: `make ARCH=i386` (ARCH defaults to i386). Wrapper: `./build_i386.sh`.
 - All generated files go under `build/` (objects, deps, binaries, host tools). Source tree stays clean; `make` leaves only `kernel.bin`/`mupixfs.img` symlinks at root.
 - Clean: `make clean` (removes `build/` + root symlinks); `make distclean` also removes `mupix.iso`.
-- Toggles: `make ARCH=i386 ENABLE_KMSG=0 ENABLE_VFS=0`.
+- Toggles: `make ARCH=i386 ENABLE_KMSG=0`.
 - Run: `make run` (curses) / `make run-headless`; manual: `qemu-system-i386 -kernel kernel.bin -initrd mupixfs.img -serial stdio -display none -no-reboot`.
 - ISO: `make iso` (needs grub-mkrescue or xorriso).
 - Host tests: `make test-host` (runs `scripts/run_tests.sh`, compiles with host clang). `make test` = full build + host tests.
@@ -18,7 +18,7 @@
 ## Architecture (only i386 is real)
 
 - `arch/arm` and `arch/riscv` `make.config` are empty stubs; only `arch/i386` builds.
-- Top-level `Makefile` is the source of truth. `arch/*/make.config` `ARCH_OBJS` is stale/overridden by the Makefile.
+- Top-level `Makefile` is the source of truth for the object lists and build flags.
 - Kernel (`--target=i386-elf`) and userspace (`-m32`, freestanding) are separate builds. `libc/src` is compiled into both; edits affect both and require rebuilding both.
 - Boot flow: multiboot -> `arch_init` -> `kmain` -> `task_create(init_wrapper)` -> ELF-loads `init` from MUPIXFS -> `enter_user_mode`.
 - Console: single output path is `console_*` (`kernel/console/console.c`); VGA/serial are backends. Legacy `tty_*`/`kprint` removed; do not reintroduce.

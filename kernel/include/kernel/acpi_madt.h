@@ -1,5 +1,5 @@
-#ifndef ARCH_ACPI_MADT_H
-#define ARCH_ACPI_MADT_H
+#ifndef KERNEL_ACPI_MADT_H
+#define KERNEL_ACPI_MADT_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -85,4 +85,4 @@ struct madt_info
  */
 int madt_parse(const uint8_t *table, size_t len, struct madt_info *out);
 
-#endif // ARCH_ACPI_MADT_H
+#endif // KERNEL_ACPI_MADT_H

@@ -1,5 +1,5 @@
 /**
- * Host-side tests for the MADT parser (arch/i386/acpi/acpi_madt.c).
+ * Host-side tests for the MADT parser (kernel/acpi/acpi_madt.c).
  *
  * The parser is pure, so synthetic tables cover the entry types and the
  * failure paths the APIC bring-up depends on.
@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <arch/acpi_madt.h>
+#include <kernel/acpi_madt.h>
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -141,7 +141,16 @@ int main(void)
     iso_entry(&b, 0, 16, 16, 0);    /* out of range: ignored */
     CHECK(madt_parse(b.buf, b.len, &info) == 0, "parsed");
     CHECK(info.isos[9].present && info.isos[9].flags == 0x000F, "ISO flags kept");
-    CHECK(!info.isos[16].present, "out-of-range source ignored");
+    {
+        /* Source 16 is out of range and must be ignored.  The isos array is
+         * indexed 0..MADT_MAX_ISA_IRQS-1, so count the present entries
+         * instead of reading isos[16] (out of bounds). */
+        int present = 0;
+        for (int i = 0; i < MADT_MAX_ISA_IRQS; i++)
+            if (info.isos[i].present)
+                present++;
+        CHECK(present == 1, "out-of-range source ignored");
+    }
 
     printf("unknown entry type is skipped\n");
     begin(&b, 0xFEE00000, 0);

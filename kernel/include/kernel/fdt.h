@@ -1,5 +1,5 @@
-#ifndef __ARCH_RISCV64_FDT_H
-#define __ARCH_RISCV64_FDT_H
+#ifndef KERNEL_FDT_H
+#define KERNEL_FDT_H
 
 #include <stdint.h>
 
@@ -66,4 +66,4 @@ const void *fdt_get_prop(uint32_t node_offset, const char *name,
 /* Big-endian 32-bit cell number `index` of a property. */
 uint32_t fdt_read_bits32(const void *prop, uint32_t index);
 
-#endif /* __ARCH_RISCV64_FDT_H */
+#endif /* KERNEL_FDT_H */

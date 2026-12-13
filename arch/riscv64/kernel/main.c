@@ -1,7 +1,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <arch/console.h>
-#include <arch/fdt.h>
+#include <kernel/fdt.h>
 #include <arch/initrd.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>

@@ -50,6 +50,14 @@ void console_puts(const char *s)
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
+void console_clear(void)
+{
+    uint32_t flags;
+    spin_lock_irqsave(&console_lock, &flags);
+    arch_console_clear();
+    spin_unlock_irqrestore(&console_lock, flags);
+}
+
 void console_put_hex(uintptr_t value)
 {
     static const char hex[] = "0123456789ABCDEF";

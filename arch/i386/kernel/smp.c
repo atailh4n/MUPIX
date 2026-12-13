@@ -5,7 +5,7 @@
 #include <arch/lapic.h>
 #include <arch/apic.h>
 #include <arch/acpi.h>
-#include <arch/acpi_madt.h>
+#include <kernel/acpi_madt.h>
 #include <arch/paging.h>
 #include <arch/memlayout.h>
 #include <kernel/pmm.h>

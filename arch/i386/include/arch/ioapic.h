@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
-#include <arch/acpi_madt.h>
+#include <kernel/acpi_madt.h>
 
 /**
  * I/O APIC (i386)

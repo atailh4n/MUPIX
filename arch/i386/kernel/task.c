@@ -7,7 +7,7 @@
 #include <arch/idt.h>
 #include <kernel/fs.h>
 #include <kernel/object.h>
-#include <kernel/elf.h>
+#include <arch/elf32.h>
 #include <kernel/shmem.h>
 #include <kernel/aslr.h>
 #include <arch/vga.h>

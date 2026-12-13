@@ -1,8 +1,8 @@
-#include <arch/acpi_aml.h>
+#include <kernel/acpi_aml.h>
 #include <stddef.h>
 
 /**
- * \_S5 package parser (see arch/acpi_aml.h).
+ * \_S5 package parser (see kernel/acpi_aml.h).
  *
  * AML integer encodings handled here:
  *   0x00 ZeroOp, 0x01 OneOp, 0x0A BytePrefix, 0x0B WordPrefix,

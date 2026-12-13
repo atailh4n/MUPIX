@@ -1,5 +1,5 @@
-#ifndef ARCH_ACPI_AML_H
-#define ARCH_ACPI_AML_H
+#ifndef KERNEL_ACPI_AML_H
+#define KERNEL_ACPI_AML_H
 
 #include <stdint.h>
 
@@ -30,4 +30,4 @@
 int acpi_aml_parse_s5(const uint8_t *aml, uint32_t len,
                      uint8_t *slp_typa, uint8_t *slp_typb);
 
-#endif // ARCH_ACPI_AML_H
+#endif // KERNEL_ACPI_AML_H

@@ -3,7 +3,6 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include <kernel/vfs.h>
 
 #define MUPIXFS_MAGIC "MFF1"
 #define MUPIXFS_MAX_FILENAME 64
@@ -31,13 +30,5 @@ void *mupixfs_load_file(const char *name, size_t *size);
  * data files are skipped, not treated as failures.
  */
 void vfs_boot_self_test(int disk_mounted);
-
-/*
- * VFS adapter: the initrd as a single root directory holding every entry.
- * The adapter lives in mupixfs.c because it reads the same static initrd
- * state (header/entries/base) that the parser owns; a companion file would
- * only need accessors back into this one.
- */
-extern const vfs_fs_type_t mupixfs_fs_type;
 
 #endif

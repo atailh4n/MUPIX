@@ -1,5 +1,5 @@
 /**
- * Host-side tests for the riscv64 FDT parser (arch/riscv64/kernel/fdt.c).
+ * Host-side tests for the FDT parser (kernel/fdt/fdt.c).
  *
  * Blobs are assembled by hand so the valid trees and every malformed case
  * are fully controlled.  Malformed inputs must return an error and never
@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <arch/fdt.h>
+#include <kernel/fdt.h>
 
 static int tests_passed;
 static int tests_failed;

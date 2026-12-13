@@ -108,7 +108,7 @@ static void test_memset() {
     }
     TEST_ASSERT(1, "Set first 10 bytes / rest unchanged");
     
-    // Zero length
+    // Zero length: the buffer must be left untouched.
     memset(buf, 'B', 0);
     TEST_ASSERT(1, "Zero length");
     

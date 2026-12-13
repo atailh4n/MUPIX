@@ -2,7 +2,6 @@
 # Primary architecture target (can be overridden: make ARCH=i386)
 ARCH ?= i386
 ENABLE_KMSG ?= 1
-ENABLE_VFS ?= 1
 BUILD_DIR ?= build
 
 include arch/$(ARCH)/make.config
@@ -32,7 +31,7 @@ endif
 
 # Kernel compilation flags
 CFLAGS   = $(ARCH_CFLAGS)
-CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_VFS=$(ENABLE_VFS) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
+CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
@@ -78,9 +77,9 @@ HOST_CFLAGS   = -O2 -Wall -Wextra
 # Dependency tracking flags
 DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
 
-# Architecture-specific objects (source-relative).  The list is selected
-# here rather than trusting arch/$(ARCH)/make.config (its ARCH_OBJS is stale,
-# see AGENTS.md).
+# Architecture-specific objects (source-relative).  The top-level Makefile
+# is the single source of truth for these lists; arch/$(ARCH)/make.config
+# only carries compiler/linker flags.
 ifeq ($(ARCH),i386)
 ARCH_OBJS = \
 	arch/i386/boot/boot.o \
@@ -97,11 +96,10 @@ ARCH_OBJS = \
 	arch/i386/kernel/smp.o \
 	arch/i386/kernel/syscall.o \
 	arch/i386/kernel/task.o \
+	arch/i386/kernel/elf32.o \
 	arch/i386/kernel/console.o \
 	arch/i386/kernel/panic.o \
 	arch/i386/acpi/acpi.o \
-	arch/i386/acpi/acpi_aml.o \
-	arch/i386/acpi/acpi_madt.o \
 	arch/i386/apic/apic.o \
 	arch/i386/apic/lapic.o \
 	arch/i386/apic/ioapic.o \
@@ -123,7 +121,6 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/user.o \
 	arch/riscv64/kernel/panic.o \
 	arch/riscv64/kernel/sbi.o \
-	arch/riscv64/kernel/fdt.o \
 	arch/riscv64/kernel/timer.o \
 	arch/riscv64/kernel/trap.o \
 	arch/riscv64/kernel/trap_entry.o \
@@ -150,13 +147,14 @@ KERNEL_OBJS = \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
+	kernel/acpi/acpi_aml.o \
+	kernel/acpi/acpi_madt.o \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
 	kernel/fs/fat32_vfs.o \
 	kernel/fs/vfs.o \
 	kernel/fs/fd.o \
 	kernel/fs/boot_selftest.o \
-	kernel/process/elf.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o
@@ -176,6 +174,7 @@ KERNEL_OBJS = \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \
+	kernel/fdt/fdt.o \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
 	kernel/fs/fat32_vfs.o \

@@ -1,6 +1,6 @@
 #include <stdint.h>
 #include <stddef.h>
-#include <arch/fdt.h>
+#include <kernel/fdt.h>
 
 /*
  * Flattened device tree reader.

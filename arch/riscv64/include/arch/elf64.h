@@ -7,7 +7,7 @@
 /*
  * ELF64 program loader for riscv64 userland.
  *
- * The i386 loader (kernel/process/elf.c) is ELF32 and maps into the i386
+ * The i386 loader (arch/i386/kernel/elf32.c) is ELF32 and maps into the i386
  * address space; this one is the riscv64 counterpart and maps into the
  * Sv39 user directory that is active when it is called (paging_switch
  * first).  Its layout constants are the user ABI of this architecture.

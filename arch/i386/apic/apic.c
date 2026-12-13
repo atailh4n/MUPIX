@@ -1,6 +1,6 @@
 #include <arch/apic.h>
 #include <arch/acpi.h>
-#include <arch/acpi_madt.h>
+#include <kernel/acpi_madt.h>
 #include <arch/io.h>
 #include <arch/ioapic.h>
 #include <arch/lapic.h>

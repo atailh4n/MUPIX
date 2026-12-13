@@ -22,6 +22,8 @@
 void console_init(void);
 void console_putc(char c);
 void console_puts(const char *s);
+/* Clear the console output device. */
+void console_clear(void);
 /* Prints sizeof(uintptr_t)*2 hex digits: 8 on i386, 16 on riscv64. */
 void console_put_hex(uintptr_t value);
 /* Prints an unsigned 32-bit value in decimal. */
@@ -31,6 +33,7 @@ char console_getc(void);
 /* ---- arch backend (implemented per architecture) ---- */
 void arch_console_init(void);
 void arch_console_putc(char c);
+void arch_console_clear(void);
 char arch_console_getc(void);
 
 #endif /* KERNEL_CONSOLE_H */
