@@ -3,6 +3,7 @@
 #include <kernel/pmm.h>
 #include <kernel/panic.h>
 #include <arch/memlayout.h>
+#include <arch/spinlock.h>
 #include <arch/vga.h>
 #include <string.h>
 
@@ -16,6 +17,13 @@
 
 static kmalloc_block_t *heap_start = NULL;
 static int heap_initialized = 0;
+
+/*
+ * One lock for the whole heap list.  Leaf lock: kmalloc/kfree never call
+ * another subsystem while holding it (the heap is a fixed physical span
+ * carved once by kmalloc_init).
+ */
+static spinlock_t heap_lock;
 
 /**
  * kmalloc_init - Bootstrap the heap from physical regions
@@ -55,6 +63,9 @@ void *kmalloc(size_t size)
     if (!heap_initialized)
         return NULL;
 
+    uint32_t flags;
+    spin_lock_irqsave(&heap_lock, &flags);
+
     // Align size to 4 bytes
     size = (size + 3) & ~3;
 
@@ -77,11 +88,13 @@ void *kmalloc(size_t size)
             }
 
             curr->is_free = 0;
+            spin_unlock_irqrestore(&heap_lock, flags);
             return (void *)((uint32_t)curr + sizeof(kmalloc_block_t));
         }
         curr = curr->next;
     }
 
+    spin_unlock_irqrestore(&heap_lock, flags);
     panic("KMALLOC: Heap exhausted (Out of Memory)");
     return NULL;
 }
@@ -96,6 +109,9 @@ void kfree(void *ptr)
 {
     if (!ptr)
         return;
+
+    uint32_t flags;
+    spin_lock_irqsave(&heap_lock, &flags);
 
     kmalloc_block_t *block = (kmalloc_block_t *)((uint32_t)ptr - sizeof(kmalloc_block_t));
     block->is_free = 1;
@@ -117,6 +133,8 @@ void kfree(void *ptr)
         }
         curr = curr->next;
     }
+
+    spin_unlock_irqrestore(&heap_lock, flags);
 }
 
 /**

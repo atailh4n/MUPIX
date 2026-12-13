@@ -6,6 +6,7 @@
 #include <string.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>
+#include <arch/percpu.h>
 #include <arch/vga.h>
 
 /**
@@ -29,10 +30,18 @@
  */
 #define BOOTSTRAP_MAP_LIMIT 0x04000000u
 
-uint32_t *kernel_page_dir = NULL;
-
-/* Physical address of the directory paging_init() built. */
+/* Physical address of the directory paging_init() built (shared). */
 static phys_addr_t kernel_dir_phys = 0;
+
+uint32_t *paging_current_dir(void)
+{
+    return this_cpu()->page_dir;
+}
+
+phys_addr_t paging_current_dir_phys(void)
+{
+    return this_cpu()->page_dir_phys;
+}
 
 /**
  * map_direct_range - Map [phys_start, phys_end) at KERNEL_VIRT_BASE + phys
@@ -90,7 +99,8 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write)
     if (addr >= KERNEL_VIRT_BASE || len > (size_t)(KERNEL_VIRT_BASE - addr))
         return false;
 
-    if (kernel_page_dir == NULL)
+    const uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
         return false;
 
     /* Last byte of the range; the range stays below KERNEL_VIRT_BASE. */
@@ -98,7 +108,7 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write)
 
     for (uint32_t page = addr & ~0xFFFu;; page += 0x1000)
     {
-        const uint32_t pde = kernel_page_dir[page >> 22];
+        const uint32_t pde = dir[page >> 22];
         if (!(pde & PAGING_PAGE_PRESENT) || !(pde & PAGING_PAGE_USER))
             return false;
         if (write && !(pde & PAGING_PAGE_RW))
@@ -165,8 +175,12 @@ void paging_init(const boot_memmap_t *memmap)
     if (!(vga_pt[(vga_virt >> 12) & 0x3FF] & PAGING_PAGE_PCD))
         panic("paging: VGA is not uncached");
 
-    kernel_page_dir = dir;
     kernel_dir_phys = dir_phys;
+
+    /* This CPU (the BSP) is the first to load it. */
+    struct cpu *cpu = this_cpu();
+    cpu->page_dir = dir;
+    cpu->page_dir_phys = dir_phys;
 
     /*
      * Keep interrupts out across the switch: handlers must never run
@@ -215,7 +229,7 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     const uint32_t pd_idx = vaddr >> 22;
     const uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
-    uint32_t *page_dir = kernel_page_dir;
+    uint32_t *page_dir = paging_current_dir();
     if (page_dir == NULL)
         panic("map_page: paging not initialized");
 
@@ -283,7 +297,7 @@ void paging_destroy_dir(phys_addr_t dir_phys)
         panic("paging_destroy_dir: refusing to destroy the kernel directory");
 
     uint32_t *dir = (uint32_t *)phys_to_virt(dir_phys);
-    if (dir == kernel_page_dir)
+    if (dir == paging_current_dir())
         panic("paging_destroy_dir: refusing to destroy the active directory");
 
     for (uint32_t i = 0; i < 768; i++)
@@ -367,12 +381,16 @@ void paging_switch(phys_addr_t dir_phys)
 {
     const phys_addr_t target = (dir_phys != 0) ? dir_phys : kernel_dir_phys;
     uint32_t *dir = (uint32_t *)phys_to_virt(target);
+    struct cpu *cpu = this_cpu();
 
-    if (dir == kernel_page_dir)
+    if (dir == cpu->page_dir && target == cpu->page_dir_phys)
         return;
 
-    kernel_page_dir = dir;
+    cpu->page_dir = dir;
+    cpu->page_dir_phys = target;
 
-    /* The only CR3 write outside paging_init(). */
+    /* The only CR3 write outside paging_init().  Per CPU: no TLB shootdown
+     * is needed because page tables are only modified by the task that
+     * owns them (see the SMP notes in paging.h). */
     asm volatile("mov %0, %%cr3" : : "r"((uint32_t)target) : "memory");
 }

@@ -85,7 +85,19 @@ typedef struct sched_task
     int      has_exited;
     uint32_t wake_tick;
 
-    struct sched_task *next;
+    struct sched_task *next;      /* run-queue link */
+
+    /*
+     * SMP ownership.  0 means the task is not executing on any CPU; a
+     * non-zero value is (cpu index + 1).  A task is on exactly one CPU at
+     * a time, and it is NEVER placed on a run queue while on_cpu != 0.
+     * The reaper waits for on_cpu == 0 before destroying the address
+     * space: at that point the finishing switch has already changed CR3.
+     */
+    volatile uint32_t on_cpu;
+
+    struct sched_task *all_next;   /* global task list (ps, wait) */
+    struct sched_task *sleep_next; /* global sleep list */
 } sched_task_t;
 
 /**
@@ -188,5 +200,28 @@ void sched_sleep(uint32_t ticks);
 uint64_t sched_get_ticks(void);
 uint32_t sched_alloc_pid(void);
 void sched_dump(void);
+
+/*
+ * sched_finish_switch - Complete the switch that brought this task in
+ *
+ * Called immediately after the context switch (or at the start of a new
+ * task) on the CPU now running: it clears the outgoing task's on_cpu and
+ * re-queues it if it is still READY.  Enqueueing after the switch is what
+ * makes it impossible for another CPU to run a task that is still
+ * executing on this one.
+ */
+void sched_finish_switch(void);
+
+/*
+ * sched_ap_start - Enter this AP's idle task and scheduler loop
+ *
+ * Called from ap_entry() once the AP's LAPIC timer is running.  Never
+ * returns.
+ */
+void sched_ap_start(void);
+
+/* sched_cpu_prepare - Create @c's idle task before the AP is started. */
+struct cpu;
+void sched_cpu_prepare(struct cpu *c);
 
 #endif

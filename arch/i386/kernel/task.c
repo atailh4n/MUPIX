@@ -23,11 +23,6 @@
  * kernel/mm/sched.c.
  */
 
-/* PID allocation is now centralized in sched.c (next_pid starts at 1).
- * This static is kept for compatibility but should not be used for new allocations.
- * User tasks will receive PIDs from the shared scheduler counter. */
-static uint32_t next_pid = 100; // Legacy: user tasks historically started from 100
-
 /**
  * task_init - Bootstrap tasking
  *
@@ -159,7 +154,15 @@ static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
  */
 void task_bootstrap()
 {
+    /*
+     * The switch that brought us here left the outgoing task unqueued
+     * (it was still executing).  Finish it now, before enabling
+     * interrupts, exactly like a resumed context does after
+     * switch_to_task().
+     */
+    sched_finish_switch();
     asm volatile("sti");
+
     sched_task_t *curr = sched_get_current();
     if (curr->user_regs)
     {
@@ -374,6 +377,9 @@ int task_fork(struct regs *parent_regs)
  */
 int task_execve(const char *path, char *const argv[], char *const envp[])
 {
+    (void)argv;
+    (void)envp;
+
     sched_task_t *current = sched_get_current();
     if (!current)
         return -1;

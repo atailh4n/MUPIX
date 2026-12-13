@@ -2,10 +2,18 @@
 #include <arch/io.h>
 #include <arch/vga.h>
 #include <arch/idt.h>
+#include <arch/spinlock.h>
 
 char kbd_buffer[KBD_BUFFER_SIZE];
 int kbd_buffer_head = 0;
 int kbd_buffer_tail = 0;
+
+/*
+ * The IRQ handler (producer) and a reader on another CPU (sys_read)
+ * share the ring.  irqsave because the handler runs on the same CPU as
+ * an interrupted reader.
+ */
+static spinlock_t kbd_lock;
 
 /* Modifier state */
 static int shift_pressed = 0;
@@ -15,20 +23,32 @@ static int caps_lock = 0;
 
 void kbd_putc(char c)
 {
+    uint32_t flags;
+    spin_lock_irqsave(&kbd_lock, &flags);
+
     const int next = (kbd_buffer_head + 1) % KBD_BUFFER_SIZE;
     if (next != kbd_buffer_tail)
     {
         kbd_buffer[kbd_buffer_head] = c;
         kbd_buffer_head = next;
     }
+
+    spin_unlock_irqrestore(&kbd_lock, flags);
 }
 
 char kbd_getchar(void)
 {
-    if (kbd_buffer_head == kbd_buffer_tail)
-        return 0;
-    const char c = kbd_buffer[kbd_buffer_tail];
-    kbd_buffer_tail = (kbd_buffer_tail + 1) % KBD_BUFFER_SIZE;
+    uint32_t flags;
+    spin_lock_irqsave(&kbd_lock, &flags);
+
+    char c = 0;
+    if (kbd_buffer_head != kbd_buffer_tail)
+    {
+        c = kbd_buffer[kbd_buffer_tail];
+        kbd_buffer_tail = (kbd_buffer_tail + 1) % KBD_BUFFER_SIZE;
+    }
+
+    spin_unlock_irqrestore(&kbd_lock, flags);
     return c;
 }
 
@@ -117,7 +137,11 @@ void keyboard_handler(struct regs *r)
 
 int keyboard_has_data(void)
 {
-    return kbd_buffer_head != kbd_buffer_tail;
+    uint32_t flags;
+    spin_lock_irqsave(&kbd_lock, &flags);
+    const int has = kbd_buffer_head != kbd_buffer_tail;
+    spin_unlock_irqrestore(&kbd_lock, flags);
+    return has;
 }
 
 char keyboard_read_char(void)

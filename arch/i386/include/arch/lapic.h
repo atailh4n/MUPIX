@@ -17,6 +17,10 @@
 
 #define LAPIC_SPURIOUS_VECTOR 0xFFu
 
+/* The timer shares IRQ0's vector so the dispatcher's sched_tick() path is
+ * reused unchanged. */
+#define LAPIC_TIMER_VECTOR 0x20u
+
 /**
  * lapic_init - Enable and mask the BSP local APIC
  * @madt_base: local APIC address from the MADT (0 to use the MSR)
@@ -36,9 +40,9 @@ int lapic_init(uint32_t madt_base);
  *
  * The LAPIC page is already mapped by the BSP (every CPU sees its own
  * LAPIC at the same physical address), so this only configures this
- * CPU's registers: TPR 0, every LVT masked (the timer stays masked in
- * 7b), SVR enable.  Returns 0 on success, -1 when the BSP never mapped
- * the page.
+ * CPU's registers: TPR 0, every LVT masked, SVR enable.  The AP starts
+ * its timer afterwards with lapic_timer_start_ap().  Returns 0 on
+ * success, -1 when the BSP never mapped the page.
  */
 int lapic_init_ap(void);
 
@@ -72,5 +76,26 @@ uint32_t lapic_phys_base(void);
 
 /** lapic_eoi - acknowledge the in-service interrupt. */
 void lapic_eoi(void);
+
+/**
+ * lapic_timer_calibrate - Measure the LAPIC timer clock once, on the BSP
+ *
+ * Programs a masked one-shot with divisor 16 and measures it against the
+ * ACPI PM timer (3.579545 MHz), falling back to PIT channel 0 in mode 0.
+ * Stores the initial count for a 100 Hz periodic tick.  Returns 0 on
+ * success.  Must run after apic_init().
+ */
+int lapic_timer_calibrate(void);
+
+/** lapic_timer_start - Start this CPU's 100 Hz periodic tick (BSP). */
+void lapic_timer_start(void);
+
+/**
+ * lapic_timer_start_ap - Start an AP's periodic tick
+ *
+ * Assumes the same LAPIC bus clock as the BSP (all cores of one machine
+ * share it); the count measured on the BSP is reused.
+ */
+void lapic_timer_start_ap(void);
 
 #endif // ARCH_LAPIC_H

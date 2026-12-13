@@ -180,9 +180,10 @@ static void acpi_unmap(struct acpi_mapping *m)
     if (m->window)
     {
         const uint32_t pd_idx = ACPI_TEMP_WINDOW >> 22;
-        if (kernel_page_dir[pd_idx] & PAGING_PAGE_PRESENT)
+        uint32_t *dir = paging_current_dir();
+        if (dir && (dir[pd_idx] & PAGING_PAGE_PRESENT))
         {
-            uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFFu);
+            uint32_t *pt = (uint32_t *)phys_to_virt(dir[pd_idx] & ~0xFFFu);
             bool empty = true;
 
             for (uint32_t j = 0; j < 1024; j++)
@@ -196,8 +197,8 @@ static void acpi_unmap(struct acpi_mapping *m)
 
             if (empty)
             {
-                pmm_free(kernel_page_dir[pd_idx] & ~0xFFFu);
-                kernel_page_dir[pd_idx] = 0;
+                pmm_free(dir[pd_idx] & ~0xFFFu);
+                dir[pd_idx] = 0;
             }
         }
     }

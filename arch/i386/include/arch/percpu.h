@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 #include <arch/gdt.h>
+#include <arch/spinlock.h>
+#include <kernel/types.h>
 
 /**
  * Per-CPU state (i386)
@@ -41,8 +43,22 @@ struct cpu
     struct gdt_entry gdt[CPU_GDT_ENTRIES];
     struct gdt_ptr gdt_ptr;
 
-    /* Reserved for 7c: the task running on this CPU.  Unused in 7b. */
-    struct sched_task *current;
+    /*
+     * Address space loaded in this CPU's CR3.  Page tables are shared
+     * through PDE 768..1023 (the kernel half), so only the user half and
+     * the directory frame differ between CPUs.
+     */
+    uint32_t *page_dir;
+    phys_addr_t page_dir_phys;
+
+    /* ---- per-CPU scheduler state (kernel/mm/sched.c) ---- */
+    struct sched_task *current;   /* running right now */
+    struct sched_task *idle;      /* always-runnable task, never queued */
+    struct sched_task *run_head;  /* local run queue */
+    struct sched_task *run_tail;
+    spinlock_t queue_lock;
+    struct sched_task *prev_task; /* task being finished by the switcher */
+    volatile uint32_t need_resched;
 } __attribute__((aligned(64)));
 
 extern struct cpu cpus[MAX_CPUS];

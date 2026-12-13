@@ -2,300 +2,583 @@
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
-#include <arch/vga.h>
+#include <arch/gdt.h>
 #include <arch/paging.h>
+#include <arch/percpu.h>
+#include <arch/spinlock.h>
 #include <kernel/console.h>
 #include <string.h>
 
-#include "arch/gdt.h"
-
 /**
- * SCHED Implementation - Round Robin Scheduler
+ * SCHED Implementation - SMP round-robin scheduler
  *
- * This scheduler maintains a circular linked list of tasks. Each task is
- * given a time slice (quantum). When the slice expires, or the task blocks,
- * the scheduler switches to the next READY task in the ring.
+ * One run queue per CPU (struct cpu in arch/percpu.h), an idle task per
+ * CPU, and a global sleep list.  A task is on at most one CPU at a time
+ * (on_cpu = cpu index + 1) and is never queued while on_cpu is set.
+ *
+ * LOCKING
+ *  sched_state_lock (irqsave) protects the global task list, the sleep
+ *  list and every on_cpu/state transition.  The per-CPU queue_lock
+ *  protects one run queue.  Order is always
+ *      sched_state_lock -> queue_lock
+ *  and sched_schedule() takes only queue_lock (one at a time, never two).
+ *
+ * FINISH SWITCH
+ *  The outgoing task is enqueued by the task that runs next, AFTER the
+ *  switch, via sched_finish_switch().  A new task calls the same helper
+ *  at the start of task_bootstrap().  This is what makes it impossible
+ *  for another CPU to pick up a task that is still executing here.
+ *
+ * REAP ORDERING
+ *  A zombie is only destroyed when on_cpu == 0 (checked under
+ *  sched_state_lock).  At that point its finish-switch has run on the
+ *  CPU that switched away from it: CR3 no longer points at its address
+ *  space and its kernel stack is no longer in use.
  */
 
-static sched_task_t *current = NULL;
-static sched_task_t *ready_queue = NULL;
-static uint64_t system_ticks = 0;
+static spinlock_t sched_state_lock;
+static sched_task_t *all_tasks;
+static sched_task_t *sleep_head;
+static volatile uint32_t system_ticks;
 static uint32_t next_pid = 1;
+static uint32_t next_cpu_rr;
 
 /* Assembly function defined in switch.asm */
 extern void switch_to_task(uint32_t *old_esp, uint32_t new_esp);
 
-/**
- * sched_init - Bootstrap the scheduler
- *
- * Creates a descriptor for the currently running flow of execution
- * (the kernel main) so it can be managed as a task.
+/* ------------------------------------------------------------------ */
+/* Run queues                                                          */
+/* ------------------------------------------------------------------ */
+
+/* Caller holds c->queue_lock. */
+static sched_task_t *rq_pop(struct cpu *c)
+{
+    sched_task_t *t = c->run_head;
+
+    if (!t)
+        return NULL;
+
+    c->run_head = t->next;
+    if (!c->run_head)
+        c->run_tail = NULL;
+    t->next = NULL;
+    return t;
+}
+
+/*
+ * Enqueue on @c.  Takes the queue lock itself (nested under
+ * sched_state_lock when the caller holds it).  A task that is still on a
+ * CPU must never be queued.
  */
+static void enqueue_on(struct cpu *c, sched_task_t *t)
+{
+    uint32_t flags;
+
+    if (t->on_cpu != 0)
+        return; /* the finisher will retry once on_cpu is cleared */
+
+    spin_lock_irqsave(&c->queue_lock, &flags);
+    t->next = NULL;
+    if (c->run_tail)
+        c->run_tail->next = t;
+    else
+        c->run_head = t;
+    c->run_tail = t;
+    spin_unlock_irqrestore(&c->queue_lock, flags);
+}
+
+/* Round-robin across online CPUs.  Caller holds sched_state_lock. */
+static struct cpu *pick_cpu(void)
+{
+    uint32_t n = cpu_count();
+
+    if (n == 0)
+        n = 1;
+
+    for (uint32_t i = 0; i < n; i++)
+    {
+        struct cpu *c = &cpus[(next_cpu_rr++) % n];
+        if (c->online)
+            return c;
+    }
+
+    return &cpus[0];
+}
+
+/*
+ * Pop from this CPU's queue, then steal from another CPU's queue when it
+ * is empty.  Called with interrupts disabled; at most one queue lock is
+ * held at any time, so stealing cannot deadlock.
+ */
+static sched_task_t *take_next(struct cpu *self)
+{
+    sched_task_t *t;
+
+    spin_lock(&self->queue_lock);
+    t = rq_pop(self);
+    spin_unlock(&self->queue_lock);
+    if (t)
+        return t;
+
+    const uint32_t n = cpu_count();
+    for (uint32_t i = 1; i < n; i++)
+    {
+        struct cpu *v = &cpus[(self->index + i) % n];
+        if (!v->online)
+            continue;
+
+        spin_lock(&v->queue_lock);
+        t = rq_pop(v);
+        spin_unlock(&v->queue_lock);
+        if (t)
+            return t;
+    }
+
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Init                                                                */
+/* ------------------------------------------------------------------ */
+
+static sched_task_t *make_idle(struct cpu *c, uint32_t stack_top)
+{
+    sched_task_t *idle = (sched_task_t *)kmalloc(sizeof(sched_task_t));
+    if (!idle)
+        panic("SCHED: Failed to allocate idle task descriptor");
+
+    memset(idle, 0, sizeof(*idle));
+    idle->pid = sched_alloc_pid();
+    idle->uid = 0;
+    idle->gid = 0;
+    idle->state = TASK_RUNNING;
+    idle->priority = 1;
+    idle->time_slice = 10;
+    idle->page_dir = 0; /* kernel address space */
+    idle->kernel_stack_top = stack_top;
+    idle->on_cpu = c->index + 1;
+
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    idle->all_next = all_tasks;
+    all_tasks = idle;
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+
+    c->idle = idle;
+    c->current = idle;
+    c->prev_task = NULL;
+    c->run_head = NULL;
+    c->run_tail = NULL;
+    c->need_resched = 0;
+
+    return idle;
+}
+
 void sched_init(void)
 {
-    sched_task_t *kernel_task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
-    if (!kernel_task)
-        panic("SCHED: Failed to allocate kernel task descriptor");
+    struct cpu *c = this_cpu();
 
-    memset(kernel_task, 0, sizeof(sched_task_t));
-
-    kernel_task->pid = next_pid++;
-    kernel_task->parent_pid = 0;
-    kernel_task->uid = 0; /* kernel tasks run as root */
-    kernel_task->gid = 0;
-    kernel_task->state = TASK_RUNNING;
-    kernel_task->priority = 1;
-    kernel_task->time_slice = 10;
-    kernel_task->page_dir = 0; // The boot task runs in the kernel address space
-
-    // Initial ESP will be saved by switch_to_task when we first switch away
-    kernel_task->next = kernel_task; // Circular
-    ready_queue = kernel_task;
-    current = kernel_task;
+    /* The boot flow becomes CPU 0's idle task. */
+    make_idle(c, c->kernel_stack_top);
 
     console_puts("[OK] sched init"); console_putc('\n');
 }
 
-/**
- * sched_schedule - Context switch to the next task
- *
- * Picks the next task in the circular queue that is in the READY state.
- */
-void sched_schedule(void)
+void sched_cpu_prepare(struct cpu *c)
 {
-    if (!current)
+    make_idle(c, c->kernel_stack_top);
+}
+
+/* ------------------------------------------------------------------ */
+/* Switching                                                           */
+/* ------------------------------------------------------------------ */
+
+void sched_finish_switch(void)
+{
+    struct cpu *c = this_cpu();
+    sched_task_t *done = c->prev_task;
+
+    if (!done)
         return;
 
-    sched_task_t *old = current;
+    c->prev_task = NULL;
 
-    // Find next ready task
-    sched_task_t *next = current->next;
-    while (next != current)
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    done->on_cpu = 0;
+
+    /* A task that was preempted (or a woken sleeper) goes back on a
+     * queue only now, never while it was still running.  The idle task is
+     * never queued. */
+    if (done->state == TASK_READY && done != c->idle)
+        enqueue_on(pick_cpu(), done);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+void sched_schedule(void)
+{
+    struct cpu *c = this_cpu();
+    const uint32_t flags = irq_disable_save();
+
+    sched_task_t *prev = c->current;
+    sched_task_t *next = take_next(c);
+
+    spin_lock(&c->queue_lock);
+
+    if (!next)
+        next = c->idle;
+
+    if (next == prev)
     {
-        if (next->state == TASK_READY)
-            break;
-        next = next->next;
+        c->need_resched = 0;
+        spin_unlock(&c->queue_lock);
+        irq_restore(flags);
+        return;
     }
 
-    if (next != current && next->state == TASK_READY)
+    /*
+     * The outgoing task is marked READY but NOT queued here: it is still
+     * executing on this CPU until switch_to_task() has saved its stack.
+     * sched_finish_switch() queues it after the switch.  The idle task is
+     * never queued.
+     */
+    if (prev && prev->state == TASK_RUNNING)
+        prev->state = TASK_READY;
+
+    next->state = TASK_RUNNING;
+    next->on_cpu = c->index + 1;
+    c->prev_task = prev;
+    c->current = next;
+    c->need_resched = 0;
+
+    spin_unlock(&c->queue_lock);
+
+    if (next->kernel_stack_top)
+        tss_set_stack(next->kernel_stack_top);
+
+    /*
+     * Every address space maps the kernel half, so CR3 can be switched
+     * before the stack switch.  This is per CPU: paging_switch() updates
+     * this CPU's page_dir field and CR3 only.
+     */
+    paging_switch(next->page_dir);
+
+    switch_to_task(&prev->esp, next->esp);
+
+    /*
+     * Resumed here in some task's context on this CPU.  Finish the switch
+     * that brought us in, then restore this context's interrupt state.
+     */
+    sched_finish_switch();
+    irq_restore(flags);
+}
+
+void sched_ap_start(void)
+{
+    for (;;)
     {
-        if (old->state == TASK_RUNNING)
-            old->state = TASK_READY;
-        next->state = TASK_RUNNING;
+        sched_schedule();
 
-        if (next->kernel_stack_top)
-        {
-            tss_set_stack(next->kernel_stack_top);
-        }
-
-        /*
-         * Every space maps the kernel half, so the CR3 switch is safe
-         * before the stack switch.  It also flushes the TLB.
-         */
-        paging_switch(next->page_dir);
-
-        current = next;
-        switch_to_task(&old->esp, current->esp);
-    }
-    else
-    {
-        // Keep running current task
-        if (current->state == TASK_RUNNING || current->state == TASK_READY)
-        {
-            current->state = TASK_RUNNING;
-        }
-        else
-        {
-            panic("SCHED: No runnable tasks!");
-        }
+        /* Queue empty: halt with interrupts enabled; the LAPIC timer
+         * (and any IPI) wakes this CPU. */
+        __asm__ volatile("sti; hlt");
     }
 }
 
-/**
- * sched_add_task - Insert a task into the rotation
- */
+/* ------------------------------------------------------------------ */
+/* Task management                                                     */
+/* ------------------------------------------------------------------ */
+
 void sched_add_task(sched_task_t *task)
 {
     if (!task)
         return;
 
-    task->state = TASK_READY;
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
 
-    // Insert after current task in the circular list
-    task->next = current->next;
-    current->next = task;
+    task->state = TASK_READY;
+    task->on_cpu = 0;
+    task->all_next = all_tasks;
+    all_tasks = task;
+
+    enqueue_on(pick_cpu(), task);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
 }
 
 /**
- * sched_tick - Periodic timer interrupt handler
+ * sched_tick - Periodic timer interrupt handler (one per CPU)
  *
- * Drives preemption by tracking time slices.
+ * Runs from each CPU's LAPIC timer.  Wakes sleepers whose deadline has
+ * passed (any CPU may do that), charges the running task a tick and
+ * preempts it when its slice expires.
  */
 void sched_tick(void)
 {
-    if (!current)
+    struct cpu *c = this_cpu();
+
+    const uint32_t now =
+        __atomic_add_fetch(&system_ticks, 1, __ATOMIC_RELAXED);
+
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    sched_task_t **pp = &sleep_head;
+    while (*pp)
+    {
+        sched_task_t *t = *pp;
+
+        if ((int32_t)(now - t->wake_tick) >= 0)
+        {
+            *pp = t->sleep_next;
+            t->sleep_next = NULL;
+            if (t->state == TASK_BLOCKED)
+                t->state = TASK_READY;
+            /* Still on a CPU: its finisher will queue it. */
+            if (t->on_cpu == 0)
+                enqueue_on(pick_cpu(), t);
+        }
+        else
+        {
+            pp = &t->sleep_next;
+        }
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+
+    sched_task_t *cur = c->current;
+    if (!cur)
         return;
 
-    current->run_time++;
-    system_ticks++;
-
-    // Wake up sleeping tasks
-    sched_task_t *node = ready_queue;
-    if (node)
+    /*
+     * Idle is never preempted, but it must still pick up work another CPU
+     * queued (or that the boot flow enqueued): schedule, which returns
+     * immediately when the queue is empty.
+     */
+    if (cur == c->idle)
     {
-        sched_task_t *start = node;
-        do
-        {
-            if (node->state == TASK_BLOCKED && system_ticks >= node->wake_tick)
-                node->state = TASK_READY;
-            node = node->next;
-        } while (node && node != start);
-    }
-
-    if (current->time_slice > 0)
-    {
-        current->time_slice--;
-    }
-
-    if (current->time_slice == 0)
-    {
-        current->time_slice = 10;
         sched_schedule();
+        return;
     }
+
+    if (cur->time_slice > 0)
+        cur->time_slice--;
+
+    if (cur->time_slice == 0)
+    {
+        cur->time_slice = 10;
+        c->need_resched = 1;
+    }
+
+    if (c->need_resched)
+        sched_schedule();
 }
 
 int sched_wait_child(int *status)
 {
-    sched_task_t *cur = current;
+    struct cpu *c = this_cpu();
+    sched_task_t *cur = c->current;
     if (!cur)
         return -1;
 
-    sched_task_t *prev = current;
-    sched_task_t *node = current->next;
+    int has_child = 0;
 
-    do
+    for (;;)
     {
-        if (node != current && node->parent_pid == cur->pid &&
-            (node->state == TASK_ZOMBIE || node->has_exited))
+        sched_task_t *victim = NULL;
+        uint32_t flags;
+
+        spin_lock_irqsave(&sched_state_lock, &flags);
+
+        sched_task_t **pp = &all_tasks;
+        while (*pp)
         {
-            /* Unlink */
-            prev->next = node->next;
+            sched_task_t *t = *pp;
 
-            if (status)
-                *status = node->exit_status;
-            int pid = node->pid;
-
-            /*
-             * Reap.  The zombie can no longer run, so its address space
-             * (and every user frame in it) can go now.  Kernel tasks have
-             * page_dir == 0, for which paging_destroy_dir() is a no-op.
-             */
-            paging_destroy_dir(node->page_dir);
-            kfree((void *)(uintptr_t)node->stack_base);
-            kfree(node->user_regs);
-
-            /*
-             * The zombie kept its handle table alive until now: close
-             * every handle (dropping the objects' references) and free
-             * the table itself.
-             */
-            if (node->objects)
+            if (t != cur && t->parent_pid == cur->pid)
             {
-                object_handle_table_destroy(node->objects);
-                kfree(node->objects);
+                has_child = 1;
+
+                if (t->state == TASK_ZOMBIE || t->has_exited)
+                {
+                    /*
+                     * Never destroy an address space or handle table
+                     * while the zombie still runs on a CPU: on_cpu is
+                     * cleared only after its CR3 switch is complete.
+                     */
+                    if (t->on_cpu == 0)
+                    {
+                        *pp = t->all_next;
+                        victim = t;
+                        break;
+                    }
+                }
             }
 
-            kfree(node);
+            pp = &t->all_next;
+        }
 
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+
+        if (victim)
+        {
+            const int pid = (int)victim->pid;
+            if (status)
+                *status = victim->exit_status;
+
+            /*
+             * Ordering: on_cpu == 0 (seen under the lock) means the
+             * zombie switched away for good, so its page directory is
+             * not in any CR3 and its kernel stack is unused.  Freeing is
+             * safe here, on any CPU.
+             */
+            paging_destroy_dir(victim->page_dir);
+            kfree((void *)(uintptr_t)victim->stack_base);
+            kfree(victim->user_regs);
+
+            if (victim->objects)
+            {
+                object_handle_table_destroy(victim->objects);
+                kfree(victim->objects);
+            }
+
+            kfree(victim);
             return pid;
         }
-        prev = node;
-        node = node->next;
-    } while (node != current);
 
-    /* No ready zombie. If any child exists, yield and let it run; else -1. */
-    int has_child = 0;
-    node = current->next;
-    do
-    {
-        if (node != current && node->parent_pid == cur->pid)
-        {
-            has_child = 1;
-            break;
-        }
-        node = node->next;
-    } while (node != current);
+        if (!has_child)
+            return -1;
 
-    if (!has_child)
-        return -1;
-
-    sched_schedule();
-    return -2;
+        sched_schedule();
+    }
 }
 
 void sched_sleep(uint32_t ticks)
 {
-    if (!current)
+    struct cpu *c = this_cpu();
+    sched_task_t *cur = c->current;
+    if (!cur)
         return;
-    current->wake_tick = (uint32_t)(system_ticks + ticks);
-    current->state = TASK_BLOCKED;
+
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    cur->wake_tick = __atomic_load_n(&system_ticks, __ATOMIC_RELAXED) + ticks;
+    cur->state = TASK_BLOCKED;
+    cur->sleep_next = sleep_head;
+    sleep_head = cur;
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+
     sched_schedule();
 }
 
 uint64_t sched_get_ticks(void)
 {
-    return system_ticks;
+    return __atomic_load_n(&system_ticks, __ATOMIC_RELAXED);
 }
 
 sched_task_t *sched_get_current(void)
 {
-    return current;
+    return this_cpu()->current;
 }
 
-/**
- * sched_exit - Current task completion
- */
 void sched_exit(int status)
 {
-    current->exit_status = status;
-    current->has_exited = 1;
-    current->state = TASK_ZOMBIE;
+    struct cpu *c = this_cpu();
+    sched_task_t *cur = c->current;
 
-    // Immediately switch to another task
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    cur->exit_status = status;
+    cur->has_exited = 1;
+    cur->state = TASK_ZOMBIE;
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+
     sched_schedule();
 
-    // If sched_schedule returns, it means there were no other tasks
     panic("SCHED: System idle after last task exit");
 }
 
 uint32_t sched_alloc_pid(void)
 {
-    return next_pid++;
+    return __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagnostic dump                                                     */
+/* ------------------------------------------------------------------ */
+
+static void dump_dec(uint32_t value)
+{
+    char buf[10];
+    int i = 0;
+
+    if (value == 0)
+    {
+        console_putc('0');
+        return;
+    }
+
+    while (value > 0 && i < (int)sizeof(buf))
+    {
+        buf[i++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    while (i > 0)
+        console_putc(buf[--i]);
+}
+
+static const char *state_name(task_state_t s)
+{
+    switch (s)
+    {
+        case TASK_RUNNING: return "RUNNING";
+        case TASK_READY:   return "READY";
+        case TASK_BLOCKED: return "SLEEP";
+        case TASK_ZOMBIE:  return "ZOMBIE";
+    }
+    return "?";
 }
 
 void sched_dump(void)
 {
-    extern void console_puts(const char *);
-    extern void console_put_hex(uint32_t);
-    sched_task_t *node = ready_queue;
-    if (!node)
+    const uint32_t n = cpu_count();
+
+    console_puts("CPU CURRENT\n");
+    for (uint32_t i = 0; i < n; i++)
     {
-        console_puts("no tasks\n");
-        return;
+        struct cpu *c = &cpus[i];
+        if (!c->online)
+            continue;
+
+        sched_task_t *t = c->current;
+        console_puts("0x"); dump_dec(i);
+        console_puts("  PID 0x"); console_put_hex(t ? t->pid : 0);
+        console_puts(" "); console_puts(t ? state_name(t->state) : "-");
+        console_puts("\n");
     }
-    sched_task_t *start = node;
-    console_puts("PID  STATE\n");
-    do
+
+    console_puts("PID  STATE   CPU\n");
+
+    uint32_t flags;
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    for (sched_task_t *node = all_tasks; node; node = node->all_next)
     {
         console_puts("0x"); console_put_hex(node->pid); console_puts(" ");
-        switch (node->state)
-        {
-            case TASK_RUNNING: console_puts("RUNNING"); break;
-            case TASK_READY: console_puts("READY"); break;
-            case TASK_BLOCKED: console_puts("SLEEP"); break;
-            case TASK_ZOMBIE: console_puts("ZOMBIE"); break;
-        }
+        console_puts(state_name(node->state));
+        console_puts("  ");
+        if (node->on_cpu)
+            dump_dec(node->on_cpu - 1);
+        else
+            console_putc('-');
         console_puts("\n");
-        node = node->next;
-    } while (node && node != start);
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
 }

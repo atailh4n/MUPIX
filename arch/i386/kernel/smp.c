@@ -9,6 +9,7 @@
 #include <arch/paging.h>
 #include <arch/memlayout.h>
 #include <kernel/pmm.h>
+#include <kernel/sched.h>
 #include <kernel/console.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,7 +26,8 @@
  * half where it loads its per-CPU GDT/TSS, initializes its LAPIC and
  * parks in an idle loop.
  *
- * 7b deliberately does not run tasks, timers or console output on APs.
+ * Once the AP's LAPIC timer is running it enters its idle task
+ * (sched_ap_start) and takes work from the per-CPU run queue.
  */
 
 /*
@@ -214,6 +216,10 @@ void ap_entry(uint32_t index)
                      : "r"((uint32_t)paging_kernel_dir_phys())
                      : "memory");
 
+    /* This CPU now runs on the shared kernel directory. */
+    c->page_dir = (uint32_t *)phys_to_virt(paging_kernel_dir_phys());
+    c->page_dir_phys = paging_kernel_dir_phys();
+
     /* Match the BSP's control-register state (CR0 keeps paging on). */
     write_cr0(bsp_cr0);
     write_cr4(bsp_cr4);
@@ -225,15 +231,20 @@ void ap_entry(uint32_t index)
             __asm__ volatile("cli; hlt");
     }
 
+    /*
+     * Same bus clock as the BSP (one machine, one LAPIC clock), so the
+     * BSP's calibrated count gives this CPU the same 100 Hz tick.
+     */
+    lapic_timer_start_ap();
+
     c->online = 1;
 
-    /*
-     * Idle forever.  No timer is enabled on this CPU in 7b, so no
-     * scheduler, PMM, kmalloc or console code runs here.
-     */
-    __asm__ volatile("sti");
+    /* Enter this CPU's idle task, then run tasks from its queue. */
+    sched_ap_start();
+
+    /* sched_ap_start() never returns. */
     for (;;)
-        __asm__ volatile("hlt");
+        __asm__ volatile("cli; hlt");
 }
 
 static int bring_up_ap(struct cpu *c, phys_addr_t temp_dir)
@@ -332,6 +343,13 @@ void smp_init(void)
                 ((uint32_t)phys_to_virt(stack) + AP_STACK_SIZE) & ~0xFu;
 
             gdt_build_cpu(c);
+
+            /*
+             * The scheduler must be ready before the AP enters it: create
+             * this CPU's idle task now, while only the BSP is touching
+             * the descriptor.
+             */
+            sched_cpu_prepare(c);
 
             if (bring_up_ap(c, temp_dir) == 0)
             {

@@ -70,24 +70,36 @@ static void object_unlink_name(object_header_t *object)
     kfree(entry);
 }
 
+/*
+ * ref_count and handle_count are updated atomically: forked processes on
+ * different CPUs hold handles to the same object, so a plain ++/-- would
+ * lose updates.  Only the thread whose decrement reaches zero destroys.
+ *
+ * The object namespace (directories) is mutated only at boot today, so it
+ * needs no runtime lock; lookups are read-only.  If runtime insert/remove
+ * is ever added it must be guarded.
+ */
 void object_reference(object_header_t *object)
 {
     if (!object)
         return;
-    if (object->ref_count == (uint32_t)-1)
+
+    const uint32_t old =
+        __atomic_add_fetch(&object->ref_count, 1, __ATOMIC_RELAXED);
+    if (old == 0 || old == (uint32_t)-1)
         panic("object: ref_count overflow");
-    object->ref_count++;
 }
 
 void object_dereference(object_header_t *object)
 {
     if (!object)
         return;
-    if (object->ref_count == 0)
-        panic("object: ref_count underflow");
 
-    object->ref_count--;
-    if (object->ref_count != 0)
+    const uint32_t old =
+        __atomic_fetch_sub(&object->ref_count, 1, __ATOMIC_ACQ_REL);
+    if (old == 0)
+        panic("object: ref_count underflow");
+    if (old != 1)
         return;
 
     /* A name never keeps an object alive; drop it before destroying. */
@@ -338,7 +350,7 @@ static int object_handle_table_insert(object_handle_table_t *table,
 
         slot->object = object;
         slot->granted_access = granted_access;
-        object->handle_count++;
+        __atomic_add_fetch(&object->handle_count, 1, __ATOMIC_RELAXED);
         table->count++;
         *out_handle = handle_encode(i, slot->generation);
         return OBJ_OK;
@@ -384,9 +396,8 @@ int object_close(object_handle_table_t *table, handle_t handle)
     handle_generation_bump(slot);
     table->count--;
 
-    if (object->handle_count == 0)
+    if (__atomic_fetch_sub(&object->handle_count, 1, __ATOMIC_RELAXED) == 0)
         panic("object: handle_count underflow");
-    object->handle_count--;
 
     object_dereference(object);
     return OBJ_OK;
@@ -447,7 +458,7 @@ int object_handle_table_duplicate(object_handle_table_t *src,
         target->object = slot->object;
         target->granted_access = slot->granted_access;
         target->generation = slot->generation;
-        slot->object->handle_count++;
+        __atomic_add_fetch(&slot->object->handle_count, 1, __ATOMIC_RELAXED);
         dst->count++;
     }
 
@@ -470,9 +481,8 @@ void object_handle_table_destroy(object_handle_table_t *table)
         slot->granted_access = 0;
         handle_generation_bump(slot);
 
-        if (object->handle_count == 0)
+        if (__atomic_fetch_sub(&object->handle_count, 1, __ATOMIC_RELAXED) == 0)
             panic("object: handle_count underflow");
-        object->handle_count--;
 
         object_dereference(object);
     }

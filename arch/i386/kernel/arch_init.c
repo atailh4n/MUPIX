@@ -8,6 +8,8 @@
 #include <arch/ata.h>
 #include <arch/acpi.h>
 #include <arch/apic.h>
+#include <arch/ioapic.h>
+#include <arch/lapic.h>
 #include <arch/percpu.h>
 #include <arch/smp.h>
 #include <arch/mmio.h>
@@ -83,17 +85,36 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     vm_init();
 
+    /*
+     * The heap is needed by ACPI/APIC bring-up on some paths and by the
+     * scheduler, and smp_init() creates each AP's idle task, so the
+     * scheduler must be ready before the APs are started.
+     */
+    kmalloc_init(KMALLOC_DEFAULT_SIZE);
+
     acpi_init();
 
     apic_init();
 
-    smp_init();
-
-    kmalloc_init(KMALLOC_DEFAULT_SIZE);
-
-    ata_init();
+    /*
+     * Calibrate once on the BSP against the ACPI PM timer (PIT fallback),
+     * then start the periodic tick and silence the IOAPIC's PIT line so
+     * there is exactly one tick source per CPU.
+     */
+    if (apic_enabled())
+        lapic_timer_calibrate();
 
     sched_init();
+
+    if (apic_enabled())
+    {
+        lapic_timer_start();
+        ioapic_route_irq(0, true); /* PIT IRQ0 masked: LAPIC timer owns ticks */
+    }
+
+    smp_init();
+
+    ata_init();
 
     if ((mb_info->flags & (1 << 3)) && mb_info->mods_count > 0)
     {

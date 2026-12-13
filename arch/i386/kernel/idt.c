@@ -121,8 +121,20 @@ void interrupt_handler(struct regs *r)
         switch (r->int_no)
         {
         case IRQ0:
+            /*
+             * Acknowledge BEFORE the scheduler.  sched_tick() may switch
+             * this task out, and it may later resume on another CPU: an
+             * EOI must be delivered by the CPU that received the IRQ, so
+             * it cannot be deferred across the switch.
+             */
+            if (apic_enabled())
+                lapic_eoi();
+            else
+                outb(PIC1_CMD, PIC_EOI);
+
             sched_tick();
-            break;
+            return;
+
         case IRQ1:
             keyboard_handler(r);
             break;

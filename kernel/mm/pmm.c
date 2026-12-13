@@ -2,6 +2,7 @@
 #include <kernel/panic.h>
 #include <string.h>
 #include <arch/memlayout.h>
+#include <arch/spinlock.h>
 #include <kernel/console.h>
 
 /**
@@ -36,6 +37,14 @@ static size_t kernel_size;
 
 static phys_addr_t pool[PMM_POOL_SIZE];
 static int pool_index = 0;
+
+/*
+ * One lock protects the bitmap, the early frame pool and the statistics.
+ * It is a leaf lock: PMM code never calls into another subsystem while
+ * holding it.  Boot-time reservations and allocation both take it, so an
+ * AP allocating frames while the BSP reserves a range is safe.
+ */
+static spinlock_t pmm_lock;
 
 /* ---- Bitmap management ---- */
 static uint8_t bootstrap_bitmap[PMM_BOOTSTRAP_SIZE];
@@ -108,7 +117,10 @@ static void bitmap_mark_range(uint8_t *bm, const phys_addr_t addr, const size_t 
  */
 void pmm_mark_used(const phys_addr_t addr, const size_t len)
 {
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
     bitmap_mark_range(bitmap, addr, len);
+    spin_unlock_irqrestore(&pmm_lock, flags);
 }
 
 /**
@@ -368,17 +380,28 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
 
 phys_addr_t pmm_alloc(void)
 {
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
+
+    phys_addr_t frame;
     if (pool_index > 0) {
         pool_index--;
-        return pool[pool_index];
+        frame = pool[pool_index];
+    } else {
+        frame = bitmap_alloc_frame();
     }
-    return bitmap_alloc_frame();
+
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return frame;
 }
 
 bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
 {
     if (num_frames == 0 || out_addr == NULL)
         return false;
+
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
 
     for (size_t i = 0; i + num_frames <= total_pages; i++) {
         size_t j;
@@ -398,29 +421,40 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
                 bitmap[byte_index] |= (1 << bit_index);
             }
             *out_addr = i * PMM_FRAME_SIZE;
+            spin_unlock_irqrestore(&pmm_lock, flags);
             return true;
         }
         i += j; // skip broken run efficiently
     }
+
+    spin_unlock_irqrestore(&pmm_lock, flags);
     return false;
 }
 
 void pmm_free(phys_addr_t frame)
 {
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
+
     size_t page = frame / PMM_FRAME_SIZE;
-    if (page >= total_pages)
+    if (page >= total_pages) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
         return;
+    }
 
     size_t byte_index = page / 8;
     size_t bit_index  = page % 8;
 
     if (!(bitmap[byte_index] & (1 << bit_index))) {
+        spin_unlock_irqrestore(&pmm_lock, flags);
         console_puts("DOUBLE FREE at frame: ");
         console_put_hex((uint32_t)frame);
         console_puts("\n");
         panic("PMM: Double free detected");
     }
     bitmap[byte_index] &= ~(1 << bit_index);
+
+    spin_unlock_irqrestore(&pmm_lock, flags);
 }
 
 phys_addr_t pmm_max_phys(void)
@@ -433,7 +467,8 @@ size_t pmm_total_frames(void)
     return total_pages;
 }
 
-size_t pmm_free_frames(void)
+/* Caller holds pmm_lock. */
+static size_t pmm_free_frames_locked(void)
 {
     size_t free_frames = 0;
 
@@ -445,13 +480,27 @@ size_t pmm_free_frames(void)
     return free_frames;
 }
 
+size_t pmm_free_frames(void)
+{
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
+    const size_t free_frames = pmm_free_frames_locked();
+    spin_unlock_irqrestore(&pmm_lock, flags);
+    return free_frames;
+}
+
 pmm_stats_t pmm_get_stats(void)
 {
     pmm_stats_t stats;
 
+    uint32_t flags;
+    spin_lock_irqsave(&pmm_lock, &flags);
+
     stats.total_frames = total_pages;
-    stats.free_frames  = pmm_free_frames();
+    stats.free_frames  = pmm_free_frames_locked();
     stats.used_frames  = stats.total_frames - stats.free_frames;
     stats.unmanaged_bytes = unmanaged_bytes;
+
+    spin_unlock_irqrestore(&pmm_lock, flags);
     return stats;
 }

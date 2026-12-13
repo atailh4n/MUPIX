@@ -37,14 +37,15 @@ void mmio_init(void)
     if (mmio_ready)
         return;
 
-    if (kernel_page_dir == NULL)
+    uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
         panic("mmio: paging not initialized");
 
     for (uint32_t i = 0; i < MMIO_PD_COUNT; i++)
     {
         const uint32_t pd_idx = MMIO_PD_FIRST + i;
 
-        if (kernel_page_dir[pd_idx] & PAGING_PAGE_PRESENT)
+        if (dir[pd_idx] & PAGING_PAGE_PRESENT)
             panic("mmio: window page directory entry already present");
 
         const phys_addr_t pt_phys = pmm_alloc();
@@ -55,7 +56,7 @@ void mmio_init(void)
         memset(pt, 0, PMM_FRAME_SIZE);
 
         /* Kernel-only, writable: device registers, never user-accessible. */
-        kernel_page_dir[pd_idx] =
+        dir[pd_idx] =
             (uint32_t)pt_phys | PAGING_PAGE_PRESENT | PAGING_PAGE_RW;
     }
 
@@ -67,6 +68,10 @@ void mmio_init(void)
 void *mmio_map(phys_addr_t phys, size_t len, const char *name)
 {
     if (!mmio_ready || len == 0)
+        return NULL;
+
+    uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
         return NULL;
 
     /*
@@ -96,11 +101,11 @@ void *mmio_map(phys_addr_t phys, size_t len, const char *name)
         const uint32_t pd_idx = vaddr >> 22;
         const uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
-        if (!(kernel_page_dir[pd_idx] & PAGING_PAGE_PRESENT))
+        if (!(dir[pd_idx] & PAGING_PAGE_PRESENT))
             return NULL;
 
         const uint32_t *pt =
-            (const uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFFu);
+            (const uint32_t *)phys_to_virt(dir[pd_idx] & ~0xFFFu);
         if (pt[pt_idx] & PAGING_PAGE_PRESENT)
             return NULL; /* no double mapping */
     }
@@ -112,7 +117,7 @@ void *mmio_map(phys_addr_t phys, size_t len, const char *name)
         const uint32_t pd_idx = vaddr >> 22;
         const uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
-        uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFFu);
+        uint32_t *pt = (uint32_t *)phys_to_virt(dir[pd_idx] & ~0xFFFu);
 
         /* Strong uncached (PCD|PWT) for device registers; never USER. */
         pt[pt_idx] = paddr | PAGING_PAGE_PRESENT | PAGING_PAGE_RW |

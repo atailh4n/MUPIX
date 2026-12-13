@@ -17,11 +17,37 @@
 #define PAGING_PAGE_PCD     0x10
 
 /*
- * The page directory currently loaded in CR3 (virtual address).  Kernel
- * mappings are shared by every address space; the user half (PDE 0..767)
- * belongs to the process whose directory is active.
+ * The page directory currently loaded in THIS CPU's CR3 (virtual address).
+ *
+ * SMP: there is no single global directory any more.  Each CPU tracks the
+ * directory it has loaded in struct cpu (arch/percpu.h); the kernel half
+ * (PDE 768..1023) is shared by every address space, while the user half
+ * (PDE 0..767) belongs to the process running on that CPU.
  */
-extern uint32_t *kernel_page_dir;
+uint32_t *paging_current_dir(void);
+
+/** paging_current_dir_phys - Physical address of this CPU's CR3 value. */
+phys_addr_t paging_current_dir_phys(void);
+
+/*
+ * SMP / TLB NOTES
+ *
+ * Every address space shares the kernel half (PDE 768..1023) but has its
+ * own directory frame and private user half.  CR3 is therefore per CPU
+ * and a context switch writes only the running CPU's CR3 (which flushes
+ * that CPU's TLB).
+ *
+ * There is no TLB shootdown yet, and none is needed under the current
+ * rules:
+ *  - user page tables are only modified by the task that owns the
+ *    address space, and a task runs on exactly one CPU at a time;
+ *  - kernel mappings (direct map, kernel image, MMIO window) are static
+ *    after boot, so every CPU's copy of the shared half is read-only;
+ *  - a destroyed address space's task is not on any CPU (reap waits for
+ *    on_cpu == 0), so no CR3 points at it and its tables are private.
+ * If any of those rules is broken (e.g. shared writable mappings, COW,
+ * or another CPU modifying a live space), TLB shootdown becomes required.
+ */
 
 /**
  * paging_init - Build and install the kernel page directory
@@ -52,7 +78,7 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
  * @write: require write access (copy_to_user), else read access
  *
  * The single authoritative check for pointers that come from ring 3.
- * It walks the directory currently loaded in CR3 (kernel_page_dir):
+ * It walks the directory currently loaded in this CPU's CR3:
  *
  *  - the whole range must stay below KERNEL_VIRT_BASE; the end is checked
  *    with the subtraction form, so a wrapped addr + len can never pass,
@@ -104,8 +130,8 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys);
  * paging_switch - Load an address space into CR3
  * @dir_phys: Directory physical address, or 0 for the kernel directory
  *
- * Updates kernel_page_dir to point at the new directory.  Skips the CR3
- * write (and the TLB flush) when the directory is already active.
+ * Updates this CPU's page_dir/page_dir_phys and loads CR3.  Skips the CR3
+ * write (and the TLB flush) when the directory is already active here.
  */
 void paging_switch(phys_addr_t dir_phys);
 

@@ -20,7 +20,7 @@
 void vm_init(void)
 {
     // Ensuring the kernel page directory is initialized
-    if (kernel_page_dir == NULL)
+    if (paging_current_dir() == NULL)
     {
         panic("VM: Kernel page directory not found. paging_init must run first.");
     }
@@ -45,13 +45,14 @@ int vm_unmap_page(uint32_t vaddr)
 {
     uint32_t pd_idx = vaddr >> 22;
     uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
+    uint32_t *dir = paging_current_dir();
 
-    if (!(kernel_page_dir[pd_idx] & PAGING_PAGE_PRESENT))
+    if (!dir || !(dir[pd_idx] & PAGING_PAGE_PRESENT))
     {
         return -1;
     }
 
-    uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFF);
+    uint32_t *pt = (uint32_t *)phys_to_virt(dir[pd_idx] & ~0xFFF);
     pt[pt_idx] = 0; // Clear the entry
 
     // Invalidate TLB entry for this address
@@ -64,13 +65,14 @@ int vm_get_page_info(uint32_t vaddr, uint32_t *paddr, uint32_t *flags)
 {
     uint32_t pd_idx = vaddr >> 22;
     uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
+    uint32_t *dir = paging_current_dir();
 
-    if (!(kernel_page_dir[pd_idx] & PAGING_PAGE_PRESENT))
+    if (!dir || !(dir[pd_idx] & PAGING_PAGE_PRESENT))
     {
         return 0;
     }
 
-    uint32_t *pt = (uint32_t *)phys_to_virt(kernel_page_dir[pd_idx] & ~0xFFF);
+    uint32_t *pt = (uint32_t *)phys_to_virt(dir[pd_idx] & ~0xFFF);
     if (!(pt[pt_idx] & PAGING_PAGE_PRESENT))
     {
         return 0;
