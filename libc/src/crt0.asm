@@ -1,6 +1,6 @@
 bits 32
 global _start
-global syscall6
+global __syscall6_raw
 extern main
 extern exit
 extern getrandom
@@ -27,10 +27,11 @@ _start:
 ; Six-argument raw syscall (send/call): number plus five words.
 ; cdecl arguments are at [esp+4]..[esp+24] on entry; after saving the
 ; callee-saved registers the last one (ebp) is loaded from [esp+44].
+; The public syscall6 wrapper in libc/src/errno.c applies errno.
 ;
-; uintptr_t syscall6(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c,
-;                    uintptr_t d, uintptr_t e, uintptr_t f);
-syscall6:
+; uintptr_t __syscall6_raw(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c,
+;                          uintptr_t d, uintptr_t e, uintptr_t f);
+__syscall6_raw:
     push ebp
     push ebx
     push esi

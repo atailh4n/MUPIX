@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.1** (see `sdk/VERSION`)
+**ABI version: 0.2** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -79,8 +79,8 @@ convention (`arch/i386/kernel/syscall.c`, `arch/riscv64/kernel/trap.c`).
   **UNSPECIFIED**.
 * User pointers must point into user-accessible mappings. The kernel
   validates every range before accessing it
-  (`paging_user_range_ok()`), so a bad pointer yields `-1`, never a kernel
-  fault. Kernel addresses and unmapped pages are rejected.
+  (`paging_user_range_ok()`), so a bad pointer yields `-EFAULT`, never a
+  kernel fault. Kernel addresses and unmapped pages are rejected.
 * Strings are NUL-terminated and copied with a bound:
   * `print` (1): 1024 bytes including the terminator.
   * path arguments (`execve`, `open`, `stat`, `unlink`, `mkdir`): a
@@ -98,47 +98,50 @@ the table in `kernel/syscall/syscall.c`. Number `0` is reserved as invalid.
 The table is **append-only**: a number is never reused or renumbered.
 
 Legend: *(no wrapper)* means the in-tree libc has no named function; callers
-use the raw `syscall()` helper.
+use the raw `syscall()` helper. The Failure column is the raw syscall result:
+a negative errno. The libc wrappers translate it to the C convention
+(`-1` with the positive value in `errno`), so source code written against
+libc keeps its `< 0` tests.
 
 | # | Name | libc wrapper | Arguments (a0..a5) | Success | Failure |
 |---|------|--------------|--------------------|---------|---------|
-| 1 | `print` | *(no wrapper)* | string | `0` | `-1` |
+| 1 | `print` | *(no wrapper)* | string | `0` | `-errno` |
 | 2 | `clear` | *(no wrapper)* | — | `0` | — |
 | 3 | `yield` | *(no wrapper)* | — | `0` | — |
-| 4 | `fork` | `fork` | — | child pid (parent) / `0` (child) | `-1` |
+| 4 | `fork` | `fork` | — | child pid (parent) / `0` (child) | `-errno` |
 | 5 | `exit` | `exit` | status | does not return | does not return |
-| 6 | `execve` | `execve` | path, argv, envp | does not return | `-1` |
+| 6 | `execve` | `execve` | path, argv, envp | does not return | `-errno` |
 | 7 | `getpid` | `getpid` | — | pid | — |
 | 8 | `sleep` | `sleep` | ticks | `0` | — |
 | 9 | `reboot` | *(no wrapper)* | — | does not return | — |
-| 10 | `wait` | `wait` | `int *status` (may be NULL) | child pid | `-1` |
-| 11 | `read` (key) | none (used by `gets`) | buf, size | `1` | `-1` |
-| 12 | `dmesg` | `dmesg` | buf, capacity | bytes copied | `-1` |
-| 13 | `open` | `open` | path, flags | handle | `-1` |
-| 14 | `readfd` | `read` | fd, buf, len | bytes read | `-1` |
-| 15 | `writefd` | `write` | fd, buf, len | bytes written | `-1` |
-| 16 | `closefd` | `close` | fd | `0` | `-1` |
+| 10 | `wait` | `wait` | `int *status` (may be NULL) | child pid | `-errno` |
+| 11 | `read` (key) | none (used by `gets`) | buf, size | `1` | `-errno` |
+| 12 | `dmesg` | `dmesg` | buf, capacity | bytes copied | `-errno` |
+| 13 | `open` | `open` | path, flags | handle | `-errno` |
+| 14 | `readfd` | `read` | fd, buf, len | bytes read | `-errno` |
+| 15 | `writefd` | `write` | fd, buf, len | bytes written | `-errno` |
+| 16 | `closefd` | `close` | fd | `0` | `-errno` |
 | 17 | `ps` | `ps` | — | `0` | — |
 | 18 | `meminfo` | `meminfo` | — | `0` | — |
-| 19 | `readdir` | `readdir` | fd, name, cap | `0` | `-1` |
-| 20 | `stat` | `stat` | path, `struct mupix_stat *` | `0` | `-1` |
-| 21 | `unlink` | `unlink` | path | `0` | `-1` |
-| 22 | `mkdir` | `mkdir` | path (mode ignored) | `0` | `-1` |
+| 19 | `readdir` | `readdir` | fd, name, cap | `0` | `-errno` |
+| 20 | `stat` | `stat` | path, `struct mupix_stat *` | `0` | `-errno` |
+| 21 | `unlink` | `unlink` | path | `0` | `-errno` |
+| 22 | `mkdir` | `mkdir` | path (mode ignored) | `0` | `-errno` |
 | 23 | `getuid` | `getuid` | — | uid | — |
 | 24 | `getgid` | `getgid` | — | gid | — |
-| 25 | `setuid` | `setuid` | uid | `0` | `-1` |
-| 26 | `setgid` | `setgid` | gid | `0` | `-1` |
-| 27 | `shutdown` | `shutdown` | — | does not return | `-1` |
-| 28 | `endpoint_create` | `endpoint_create` | — | handle | `-1` |
-| 29 | `send` | `send` | ep, m0..m3, cap | `0` | `-1` |
-| 30 | `recv` | `recv` | ep, buf[4], cap_out | `0` | `-1` |
-| 31 | `call` | `call` | ep, m0..m3, out[4] | `0` | `-1` |
-| 32 | `reply` | `reply` | m0..m3 | `0` | `-1` |
-| 33 | `shm_create` | `shm_create` | size | handle | `-1` |
-| 34 | `shm_map` | `shm_map` | fd, vaddr, flags | `0` | `-1` |
-| 35 | `shm_unmap` | `shm_unmap` | vaddr | `0` | `-1` |
-| 36 | `restrict` | `cap_restrict` | fd, mask | new handle | `-1` |
-| 37 | `getrandom` | `getrandom` | buf, len | bytes written | `-1` |
+| 25 | `setuid` | `setuid` | uid | `0` | `-errno` |
+| 26 | `setgid` | `setgid` | gid | `0` | `-errno` |
+| 27 | `shutdown` | `shutdown` | — | does not return | `-errno` |
+| 28 | `endpoint_create` | `endpoint_create` | — | handle | `-errno` |
+| 29 | `send` | `send` | ep, m0..m3, cap | `0` | `-errno` |
+| 30 | `recv` | `recv` | ep, buf[4], cap_out | `0` | `-errno` |
+| 31 | `call` | `call` | ep, m0..m3, out[4] | `0` | `-errno` |
+| 32 | `reply` | `reply` | m0..m3 | `0` | `-errno` |
+| 33 | `shm_create` | `shm_create` | size | handle | `-errno` |
+| 34 | `shm_map` | `shm_map` | fd, vaddr, flags | `0` | `-errno` |
+| 35 | `shm_unmap` | `shm_unmap` | vaddr | `0` | `-errno` |
+| 36 | `restrict` | `cap_restrict` | fd, mask | new handle | `-errno` |
+| 37 | `getrandom` | `getrandom` | buf, len | bytes written | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -173,25 +176,26 @@ Handles survive exec (there is no close-on-exec).
 
 **10 `wait(status)`** reaps one exited child. If `status` is non-NULL it must
 be a writable `int` and receives the child's exit status. Returns the child
-pid, or `-1` when the caller has no children. A bad `status` pointer is
-rejected before a child is reaped.
+pid, or `-ECHILD` when the caller has no children. A bad `status` pointer
+is rejected with `-EFAULT` before a child is reaped.
 
 **11 `read(buf, size)`** reads one console character into `buf` (`size >= 1`)
-and returns `1`. It yields while no input is pending. It returns `-1` only
-when the arch hook reports that there is no input source at all; both
-current ports report "nothing pending" as `0`, so the call blocks until a
-byte arrives. On riscv64 input comes from the SBI legacy console and may
-block forever if none is available.
+and returns `1`. It yields while no input is pending. It returns
+`-ENODEV` only when the arch hook reports that there is no input source at
+all; both current ports report "nothing pending" as `0`, so the call blocks
+until a byte arrives. On riscv64 input comes from the SBI legacy console
+and may block forever if none is available.
 
 **12 `dmesg(buf, cap)`** copies the kernel log ring into `buf` and returns
 the number of bytes copied (the NUL terminator is included in the copy but
-not in the count). Requires `cap > 1` and a writable range. Returns `-1`
-when the kernel was built without the log ring (`CONFIG_KMSG=0`, which is
-the case for the riscv64 build).
+not in the count). Requires `cap > 1` and a writable range. Returns
+`-ENOSYS` when the kernel was built without the log ring (`CONFIG_KMSG=0`,
+which is the case for the riscv64 build).
 
 **13 `open(path, flags)`** resolves `path` and installs a descriptor. Flags
 are the `O_*` bits of section 10.3; `flags == 0` is accepted as read-only.
-Returns a positive handle or `-1`.
+Returns a positive handle or a negative errno (`-ENOENT`, `-EACCES`,
+`-EROFS`, `-EISDIR`, `-EINVAL`, ...).
 
 **14 `readfd(fd, buf, len)`** reads at most `len` bytes from an open file
 handle into `buf` and returns the byte count. Requires
@@ -200,22 +204,22 @@ handle into `buf` and returns the byte count. Requires
 **15 `writefd(fd, buf, len)`** writes `len` bytes. `fd == 1` and `fd == 2`
 are the console special cases: the bytes go to the console and the full
 length is written (in bounded chunks). Any other positive `fd` must be a
-writable handle. Returns the byte count or `-1`.
+writable handle. Returns the byte count or a negative errno.
 
 **16 `closefd(fd)`** closes any handle (file, endpoint, shm, restricted
-capability). Returns `0` or `-1` for an invalid/stale handle. Double close
-fails with `-1`.
+capability). Returns `0`, or `-EBADF` for an invalid/stale handle. Double
+close fails with `-EBADF`.
 
 **17 `ps()` / 18 `meminfo()`** print kernel state to the console. Their
 output is human-readable text, not machine-readable: **EXPERIMENTAL**.
 
 **19 `readdir(fd, name, cap)`** copies the next directory entry name
-(NUL-terminated) into `name` and returns `0`; returns `-1` at the end of the
-directory or on error. `cap` is clamped to `VFS_NAME_MAX + 1` (256). The
-whole `cap` range must be writable.
+(NUL-terminated) into `name` and returns `0`; returns `-ENOENT` at the end
+of the directory or another negative errno on error. `cap` is clamped to
+`VFS_NAME_MAX + 1` (256). The whole `cap` range must be writable.
 
 **20 `stat(path, st)`** fills `struct mupix_stat` (section 11). Returns `0`
-or `-1`.
+or a negative errno.
 
 **21 `unlink(path)`** removes a file. **22 `mkdir(path)`** creates a
 directory; the mode argument is ignored (FAT32 has no permission bits).
@@ -225,7 +229,8 @@ Both require write and execute permission on the parent directory.
 
 **25/26 `setuid(uid)` / `setgid(gid)`** apply the rule in section 8.
 
-**27 `shutdown()`** powers off; returns `-1` only if the platform cannot.
+**27 `shutdown()`** powers off; returns `-ENOSYS` only if the platform
+cannot.
 
 **28..32 IPC** and **33..36 shared memory / restriction** are specified in
 sections 6 and 7. **37 `getrandom(buf, len)`** fills `buf` from the kernel
@@ -237,14 +242,25 @@ CSPRNG; `len` is capped at 4096, `len == 0` returns `0`, and the whole
 ## 4. Return values and error convention
 
 * The result is one signed machine word (`intptr_t`).
-* **All failures are `-1`.** There is no `errno`, no error pointer and no
-  per-error code: the ABI currently cannot distinguish "no such file" from
-  "permission denied" from "bad pointer".
-* A negative-errno convention (e.g. `-EFAULT`, `-ENOENT`) is **planned** but
-  not implemented; until it is, programs must test `< 0` and use `-1` as the
-  only error value.
+* **Failure is a negative errno.** A syscall returns `-E<name>` (e.g.
+  `-ENOENT`, `-EACCES`, `-EFAULT`); success values are unchanged
+  (handles, byte counts, pids, ids, `0`). The numeric values are Linux's
+  (and therefore musl's) errno values, defined in
+  `kernel/include/kernel/errno.h`. Only the numbers are shared with
+  Linux: MUPIX returns them **negated in the result register**, it does
+  not set a global `errno` in the kernel.
+* Subsystems (VFS, FAT32, object manager) keep their own descriptive
+  internal status codes. `kernel/syscall/errno.c` is the single place
+  that translates them to the ABI vocabulary at the syscall boundary.
+* The in-tree libc applies the standard C translation in its syscall
+  wrappers (`libc/src/errno.c`): a raw result in `[-4095, -1]` sets
+  `errno = -result` and returns `-1`; anything else is returned
+  unchanged. Existing programs that test `< 0` keep working, and new
+  ones can inspect `errno` (`libc/include/errno.h`).
+* `errno` is currently a plain global: per process, not per thread. A
+  thread-local errno needs TLS and is future work.
 * An unknown syscall number prints one diagnostic line to the console and
-  returns `-1`.
+  returns `-ENOSYS`.
 * Success values that are not `0` are documented per syscall: handles,
   byte counts, pids, ids, and the single byte read by syscall 11.
 * Because handles are `int` and carry a generation in the high bits
@@ -274,8 +290,9 @@ A handle is an unsigned 32-bit value stored in an `int`:
 * Generation is 16 bits: correctness is guaranteed until it wraps after
   65535 closes of one slot. In addition, once the generation reaches
   0x8000 the `int` value is negative and the usual `fd < 0` test misfires;
-  the practical reuse limit is therefore 32767. Widening the encoding is a
-  later extension. **EXPERIMENTAL** at the limit.
+  the libc errno translation (section 4) treats such a value as an error
+  too. The practical reuse limit is therefore 32767. Widening the encoding
+  is a later extension. **EXPERIMENTAL** at the limit.
 
 ### 5.2 Table model
 
@@ -350,11 +367,11 @@ installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
   endpoint's reply queue. On success the reply words are copied into
   `out[4]` and `0` is returned.
 * `reply` copies four words into the blocked caller and wakes it. It fails
-  with `-1` when the task owes no reply.
-* A task that owes a reply may not `recv` again: `recv` returns `-1` until
-  it replies. This guarantees a caller is never lost.
+  with `-EINVAL` when the task owes no reply.
+* A task that owes a reply may not `recv` again: `recv` returns `-EINVAL`
+  until it replies. This guarantees a caller is never lost.
 * If a server exits while it owes a reply, the caller is woken with an
-  error and `call` returns `-1`.
+  error and `call` returns `-EINVAL`.
 
 ### 6.4 Capability transfer
 
@@ -366,7 +383,7 @@ installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
   unchanged.
 * The receiver gets the handle through `*cap_out`; `-1` means none.
 * If transfer fails (invalid handle, receiver table full), the message is
-  **not delivered** and the sender gets `-1`. A waiting receiver stays
+  **not delivered** and the sender gets `-EINVAL`. A waiting receiver stays
   blocked (its FIFO position is not guaranteed).
 * To hand over fewer rights, first derive a restricted handle with
   `restrict(fd, mask)` (36) and send that.
@@ -377,9 +394,11 @@ installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
 
 * Operations are synchronous and have no timeout.
 * Destroying the endpoint (last handle closed, or owning process exits)
-  wakes every blocked sender, receiver and caller with `-1`.
-* `-1` is also returned for an invalid/stale endpoint handle, a wrong
+  wakes every blocked sender, receiver and caller with `-EINVAL`.
+* `-EINVAL` is also returned for an invalid/stale endpoint handle, a wrong
   object type, missing rights, or an invalid user buffer.
+* IPC currently has a single failure value internally; the boundary maps
+  every IPC failure to `-EINVAL`. More specific codes are future work.
 
 ---
 
@@ -403,7 +422,9 @@ Implemented in `kernel/mm/shmem.c`.
     object.
 * `shm_unmap(vaddr)` (35): removes **this task's** mapping at exactly
   `vaddr`, clears the PTEs and drops the reference. A second unmap (or an
-  address that was never mapped by this task) fails with `-1`.
+  address that was never mapped by this task) fails with `-EINVAL`.
+* Shared memory also has a single failure value internally, so the
+  boundary maps every failure to `-EINVAL`.
 * Lifetime:
   * A mapping keeps the frames alive even if every handle is closed.
   * Frames are freed only when the last handle **and** the last mapping are
@@ -435,7 +456,7 @@ The gate is the **effective uid**, not the current gid:
 
 * uid 0 (root) may set any uid or gid;
 * any other task may only re-set its current value (a no-op);
-* anything else returns `-1`.
+* anything else returns `-EPERM`.
 
 Consequences: dropping from root is **irreversible**, and a task that drops
 privileges must call `setgid` first and `setuid` last (after losing uid 0,
@@ -528,7 +549,7 @@ The values match the kernel's `VFS_O_*` bits and are FROZEN:
 | `O_APPEND` | 0x10 | write at end |
 
 `flags == 0` is accepted by `open` as read-only. The access field must be
-non-zero after that mapping, and unknown bits are rejected with `-1`.
+non-zero after that mapping, and unknown bits are rejected with `-EINVAL`.
 
 ---
 
@@ -576,8 +597,11 @@ may change at any time.
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
-* The all-errors-are-`-1` convention, until a negative-errno convention
-  replaces it in a major release.
+* The negative-errno failure convention of section 4 (a failure result is
+  `-errno` in the result register). The specific errno a given failure
+  returns is EXPERIMENTAL: it may gain detail in a minor release, but a
+  failure stays negative. The libc-level `-1` + `errno` presentation is
+  part of the same convention.
 * The handle encoding: low 16 bits slot, high 16 bits generation, slot 0
   invalid, 64-slot table.
 * `struct mupix_stat` field order, sizes, offsets and the type values 0/1.
@@ -610,7 +634,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.1`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.2`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -655,7 +679,8 @@ clang -m32 -fstack-protector-strong -mstack-protector-guard=global \
 ld.lld -m elf_i386 -T user/user.ld -o build/i386/sdk-examples/hello \
       build/i386/libc/src/crt0.o build/i386/libc/src/string.o \
       build/i386/libc/src/stdlib.o build/i386/libc/src/stack_chk.o \
-      build/i386/libc/src/syscall.o build/i386/libc/src/stdio.o \
+      build/i386/libc/src/syscall.o build/i386/libc/src/errno.o \
+      build/i386/libc/src/stdio.o \
       build/i386/libc/src/unistd.o build/i386/sdk-examples/hello.o
 ```
 
@@ -672,6 +697,7 @@ ld.lld -m elf64lriscv -T user/user64.ld -o build/riscv64/sdk-examples/hello \
       build/riscv64/userlibc/libc/src/stdlib.o \
       build/riscv64/userlibc/libc/src/stack_chk.o \
       build/riscv64/userlibc/libc/src/syscall_riscv.o \
+      build/riscv64/userlibc/libc/src/errno.o \
       build/riscv64/userlibc/libc/src/stdio.o \
       build/riscv64/userlibc/libc/src/unistd.o \
       build/riscv64/sdk-examples/hello.o
@@ -683,7 +709,7 @@ ones.
 
 Only `libc/include/*.h` are needed to build a program: they depend on the
 compiler's predefined types (`__SIZE_TYPE__`, ...), not on any arch header,
-so the staging directory contains exactly those eight headers. Arch headers
+so the staging directory contains exactly those nine headers. Arch headers
 (`arch/<arch>/include`) are kernel-internal and are not part of the SDK.
 
 ---

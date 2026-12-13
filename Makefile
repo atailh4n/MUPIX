@@ -146,6 +146,7 @@ KERNEL_OBJS = \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \
+	kernel/syscall/errno.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/acpi/acpi_aml.o \
 	kernel/acpi/acpi_madt.o \
@@ -174,6 +175,7 @@ KERNEL_OBJS = \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/syscall/syscall.o \
+	kernel/syscall/errno.o \
 	kernel/fdt/fdt.o \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \
@@ -205,6 +207,7 @@ LIBC_USER_OBJS = \
 	libc/src/stdlib.o \
 	libc/src/stack_chk.o \
 	$(LIBC_SYSCALL) \
+	libc/src/errno.o \
 	libc/src/stdio.o \
 	libc/src/unistd.o
 

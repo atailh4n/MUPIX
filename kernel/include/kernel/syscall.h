@@ -90,8 +90,8 @@ typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,
  * syscall_dispatch - Run syscall @number with @args
  *
  * Validates @number against the table (an unknown number prints one line
- * and returns -1) and calls the handler.  The arch trap glue advances the
- * saved program counter; this function never touches a trap frame.
+ * and returns -ENOSYS) and calls the handler.  The arch trap glue advances
+ * the saved program counter; this function never touches a trap frame.
  */
 intptr_t syscall_dispatch(uint32_t number, uintptr_t args[6]);
 
@@ -100,6 +100,8 @@ intptr_t syscall_dispatch(uint32_t number, uintptr_t args[6]);
  * address space before anything is accessed; on architectures where
  * supervisor code needs an explicit window to touch user pages (riscv64
  * sstatus.SUM) the arch user-access hooks bracket the access.
+ *
+ * They return 0 on success and -EFAULT when the range is rejected.
  */
 int copy_from_user(void *dest, const void *src, size_t n);
 int copy_to_user(void *dest, const void *src, size_t n);
@@ -124,8 +126,8 @@ void arch_syscall_shutdown(void);
  * Read one console character.
  *
  * Returns the character (> 0), 0 when no input is pending, or -1 when the
- * platform has no input source at all (the read syscall then fails instead
- * of spinning forever).
+ * platform has no input source at all (the read syscall then fails with
+ * -ENODEV instead of spinning forever).
  */
 int arch_syscall_getchar(void);
 

@@ -27,6 +27,7 @@ change breaks a test:
 | `test_acpi_madt` | `tests/test_acpi_madt.c` + `kernel/acpi/acpi_madt.c` | Real code (pure parser, synthetic tables). |
 | `test_fdt` | `tests/test_fdt.c` + `kernel/fdt/fdt.c` | Real code (pure parser, hand-built device-tree blobs). |
 | `test_random` | `tests/test_random.c` + `kernel/random/random.c` | Real code (arch entropy hook and kernel symbols stubbed). |
+| `test_errno` | `tests/test_errno.c` + `kernel/syscall/errno.c` | Real code (pure subsystem-status to errno mappings; no arch code linked). |
 
 ## Adding a suite
 

@@ -12,6 +12,10 @@ void free(void *ptr);
 /*
  * Raw syscall wrapper.  Arguments are machine words: uintptr_t keeps
  * pointer arguments intact on LP64 while staying 32-bit on i386.
+ *
+ * The kernel returns a negative errno on failure; this wrapper applies
+ * the standard translation: it returns -1 and stores the positive error
+ * number in errno.  Success values are returned unchanged.
  */
 uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
 

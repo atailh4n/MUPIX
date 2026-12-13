@@ -16,6 +16,9 @@ void gets(char *buf, int max);
  * File descriptors are per-process object handles: non-sequential values
  * whose high 16 bits carry a slot generation.  Treat an fd as opaque:
  * test only fd < 0 for errors and pass the value back unchanged.
+ *
+ * On failure the syscall wrappers return -1 and set errno (libc/include/
+ * errno.h); test `< 0` and consult errno for the reason.
  */
 /*
  * open(2) flags.  The values match the kernel's VFS_O_* bits (sys_open

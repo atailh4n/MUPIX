@@ -64,6 +64,13 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fdt.c kernel/fd
 echo "  Building test_random..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_random.c kernel/random/random.c -o "$BUILD_DIR/test_random"
 
+# Test 13: errno mappings (compiles the real kernel/syscall/errno.c).
+# errno_map.h includes the subsystem headers; vfs.h pulls arch/spinlock.h,
+# so the i386 include path is needed for that header only.  The test links
+# no arch code: the mappings are pure functions.
+echo "  Building test_errno..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_errno.c kernel/syscall/errno.c -o "$BUILD_DIR/test_errno"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -95,6 +102,7 @@ run_test "ACPI AML" "$BUILD_DIR/test_acpi_aml"
 run_test "ACPI MADT" "$BUILD_DIR/test_acpi_madt"
 run_test "FDT" "$BUILD_DIR/test_fdt"
 run_test "CSPRNG" "$BUILD_DIR/test_random"
+run_test "errno mappings" "$BUILD_DIR/test_errno"
 
 echo ""
 echo "================"

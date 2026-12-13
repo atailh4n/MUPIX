@@ -58,7 +58,9 @@ struct mupix_stat {
  * fd_open - Resolve @path through the VFS and install a descriptor
  *
  * @flags uses the VFS_O_* bits from vfs.h.  Returns the descriptor (a
- * positive handle value) or -1.  On every error path the opened
+ * positive handle value) or a NEGATIVE ERRNO (kernel/errno.h), e.g.
+ * -ENOENT for a missing path, -EACCES for a permission denial or -EBADF
+ * when the process has no handle table.  On every error path the opened
  * vfs_file_t is closed and no object is left behind.
  */
 int fd_open(const char *path, uint32_t flags);
@@ -69,14 +71,15 @@ int fd_read(int fd, void *buf, size_t len, size_t *done);
 /** fd_write - Write from @buf to @fd; @done gets the count. */
 int fd_write(int fd, const void *buf, size_t len, size_t *done);
 
-/** fd_close - Close @fd.  Returns 0 or -1 for an invalid/stale handle. */
+/** fd_close - Close @fd.  Returns 0 or -EBADF for an invalid/stale handle. */
 int fd_close(int fd);
 
 /**
  * fd_readdir - Read the next entry of directory @fd
  *
  * Copies the NUL-terminated name into @name (at most @cap bytes).  Returns
- * 0 on success or -1 at the end of the directory / on a non-directory.
+ * 0 on success, -ENOENT at the end of the directory, -ENOTDIR on a
+ * non-directory or -EBADF for an invalid handle.
  */
 int fd_readdir(int fd, char *name, size_t cap);
 
@@ -84,14 +87,14 @@ int fd_readdir(int fd, char *name, size_t cap);
  * fd_stat_path - Stat @path (path-based, chosen over fd-based)
  *
  * The stat syscall names a path, so the fd layer exposes the path form and
- * resolves it through the VFS.  Returns 0 or -1.
+ * resolves it through the VFS.  Returns 0 or a negative errno.
  */
 int fd_stat_path(const char *path, struct mupix_stat *out);
 
-/** fd_unlink_path - Remove @path through the VFS; returns 0 or -1. */
+/** fd_unlink_path - Remove @path through the VFS; 0 or a negative errno. */
 int fd_unlink_path(const char *path);
 
-/** fd_mkdir_path - Create directory @path through the VFS; 0 or -1. */
+/** fd_mkdir_path - Create directory @path through the VFS; 0 or a negative errno. */
 int fd_mkdir_path(const char *path);
 
 #endif /* KERNEL_FD_H */

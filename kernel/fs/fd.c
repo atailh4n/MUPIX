@@ -1,5 +1,6 @@
 #include <kernel/fd.h>
 
+#include <kernel/errno_map.h>
 #include <kernel/object.h>
 #include <kernel/task.h>
 #include <kernel/vfs.h>
@@ -11,6 +12,11 @@
  * place a vfs_file_t is closed, which makes the lifetime exact: the last
  * handle close (or the table destroy at reap) closes the file once, and
  * fork's duplicated handles share the same object without closing it.
+ *
+ * Errors are returned as NEGATIVE ERRNO (kernel/errno.h): the VFS and
+ * object-manager statuses are translated here, at the fd boundary, so the
+ * syscall layer can pass them through unchanged.  Success values (a
+ * descriptor, a byte count, 0) are unchanged.
  *
  * SMP: a handle table belongs to one process and is only touched by the
  * task that owns it (plus fork/reap, which run in that same parent), so the
@@ -76,15 +82,15 @@ int fd_open(const char *path, uint32_t flags)
     int rc;
 
     if (!path || flags == 0)
-        return -1;
+        return -EINVAL;
 
     table = task_handle_table();
     if (!table)
-        return -1;
+        return -EBADF;
 
     rc = vfs_open(path, flags, &file);
     if (rc != VFS_OK)
-        return -1;
+        return errno_from_vfs(rc);
 
     /*
      * The handle is private to the opener: it is owned by the current
@@ -101,7 +107,7 @@ int fd_open(const char *path, uint32_t flags)
     if (!object)
     {
         vfs_close(file);
-        return -1;
+        return -ENOMEM;
     }
 
     body = object_body(object);
@@ -125,7 +131,7 @@ int fd_open(const char *path, uint32_t flags)
          * destroy callback closes the vfs_file_t, so nothing leaks.
          */
         object_dereference(object);
-        return -1;
+        return errno_from_object(rc);
     }
 
     return (int)handle;
@@ -139,14 +145,14 @@ int fd_read(int fd, void *buf, size_t len, size_t *done)
     if (done)
         *done = 0;
     if (!buf || !done)
-        return -1;
+        return -EINVAL;
 
     body = fd_body(fd, OBJECT_ACCESS_READ);
     if (!body)
-        return -1;
+        return -EBADF;
 
     rc = vfs_read(body->file, buf, len, done);
-    return rc == VFS_OK ? 0 : -1;
+    return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
 int fd_write(int fd, const void *buf, size_t len, size_t *done)
@@ -157,14 +163,14 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
     if (done)
         *done = 0;
     if (!buf || !done)
-        return -1;
+        return -EINVAL;
 
     body = fd_body(fd, OBJECT_ACCESS_WRITE);
     if (!body)
-        return -1;
+        return -EBADF;
 
     rc = vfs_write(body->file, buf, len, done);
-    return rc == VFS_OK ? 0 : -1;
+    return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
 int fd_close(int fd)
@@ -173,11 +179,11 @@ int fd_close(int fd)
     object_header_t *object;
 
     if (fd <= 0)
-        return -1;
+        return -EBADF;
 
     table = task_handle_table();
     if (!table)
-        return -1;
+        return -EBADF;
 
     /*
      * Every descriptor is an object handle, so close is generic over the
@@ -187,9 +193,9 @@ int fd_close(int fd)
      */
     object = object_from_handle(table, (handle_t)fd, 0);
     if (!object)
-        return -1;
+        return -EBADF;
 
-    return object_close(table, (handle_t)fd) == OBJ_OK ? 0 : -1;
+    return errno_from_object(object_close(table, (handle_t)fd));
 }
 
 int fd_readdir(int fd, char *name, size_t cap)
@@ -199,14 +205,15 @@ int fd_readdir(int fd, char *name, size_t cap)
     int rc;
 
     if (!name || cap == 0)
-        return -1;
+        return -EINVAL;
 
     body = fd_body(fd, OBJECT_ACCESS_READ);
     if (!body)
-        return -1;
+        return -EBADF;
 
     rc = vfs_readdir(body->file, name, cap, &ino);
-    return rc == VFS_OK ? 0 : -1;
+    /* End of directory is VFS_ERR_NOT_FOUND, i.e. -ENOENT. */
+    return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
 int fd_stat_path(const char *path, struct mupix_stat *out)
@@ -216,16 +223,16 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
     int rc;
 
     if (!path || !out)
-        return -1;
+        return -EINVAL;
 
     rc = vfs_lookup(path, &inode);
     if (rc != VFS_OK)
-        return -1;
+        return errno_from_vfs(rc);
 
     rc = vfs_stat(inode, &st);
     vfs_inode_dereference(inode);
     if (rc != VFS_OK)
-        return -1;
+        return errno_from_vfs(rc);
 
     out->ino = st.ino;
     out->type = (st.type == VFS_DIR) ? MUPIX_S_IFDIR : MUPIX_S_IFREG;
@@ -238,13 +245,13 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
 int fd_unlink_path(const char *path)
 {
     if (!path)
-        return -1;
-    return vfs_unlink(path) == VFS_OK ? 0 : -1;
+        return -EINVAL;
+    return errno_from_vfs(vfs_unlink(path));
 }
 
 int fd_mkdir_path(const char *path)
 {
     if (!path)
-        return -1;
-    return vfs_mkdir(path, 0777u) == VFS_OK ? 0 : -1;
+        return -EINVAL;
+    return errno_from_vfs(vfs_mkdir(path, 0777u));
 }
