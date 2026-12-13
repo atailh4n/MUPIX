@@ -36,8 +36,9 @@ echo "  Building test_block..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_block.c kernel/block/block.c -o "$BUILD_DIR/test_block"
 
 # Test 7: FAT32 core (compiles the real kernel/fs/fat32.c and the block layer)
+# fat32.h pulls vfs.h, which now embeds a spinlock_t from arch/spinlock.h.
 echo "  Building test_fat32..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_fat32.c kernel/fs/fat32.c kernel/block/block.c -o "$BUILD_DIR/test_fat32"
 
 # Test 8: VFS core (compiles the real kernel/fs/vfs.c against a RAM FS)
 echo "  Building test_vfs..."

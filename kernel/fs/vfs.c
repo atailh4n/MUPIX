@@ -193,16 +193,32 @@ static int path_resolve_parent(const char *path, vfs_inode_t **parent_out,
 void vfs_inode_reference(vfs_inode_t *inode)
 {
     if (inode)
-        inode->refcount++;
+        __atomic_add_fetch(&inode->refcount, 1, __ATOMIC_RELAXED);
 }
 
+/*
+ * The reference count is shared across CPUs (fork duplicates file objects,
+ * and every path walk references the mount root), so the decrement is a
+ * compare-exchange loop: exactly the CPU that drops the count to zero
+ * destroys the inode.  Dereferencing a zero count stays a no-op, as before.
+ */
 void vfs_inode_dereference(vfs_inode_t *inode)
 {
     vfs_super_t *sb;
+    uint32_t old;
 
-    if (!inode || inode->refcount == 0)
+    if (!inode)
         return;
-    if (--inode->refcount != 0)
+
+    old = __atomic_load_n(&inode->refcount, __ATOMIC_RELAXED);
+    do
+    {
+        if (old == 0)
+            return;
+    } while (!__atomic_compare_exchange_n(&inode->refcount, &old, old - 1,
+                                         0, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_RELAXED));
+    if (old != 1)
         return;
 
     sb = inode->sb;
@@ -579,8 +595,14 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out)
     file->inode = inode;
     file->pos = 0;
     file->flags = flags;
+    file->lock = (spinlock_t)SPINLOCK_INIT;
     if (inode->sb)
+    {
+        uint32_t irq;
+        spin_lock_irqsave(&inode->sb->lock, &irq);
         inode->sb->open_files++;
+        spin_unlock_irqrestore(&inode->sb->lock, irq);
+    }
 
     *out = file;
     return VFS_OK;
@@ -693,6 +715,7 @@ int vfs_unlink(const char *path)
 
 int vfs_truncate(vfs_inode_t *inode)
 {
+    uint32_t irq;
     int rc;
 
     if (!inode)
@@ -707,70 +730,104 @@ int vfs_truncate(vfs_inode_t *inode)
 
     if (!inode->ops || !inode->ops->truncate)
         return VFS_ERR_READ_ONLY;
-    return inode->ops->truncate(inode);
+
+    spin_lock_irqsave(&inode->lock, &irq);
+    rc = inode->ops->truncate(inode);
+    spin_unlock_irqrestore(&inode->lock, irq);
+    return rc;
 }
 
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
 {
+    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !buf || !done)
         return VFS_ERR_INVALID;
 
     *done = 0;
-    if (file->inode->type == VFS_DIR)
-        return VFS_ERR_IS_DIR;
-    if (!(file->flags & VFS_O_RDONLY))
-        return VFS_ERR_INVALID;
-    if (!file->inode->ops || !file->inode->ops->read)
-        return VFS_ERR_INVALID;
 
-    rc = file->inode->ops->read(file->inode, buf, len, file->pos, done);
-    if (rc == VFS_OK)
-        file->pos += (uint32_t)*done;
+    /*
+     * file -> inode for the whole operation: the offset stays consistent
+     * for every process sharing this file object, and the filesystem sees
+     * one operation at a time on this inode (its read hint is inode data).
+     */
+    spin_lock_irqsave(&file->lock, &irq);
+    if (file->inode->type == VFS_DIR)
+        rc = VFS_ERR_IS_DIR;
+    else if (!(file->flags & VFS_O_RDONLY))
+        rc = VFS_ERR_INVALID;
+    else if (!file->inode->ops || !file->inode->ops->read)
+        rc = VFS_ERR_INVALID;
+    else
+    {
+        spin_lock(&file->inode->lock);
+        rc = file->inode->ops->read(file->inode, buf, len, file->pos, done);
+        if (rc == VFS_OK)
+            file->pos += (uint32_t)*done;
+        spin_unlock(&file->inode->lock);
+    }
+    spin_unlock_irqrestore(&file->lock, irq);
     return rc;
 }
 
 int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
 {
+    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !buf || !done)
         return VFS_ERR_INVALID;
 
     *done = 0;
+
+    spin_lock_irqsave(&file->lock, &irq);
     if (file->inode->type == VFS_DIR)
-        return VFS_ERR_IS_DIR;
-    if (!(file->flags & VFS_O_WRONLY))
-        return VFS_ERR_INVALID;
-    if (!file->inode->ops || !file->inode->ops->write)
-        return VFS_ERR_READ_ONLY;
+        rc = VFS_ERR_IS_DIR;
+    else if (!(file->flags & VFS_O_WRONLY))
+        rc = VFS_ERR_INVALID;
+    else if (!file->inode->ops || !file->inode->ops->write)
+        rc = VFS_ERR_READ_ONLY;
+    else
+    {
+        spin_lock(&file->inode->lock);
+        /* O_APPEND: every write starts at the current end of the file. */
+        if (file->flags & VFS_O_APPEND)
+            file->pos = file->inode->size;
 
-    /* O_APPEND: every write starts at the current end of the file. */
-    if (file->flags & VFS_O_APPEND)
-        file->pos = file->inode->size;
-
-    rc = file->inode->ops->write(file->inode, buf, len, file->pos, done);
-    if (rc == VFS_OK)
-        file->pos += (uint32_t)*done;
+        rc = file->inode->ops->write(file->inode, buf, len, file->pos, done);
+        if (rc == VFS_OK)
+            file->pos += (uint32_t)*done;
+        spin_unlock(&file->inode->lock);
+    }
+    spin_unlock_irqrestore(&file->lock, irq);
     return rc;
 }
 
 int vfs_readdir(vfs_file_t *file, char *name, size_t cap, uint32_t *ino)
 {
+    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !name || !ino || cap == 0)
         return VFS_ERR_INVALID;
 
+    spin_lock_irqsave(&file->lock, &irq);
     if (file->inode->type != VFS_DIR)
-        return VFS_ERR_NOT_DIR;
-    if (!file->inode->ops || !file->inode->ops->readdir)
-        return VFS_ERR_NOT_DIR;
-
-    rc = file->inode->ops->readdir(file->inode, file->pos, name, cap, ino);
-    if (rc == VFS_OK)
-        file->pos++;
+        rc = VFS_ERR_NOT_DIR;
+    else if (!file->inode->ops || !file->inode->ops->readdir)
+        rc = VFS_ERR_NOT_DIR;
+    else
+    {
+        /*
+         * A directory's private data is immutable (its first cluster), so
+         * readdir only needs the file lock guarding the directory offset.
+         */
+        rc = file->inode->ops->readdir(file->inode, file->pos, name, cap, ino);
+        if (rc == VFS_OK)
+            file->pos++;
+    }
+    spin_unlock_irqrestore(&file->lock, irq);
     return rc;
 }
 
@@ -781,8 +838,14 @@ int vfs_close(vfs_file_t *file)
 
     if (file->inode)
     {
-        if (file->inode->sb && file->inode->sb->open_files > 0)
-            file->inode->sb->open_files--;
+        if (file->inode->sb)
+        {
+            uint32_t irq;
+            spin_lock_irqsave(&file->inode->sb->lock, &irq);
+            if (file->inode->sb->open_files > 0)
+                file->inode->sb->open_files--;
+            spin_unlock_irqrestore(&file->inode->sb->lock, irq);
+        }
         vfs_inode_dereference(file->inode);
     }
     kfree(file);
@@ -791,16 +854,25 @@ int vfs_close(vfs_file_t *file)
 
 int vfs_stat(vfs_inode_t *inode, vfs_stat_t *out)
 {
+    uint32_t irq;
+    int rc;
+
     if (!inode || !out)
         return VFS_ERR_INVALID;
 
+    /* size is mutable; the read is serialized with writes. */
+    spin_lock_irqsave(&inode->lock, &irq);
     if (inode->ops && inode->ops->stat)
-        return inode->ops->stat(inode, out);
-
-    out->ino = inode->ino;
-    out->type = inode->type;
-    out->size = inode->size;
-    out->mode = inode->mode;
-    out->nlink = inode->nlink;
-    return VFS_OK;
+        rc = inode->ops->stat(inode, out);
+    else
+    {
+        out->ino = inode->ino;
+        out->type = inode->type;
+        out->size = inode->size;
+        out->mode = inode->mode;
+        out->nlink = inode->nlink;
+        rc = VFS_OK;
+    }
+    spin_unlock_irqrestore(&inode->lock, irq);
+    return rc;
 }

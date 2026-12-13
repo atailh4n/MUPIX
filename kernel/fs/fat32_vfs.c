@@ -316,6 +316,7 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
     fat32_vfs_inode_data_t *data;
     fat32_dir_entry_t entry;
     fat32_file_t file;
+    uint32_t irq;
     int rc;
 
     if (!inode || !buf || !done)
@@ -333,9 +334,19 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
     if (rc != VFS_OK)
         return rc;
 
+    /*
+     * The super lock serializes every on-disk mutation of this volume:
+     * opening the entry and writing it must be one atomic step against a
+     * concurrent unlink/truncate of the same name.  The inode lock (held
+     * by the VFS above us) already serializes operations on this inode.
+     */
+    spin_lock_irqsave(&inode->sb->lock, &irq);
     rc = fat32_open_entry(data->volume, &entry, &file);
     if (rc != FAT32_OK)
+    {
+        spin_unlock_irqrestore(&inode->sb->lock, irq);
         return fat32_vfs_status(rc);
+    }
 
     file.pos = pos;
 
@@ -346,6 +357,7 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
      * on disk (never the requested length).
      */
     rc = fat32_write(&file, buf, len, done);
+    spin_unlock_irqrestore(&inode->sb->lock, irq);
 
     data->first_cluster = file.first_cluster;
     data->size = file.size;
@@ -359,6 +371,7 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
 {
     fat32_vfs_inode_data_t *data;
     fat32_dir_entry_t entry;
+    uint32_t irq;
     int rc;
 
     if (!inode)
@@ -374,7 +387,9 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
     if (rc != VFS_OK)
         return rc;
 
+    spin_lock_irqsave(&inode->sb->lock, &irq);
     rc = fat32_truncate(data->volume, &entry);
+    spin_unlock_irqrestore(&inode->sb->lock, irq);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -391,6 +406,7 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
     vfs_inode_t *inode;
+    uint32_t irq;
     int rc;
 
     (void)mode; /* FAT32 has no permission bits */
@@ -403,8 +419,11 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
     if (!dd || !dd->volume)
         return VFS_ERR_INVALID;
 
+    /* Directory mutation: one writer on this volume at a time. */
+    spin_lock_irqsave(&dir->sb->lock, &irq);
     rc = fat32_create(dd->volume, dd->first_cluster, name,
                       FAT32_ATTR_ARCHIVE, &entry);
+    spin_unlock_irqrestore(&dir->sb->lock, irq);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -412,7 +431,9 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
     if (!inode)
     {
         /* Roll back the on-disk entry so a failed open leaves no file. */
+        spin_lock_irqsave(&dir->sb->lock, &irq);
         fat32_unlink(dd->volume, dd->first_cluster, name);
+        spin_unlock_irqrestore(&dir->sb->lock, irq);
         return VFS_ERR_NO_MEMORY;
     }
 
@@ -427,6 +448,7 @@ static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
     vfs_inode_t *inode;
+    uint32_t irq;
     int rc;
 
     (void)mode; /* FAT32 has no permission bits */
@@ -439,7 +461,9 @@ static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
     if (!dd || !dd->volume)
         return VFS_ERR_INVALID;
 
+    spin_lock_irqsave(&dir->sb->lock, &irq);
     rc = fat32_mkdir(dd->volume, dd->first_cluster, name, &entry);
+    spin_unlock_irqrestore(&dir->sb->lock, irq);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -461,6 +485,7 @@ static int fat32_vfs_unlink(vfs_inode_t *dir, const char *name)
 {
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
+    uint32_t irq;
     int rc;
 
     if (!dir || !name)
@@ -472,13 +497,16 @@ static int fat32_vfs_unlink(vfs_inode_t *dir, const char *name)
     if (!dd || !dd->volume)
         return VFS_ERR_INVALID;
 
+    /* Name lookup is a pure read; only the removal mutates the volume. */
     rc = fat32_lookup_in(dd->volume, dd->first_cluster, name, &entry);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
     if (entry.attributes & FAT32_ATTR_DIRECTORY)
         return VFS_ERR_INVALID;
 
+    spin_lock_irqsave(&dir->sb->lock, &irq);
     rc = fat32_unlink(dd->volume, dd->first_cluster, name);
+    spin_unlock_irqrestore(&dir->sb->lock, irq);
     return fat32_vfs_status(rc);
 }
 

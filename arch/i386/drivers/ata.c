@@ -1,6 +1,7 @@
 #include <arch/ata.h>
 
 #include <arch/io.h>
+#include <arch/spinlock.h>
 #include <kernel/block.h>
 #include <kernel/console.h>
 
@@ -70,6 +71,15 @@ typedef struct ata_device
 
 static ata_device_t ata_devices[4];
 static const char *const ata_names[4] = { "hda", "hdb", "hdc", "hdd" };
+
+/*
+ * The PIO register set (LBA/count/command/data ports and the drive select)
+ * is one shared resource: two CPUs programming a transfer at the same time
+ * would interleave commands and data.  Every transfer holds this lock for
+ * its whole command; it is the innermost lock of the filesystem order
+ * (file -> inode -> super -> ATA) and is never held while acquiring another.
+ */
+static spinlock_t ata_lock = SPINLOCK_INIT;
 
 static void ata_delay_400ns(uint16_t ctrl_base)
 {
@@ -233,8 +243,8 @@ static int ata_issue(ata_device_t *dev, uint64_t lba, uint32_t count,
     return 0;
 }
 
-static int ata_read(block_device_t *block, uint64_t lba, uint32_t count,
-                    void *buf)
+static int ata_read_locked(block_device_t *block, uint64_t lba, uint32_t count,
+                           void *buf)
 {
     ata_device_t *dev = block->driver_data;
     uint8_t *dst = buf;
@@ -262,8 +272,8 @@ static int ata_read(block_device_t *block, uint64_t lba, uint32_t count,
     return 0;
 }
 
-static int ata_write(block_device_t *block, uint64_t lba, uint32_t count,
-                     const void *buf)
+static int ata_write_locked(block_device_t *block, uint64_t lba, uint32_t count,
+                            const void *buf)
 {
     ata_device_t *dev = block->driver_data;
     const uint8_t *src = buf;
@@ -300,6 +310,31 @@ static int ata_write(block_device_t *block, uint64_t lba, uint32_t count,
 
     const int status = ata_wait_not_busy(dev->io_base);
     return (status < 0 || (status & (ATA_SR_ERR | ATA_SR_DF))) ? -1 : 0;
+}
+
+/* Serialize whole PIO transfers: one command owns the register set. */
+static int ata_read(block_device_t *block, uint64_t lba, uint32_t count,
+                    void *buf)
+{
+    uint32_t irq;
+    int rc;
+
+    spin_lock_irqsave(&ata_lock, &irq);
+    rc = ata_read_locked(block, lba, count, buf);
+    spin_unlock_irqrestore(&ata_lock, irq);
+    return rc;
+}
+
+static int ata_write(block_device_t *block, uint64_t lba, uint32_t count,
+                     const void *buf)
+{
+    uint32_t irq;
+    int rc;
+
+    spin_lock_irqsave(&ata_lock, &irq);
+    rc = ata_write_locked(block, lba, count, buf);
+    spin_unlock_irqrestore(&ata_lock, irq);
+    return rc;
 }
 
 /* Probe one drive select; register it on success.  Returns 1 if found. */

@@ -76,35 +76,55 @@ static inline int spin_trylock(spinlock_t *lock)
 /*
  * Interrupt-safe variants.  EFLAGS is saved verbatim (never assume
  * interrupts were on) and restored only after the lock is released.
+ *
+ * Host-side unit tests compile this i386 header for x86-64 userspace,
+ * where cli/sti are privileged.  There the interrupt mask is a no-op: the
+ * lock algorithm itself is identical and that is what the tests exercise.
  */
 static inline void spin_lock_irqsave(spinlock_t *lock, uint32_t *flags)
 {
+#if defined(__x86_64__)
+    *flags = 0;
+#else
     uint32_t f;
     __asm__ volatile("pushfl; popl %0; cli" : "=r"(f) : : "memory");
     *flags = f;
+#endif
     spin_lock(lock);
 }
 
 static inline void spin_unlock_irqrestore(spinlock_t *lock, uint32_t flags)
 {
     spin_unlock(lock);
+#if !defined(__x86_64__)
     if (flags & 0x200u) /* IF was set */
         __asm__ volatile("sti" ::: "memory");
+#else
+    (void)flags;
+#endif
 }
 
 /** irq_disable_save - Disable interrupts, returning the old EFLAGS. */
 static inline uint32_t irq_disable_save(void)
 {
+#if defined(__x86_64__)
+    return 0;
+#else
     uint32_t f;
     __asm__ volatile("pushfl; popl %0; cli" : "=r"(f) : : "memory");
     return f;
+#endif
 }
 
 /** irq_restore - Restore EFLAGS saved by irq_disable_save(). */
 static inline void irq_restore(uint32_t flags)
 {
+#if !defined(__x86_64__)
     if (flags & 0x200u)
         __asm__ volatile("sti" ::: "memory");
+#else
+    (void)flags;
+#endif
 }
 
 #endif // ARCH_SPINLOCK_H

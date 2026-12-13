@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <arch/spinlock.h>
 #include <kernel/block.h>
 
 /**
@@ -36,7 +37,27 @@
  * either increments the count or hands over the reference of a freshly
  * created inode).  A superblock's root inode holds one reference for the
  * whole life of the mount.  Callers release references with
- * vfs_inode_dereference().
+ * vfs_inode_dereference().  The count is updated atomically because forked
+ * processes can reference the same inode from different CPUs.
+ *
+ * Locking (SMP): three locks protect mutable state, and the order below is
+ * global -- a context may take a later lock while holding an earlier one,
+ * never the reverse:
+ *
+ *     vfs_file -> vfs_inode -> vfs_super -> block device (FAT32/ATA state)
+ *
+ *  - vfs_file.lock guards pos/flags; a whole read/write/readdir holds it.
+ *  - vfs_inode.lock guards size and the filesystem's private mutable data.
+ *  - vfs_super.lock guards open_files and every FAT32 metadata mutation.
+ *
+ * Every filesystem lock is taken with spin_lock_irqsave(): although the
+ * filesystem runs in syscall context (the timer only schedules and the
+ * keyboard only touches its own ring), a lock holder can be preempted by
+ * the timer, and a spinner that disabled interrupts would then deadlock
+ * waiting for a holder that cannot run.  Disabling interrupts while a
+ * lock is held is the price of that liveness guarantee; each lock is held
+ * for one filesystem operation only, never across console output or
+ * sched_schedule().
  *
  * Paths are absolute, '/'-separated and normalized lexically before the
  * walk: repeated '/' and trailing '/' collapse, "." is skipped and ".."
@@ -198,10 +219,18 @@ typedef struct vfs_inode {
     uint32_t uid;       /* owner; set by the filesystem when it builds the inode */
     uint32_t gid;       /* owner group */
     uint32_t nlink;
-    uint32_t refcount;
+    uint32_t refcount;  /* atomic: forked processes share the inode */
     struct vfs_super *sb;
     const vfs_inode_ops_t *ops;
     void *data;
+    /*
+     * Protects this inode's mutable state: the generic @size and whatever
+     * mutable fields the filesystem keeps behind @data (FAT32's cached
+     * size/first cluster/entry location and the sequential-read hint).
+     * Immutable fields (ino, type, mode, uid, gid, nlink, sb, ops, data
+     * pointer itself) need no lock once the inode is built.
+     */
+    spinlock_t lock;
 } vfs_inode_t;
 
 /** One mounted filesystem instance. */
@@ -214,6 +243,12 @@ typedef struct vfs_super {
     struct vfs_super *next;
     char mount_path[VFS_PATH_MAX];
     uint32_t open_files;
+    /*
+     * Filesystem-wide mutable state: @open_files here, and for FAT32 all
+     * allocation/FAT/FSInfo/dirty-bit updates (every on-disk mutation).
+     * Pure reads never take it.
+     */
+    spinlock_t lock;
 } vfs_super_t;
 
 /** One open file (or directory) handle. */
@@ -221,6 +256,12 @@ typedef struct vfs_file {
     vfs_inode_t *inode;
     uint32_t pos;
     uint32_t flags;
+    /*
+     * Protects @pos and @flags.  A vfs_read/vfs_write holds it across the
+     * whole operation (offset read, filesystem op, offset update) so two
+     * processes sharing the file through fork keep one consistent offset.
+     */
+    spinlock_t lock;
 } vfs_file_t;
 
 /** A filesystem type, registered once and mounted any number of times. */

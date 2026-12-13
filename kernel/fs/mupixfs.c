@@ -67,6 +67,12 @@ void *mupixfs_load_file(const char *name, size_t *size)
  * A flat root directory: ino 0 is the root, ino i + 1 is initrd entry i.
  * Inode data is unused (entries are static), so destroy_inode has nothing
  * to release beyond the struct the VFS frees itself.
+ *
+ * SMP: the initrd is immutable after boot and this adapter keeps no
+ * mutable private state, so its inode operations need no locks of their
+ * own.  The VFS still holds the file lock around reads (offset) and the
+ * inode lock around the operation; that is harmless and keeps the
+ * contract uniform.
  */
 
 static vfs_inode_t *mupixfs_vfs_inode(vfs_super_t *sb, uint32_t ino,

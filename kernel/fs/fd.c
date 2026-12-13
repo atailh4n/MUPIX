@@ -11,6 +11,11 @@
  * place a vfs_file_t is closed, which makes the lifetime exact: the last
  * handle close (or the table destroy at reap) closes the file once, and
  * fork's duplicated handles share the same object without closing it.
+ *
+ * SMP: a handle table belongs to one process and is only touched by the
+ * task that owns it (plus fork/reap, which run in that same parent), so the
+ * table needs no lock.  The shared vfs_file_t behind duplicated handles is
+ * protected by its own lock in the VFS.
  */
 
 typedef struct vfs_file_body {
