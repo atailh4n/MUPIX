@@ -19,7 +19,21 @@
 #include <stdlib.h>
 #include <kernel/console.h>
 #include <kernel/panic.h>
+#include <kernel/errno.h>
+#include <kernel/syscall.h>
 #include <arch/paging.h>
+
+/*
+ * execve argument limits (i386).  They bound the copy out of the old
+ * address space and therefore the initial user stack: MAX_VEC entries per
+ * vector, each string at most MAX_STR bytes including the NUL, and the
+ * string storage per vector bounded by ARG_BUF/ENV_BUF.  Worst case is
+ * ~3.2 KiB, well inside the 16 KiB user stack.
+ */
+#define EXEC_MAX_VEC 16
+#define EXEC_MAX_STR 256
+#define EXEC_ARG_BUF 2048
+#define EXEC_ENV_BUF 1024
 
 
 /**
@@ -203,11 +217,142 @@ void task_exit(int status)
     sched_exit(status);
 }
 
+/*
+ * Copy a NULL-terminated user string vector into kernel memory.
+ *
+ * The pointer array and every string are validated with the generic
+ * helpers while the OLD address space is still active (the caller runs
+ * this before switching directories).  Each string is copied through a
+ * bounded temporary so an over-long argument is rejected (-E2BIG)
+ * instead of being silently truncated.  Returns the entry count, or
+ * -EFAULT / -E2BIG.
+ */
+static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
+                         char *kvec[], int max)
+{
+    char tmp[EXEC_MAX_STR + 1];
+    int n = 0;
+
+    if (!vec)
+        return 0;
+
+    for (;;)
+    {
+        char *ustr;
+        int len;
+
+        if (n >= max)
+            return -E2BIG;
+        if (copy_from_user(&ustr, &vec[n], sizeof(ustr)) < 0)
+            return -EFAULT;
+        if (!ustr)
+            return n;
+
+        len = strncpy_from_user(tmp, ustr, sizeof(tmp));
+        if (len < 0)
+            return -EFAULT;
+        if (len > EXEC_MAX_STR)
+            return -E2BIG;
+        if ((size_t)len > kbuf_size)
+            return -E2BIG;
+
+        memcpy(kbuf, tmp, (size_t)len);
+        kvec[n++] = kbuf;
+        kbuf += len;
+        kbuf_size -= (size_t)len;
+    }
+}
+
+/*
+ * Build the initial user stack, mirroring arch/riscv64/kernel/elf64.c:
+ * the argv/envp strings sit at the top, then the NULL-terminated envp
+ * pointer array, the NULL-terminated argv pointer array, and argc at the
+ * lowest address:
+ *
+ *   high  +----------------------------+
+ *         | strings (argv, then envp)  |
+ *         +----------------------------+
+ *         | envp[envc-1] ... envp[0], 0 |
+ *         +----------------------------+
+ *         | argv[argc-1] ... argv[0], 0 |
+ *         +----------------------------+
+ *   low   | argc                       | <- esp, 16-byte aligned
+ *         +----------------------------+
+ *
+ * Padding is inserted between the strings and the envp array so argc
+ * lands on a 16-byte boundary.  Returns the new esp, or 0 if the data
+ * does not fit (impossible with the EXEC_* limits, but checked).
+ */
+static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
+                                 char *const argv[], int argc,
+                                 char *const envp[], int envc)
+{
+    uint32_t arg_ptrs[EXEC_MAX_VEC];
+    uint32_t env_ptrs[EXEC_MAX_VEC];
+    uint32_t sp = stack_top;
+    uint32_t arrays;
+    uint32_t pad;
+
+    for (int i = argc - 1; i >= 0; i--)
+    {
+        const uint32_t len = (uint32_t)strlen(argv[i]) + 1;
+
+        sp -= len;
+        if (sp < stack_base)
+            return 0;
+        memcpy((void *)sp, argv[i], len);
+        arg_ptrs[i] = sp;
+    }
+    for (int i = envc - 1; i >= 0; i--)
+    {
+        const uint32_t len = (uint32_t)strlen(envp[i]) + 1;
+
+        sp -= len;
+        if (sp < stack_base)
+            return 0;
+        memcpy((void *)sp, envp[i], len);
+        env_ptrs[i] = sp;
+    }
+
+    sp &= ~3u;
+    arrays = (uint32_t)(envc + 1) * 4 + (uint32_t)(argc + 1) * 4 + 4;
+    if (sp < stack_base + arrays)
+        return 0;
+    pad = (sp - arrays) & 15u;
+    sp -= pad;
+
+    sp -= (uint32_t)(envc + 1) * 4;
+    {
+        uint32_t *ep = (uint32_t *)sp;
+
+        for (int i = 0; i < envc; i++)
+            ep[i] = env_ptrs[i];
+        ep[envc] = 0;
+    }
+
+    sp -= (uint32_t)(argc + 1) * 4;
+    {
+        uint32_t *ap = (uint32_t *)sp;
+
+        for (int i = 0; i < argc; i++)
+            ap[i] = arg_ptrs[i];
+        ap[argc] = 0;
+    }
+
+    sp -= 4;
+    *(uint32_t *)sp = (uint32_t)argc;
+    return sp;
+}
+
 /**
  * enter_user_mode - Transition to Ring 3
  * @entry_point: User-mode address to start execution
+ * @path: Program name, used as argv[0] when @argv is empty
+ * @argv/@envp: Kernel copies of the argument and environment vectors
  */
-void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
+void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
+                     const char *path, char *const argv[], int argc,
+                     char *const envp[], int envc)
 {
     /*
      * The first user process gets its handle table here; exec calls this
@@ -249,7 +394,32 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
         map_page(stack_base + i * 4096, phys,
                  PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER);
     }
-    uint32_t user_stack_top = stack_base + 4 * 4096 - 8;
+    /*
+     * Kernel callers (init_wrapper) pass no vector: synthesize
+     * argv = { path, NULL } and envp = { NULL }.  argc/envc are clamped
+     * to the array limit; the execve path already validated them.
+     */
+    char *default_argv[2];
+
+    if (argc <= 0 || !argv)
+    {
+        default_argv[0] = (char *)(path ? path : "");
+        default_argv[1] = NULL;
+        argv = default_argv;
+        argc = 1;
+    }
+    if (!envp || envc < 0)
+        envc = 0;
+    if (argc > EXEC_MAX_VEC)
+        argc = EXEC_MAX_VEC;
+    if (envc > EXEC_MAX_VEC)
+        envc = EXEC_MAX_VEC;
+
+    const uint32_t user_stack_top = stack_base + 4 * 4096;
+    const uint32_t user_esp = build_user_stack(user_stack_top, stack_base,
+                                               argv, argc, envp, envc);
+    if (!user_esp)
+        panic("enter_user_mode: argv/envp do not fit on the user stack");
 
     /*
      * Now that both the image and the stack are mapped, define the
@@ -259,6 +429,11 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
      */
     user_vm_setup(current, image_end, stack_base, 4);
 
+    /*
+     * user_esp is 16-byte aligned (build_user_stack pads for it), so the
+     * user stack is deterministic at _start and the i386 SysV ABI's
+     * 16-byte call-site expectation holds for main.
+     */
     asm volatile(
         "mov $0x23, %%ax \n"
         "mov %%ax, %%ds  \n"
@@ -274,7 +449,7 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
         "push $0x1B      \n"
         "push %0         \n"
         "iret            \n"
-        : : "r"(entry_point), "r"(user_stack_top) : "eax");
+        : : "r"(entry_point), "r"(user_esp) : "eax");
 }
 /**
  * task_fork - Create a child process from current one
@@ -442,18 +617,44 @@ int task_fork(struct regs *parent_regs)
 /**
  * task_execve - Replace current process with a new program
  * @path: Path to ELF executable
- * @argv: Argument vector
- * @envp: Environment vector
- * Returns: -1 on error, doesn't return on success
+ * @argv: Argument vector (user pointers, may be NULL)
+ * @envp: Environment vector (user pointers, may be NULL)
+ * Returns: a negative errno on error, doesn't return on success
  */
 int task_execve(const char *path, char *const argv[], char *const envp[])
 {
-    (void)argv;
-    (void)envp;
+    char arg_buf[EXEC_ARG_BUF];
+    char env_buf[EXEC_ENV_BUF];
+    char *kargv[EXEC_MAX_VEC];
+    char *kenvp[EXEC_MAX_VEC];
+    int argc = 0;
+    int envc = 0;
 
     sched_task_t *current = sched_get_current();
-    if (!current)
-        return -1;
+    if (!current || !path || !*path)
+        return -EINVAL;
+
+    /*
+     * Validate and copy argv/envp FIRST, while the caller's address space
+     * is still active: a bad pointer or an oversized vector returns an
+     * error and leaves the old process untouched.  Kernel callers pass
+     * NULL; enter_user_mode() then synthesizes argv = { path, NULL } and
+     * envp = { NULL }.
+     */
+    if (argv)
+    {
+        argc = copy_user_vec(argv, arg_buf, sizeof(arg_buf), kargv,
+                             EXEC_MAX_VEC);
+        if (argc < 0)
+            return argc;
+    }
+    if (envp)
+    {
+        envc = copy_user_vec(envp, env_buf, sizeof(env_buf), kenvp,
+                             EXEC_MAX_VEC);
+        if (envc < 0)
+            return envc;
+    }
 
     // Load the ELF binary
     size_t size;
@@ -462,7 +663,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     if (!elf_data)
     {
         console_puts("Program not found in MUPIXFS"); console_putc('\n');
-        return -1;
+        return -ENOENT;
     }
 
     /*
@@ -474,7 +675,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     const phys_addr_t old_dir = current->page_dir;
     const phys_addr_t new_dir = paging_create_user_dir();
     if (new_dir == 0)
-        return -1;
+        return -ENOMEM;
 
     /*
      * Publish the descriptor before the CR3 write: if a timer interrupt
@@ -492,7 +693,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         current->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
-        return -1;
+        return -ENOEXEC;
     }
 
     /* The old image is unreachable now; release it (0 = kernel dir: no-op). */
@@ -509,7 +710,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      */
     fd_close_cloexec();
 
-    enter_user_mode(entry_point, image_end);
+    enter_user_mode(entry_point, image_end, path, kargv, argc, kenvp, envc);
 
     return -1;
 }
@@ -551,7 +752,7 @@ void init_wrapper(void)
             task_yield();
     }
 
-    enter_user_mode(entry_point, image_end);
+    enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0);
 }
 
 /* Boot hook called by kernel_main(): spawn init on the i386 kernel. */

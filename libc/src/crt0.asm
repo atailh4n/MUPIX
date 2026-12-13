@@ -19,6 +19,14 @@ _start:
     jne .guard_ok
     mov dword [__stack_chk_guard], 0x9e3779b9
 .guard_ok:
+    ; The kernel enters user mode with esp pointing at argc; the argv
+    ; pointer array (NULL terminated) follows, then the envp array.
+    mov eax, [esp]          ; argc
+    lea ecx, [esp+4]        ; argv
+    lea edx, [ecx+eax*4+4]  ; envp = argv + (argc + 1) * 4
+    push edx
+    push ecx
+    push eax
     call main
     push eax
     call exit

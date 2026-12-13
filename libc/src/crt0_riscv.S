@@ -3,8 +3,8 @@
  *
  * The kernel enters U-mode with a0 = argc, a1 = argv, a2 = envp and a
  * 16-byte aligned sp pointing at the initial stack, which already holds
- * the argv/envp strings and pointer arrays.  main() has the same first
- * two parameters, so they pass through unchanged.
+ * the argv/envp strings and pointer arrays.  They are handed to
+ * main(argc, argv, envp) unchanged (saved across the canary seed).
  *
  * gp is the small-data anchor: set it under .option norelax so the
  * assembler does not turn `la` into a gp-relative sequence before gp
@@ -22,6 +22,14 @@ _start:
     .option pop
 
     /*
+     * Save the kernel's argc/argv/envp (a0/a1/a2) across getrandom,
+     * which uses the argument registers itself.
+     */
+    mv      s0, a0
+    mv      s1, a1
+    mv      s2, a2
+
+    /*
      * Seed the stack-protector canary before any protected C function:
      * getrandom(&__stack_chk_guard, sizeof(uintptr_t)).  A zero guard
      * would disable the check, so force a non-zero value.
@@ -36,6 +44,9 @@ _start:
     sd      t1, 0(t0)
 .Lguard_ok:
 
+    mv      a0, s0
+    mv      a1, s1
+    mv      a2, s2
     call    main
 
     /* exit(main's return value): number 5 in a7, status in a0. */

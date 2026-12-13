@@ -21,8 +21,9 @@
  * convention any more; every program (and printf, which writes fd 1)
  * honours a redirection.
  *
- * i386 execve() still ignores argv (task K2), so external commands get
- * their argument vector over an inherited pipe at fd 7, as before.
+ * Arguments and the environment reach external programs through
+ * execve(path, argv, envp): the kernel copies both vectors onto the new
+ * program's initial stack on i386 and riscv64 alike.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -37,9 +38,6 @@
 
 #define SH_MAX_ARGS   32
 #define SH_MAX_STAGES 8
-/* Inherited argument-vector channel for i386 (see setup_arg_channel). */
-#define SH_FD_ARG_IN  7
-#define SH_FD_ARG_OUT 8
 
 #define ENV_MAX  16
 #define ENV_NAME 32
@@ -250,7 +248,7 @@ static void env_unset(const char *name)
     }
 }
 
-/* Build the envp array passed to execve.  i386 ignores it today. */
+/* Build the NULL-terminated envp array passed to execve. */
 static char g_envp_buf[ENV_MAX][ENV_NAME + ENV_VAL + 2];
 static char *g_envp[ENV_MAX + 1];
 
@@ -857,43 +855,6 @@ static void exec_external(char **argv)
 }
 
 /*
- * i386 execve() ignores argv, so the shell hands the argument vector to
- * an external program through an inherited pipe at fd 7: each argument is
- * NUL-terminated and the write end is closed before exec.  Programs that
- * want arguments read fd 7 when it is open (see user/ls and user/cat).
- * riscv64 also gets the channel, but its programs may use argv directly.
- */
-static void setup_arg_channel(char **argv)
-{
-    int pfd[2];
-    int total = 0;
-    int rfd;
-    int wfd;
-
-    for (int i = 0; argv[i]; i++)
-        total += c_strlen(argv[i]) + 1;
-    if (total > 2048) /* keep the pipe write from blocking */
-        return;
-
-    if (pipe2(pfd, 0) < 0)
-        return;
-    rfd = move_fd(pfd[0], SH_FD_ARG_IN);
-    wfd = move_fd(pfd[1], SH_FD_ARG_OUT);
-    if (rfd < 0 || wfd < 0) {
-        if (rfd >= 0)
-            close(rfd);
-        if (wfd >= 0)
-            close(wfd);
-        return;
-    }
-    for (int i = 0; argv[i]; i++) {
-        write_all(wfd, argv[i], c_strlen(argv[i]));
-        write_all(wfd, "\0", 1);
-    }
-    close(wfd);
-}
-
-/*
  * Run one simple command in a forked child.  Returns the status the
  * caller should exit() with; never returns for an external program.
  */
@@ -920,7 +881,6 @@ static int run_stage_child(sh_parse *p, int start, int end)
         }
     }
 
-    setup_arg_channel(sc.argv);
     exec_external(sc.argv);
     return 127; /* unreachable */
 }

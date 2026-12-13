@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.6** (see `sdk/VERSION`)
+**ABI version: 0.7** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -86,8 +86,52 @@ convention (`arch/i386/kernel/syscall.c`, `arch/riscv64/kernel/trap.c`).
   * path arguments (`execve`, `open`, `stat`, `unlink`, `mkdir`): a
     256-byte buffer. A string longer than 255 bytes is **truncated**, not
     rejected (the copy helper always terminates).
-  * `execve` on riscv64 additionally limits `argv`/`envp` to 32 entries
-    each, 2048 argument bytes and 1024 environment bytes.
+  * `execve` additionally limits `argv`/`envp` (see 2.4): i386 allows 16
+    entries per vector, 256 bytes per string including the NUL, 2048
+    argument bytes and 1024 environment bytes; riscv64 allows 32 entries
+    per vector, 2048 argument bytes and 1024 environment bytes.
+
+### 2.4 Initial process stack: argc, argv, envp
+
+On a successful `execve`, the kernel copies `argv`/`envp` into kernel memory
+and builds the new program's initial user stack from them. `_start` in the C
+runtime then calls `main(argc, argv, envp)`; a program that declares fewer
+parameters simply ignores the rest.
+
+Both architectures place the strings at the top of the mapped stack and the
+two NULL-terminated pointer arrays below them. The array order differs
+because i386 has no register for `envp` and derives it from `argv`:
+
+```
+i386 (esp = argc, 16-byte aligned)
+high  strings
+      envp[envc-1] ... envp[0], NULL
+      argv[argc-1] ... argv[0], NULL
+low   argc                      <- esp
+
+riscv64 (a0 = argc, a1 = argv, a2 = envp)
+high  strings
+      argv[argc-1] ... argv[0], NULL
+      envp[envc-1] ... envp[0], NULL   (absent when envc == 0)
+low   sp (16-byte aligned)
+```
+
+* **i386**: `_start` reads `argc = [esp]`, `argv = esp + 4`,
+  `envp = argv + (argc + 1) * 4`.
+* **riscv64**: `sp` is 16-byte aligned just below the arrays, and `a2`
+  is `0` when `envc == 0`.
+
+Kernel callers that do not supply a vector (the first exec of `init`) get
+`argv = { path, NULL }` and `envp = { NULL }` synthesized, so `argc >= 1` and
+`argv[0]` is always the program name. The vectors are a snapshot: the new
+program cannot see later changes to the caller's strings, and there is no
+automatic `environ` beyond the `envp` array itself.
+
+Limits (a violation fails `execve` with `-E2BIG`/`-EFAULT` and leaves the old
+process untouched): 16 entries per vector on i386 (32 on riscv64), 256 bytes
+per string including the NUL on i386, 2048 argument bytes and 1024
+environment bytes on both. riscv64 truncates a string that does not fit the
+remaining argument buffer; i386 rejects it.
 
 ---
 
@@ -180,11 +224,14 @@ becomes a zombie until its parent reaps it with `wait`. It prints a line to
 the console and never returns.
 
 **6 `execve(path, argv, envp)`** replaces the image and never returns on
-success. On i386 the path is looked up by exact basename in MUPIXFS and
-`argv`/`envp` are **ignored**. On riscv64 the path is resolved through the
-VFS and `argv`/`envp` are copied into the new image (see 2.3 for limits).
-Handles survive exec unless they are marked `FD_CLOEXEC` (section 5.4), in
-which case they are closed before the new image starts.
+success. On i386 the path is looked up by exact basename in MUPIXFS; on
+riscv64 it is resolved through the VFS. On both, `argv`/`envp` are copied
+into the new image and placed on its initial stack (section 2.4); `NULL`
+vectors are synthesized as `{ path, NULL }` / `{ NULL }`. A bad pointer is
+`-EFAULT`, an oversized vector `-E2BIG`, a missing image `-ENOENT` and an
+invalid ELF `-ENOEXEC` (riscv64 currently reports `-ENOENT` for all of
+these). Handles survive exec unless they are marked `FD_CLOEXEC` (section
+5.4), in which case they are closed before the new image starts.
 
 **7 `getpid()`** returns the caller's pid.
 
@@ -695,7 +742,8 @@ work. The initrd is intrinsically read-only.
   a new address space and releases the old one.
 * **Stacks**: the user stack is set up by the ELF loader (i386: 4 pages
   just below the user/kernel boundary, with a small random offset;
-  riscv64: 16 KiB just below `USER_TOP`). The **kernel stack** (8 pages,
+  riscv64: 16 KiB just below `USER_TOP`), together with the initial
+  `argc`/`argv`/`envp` image described in section 2.4. The **kernel stack** (8 pages,
   32 KiB) is kernel memory: it lives in the kernel half of the address
   space (i386) or the supervisor-only direct map (riscv64), is never
   user-accessible, and holds nothing userland can address.
@@ -836,8 +884,8 @@ may change at any time.
 * FAT32/MUPIXFS ownership and mode policy; mount options.
 * `getrandom`'s 4096-byte cap.
 * `shm_map` behavior for flag bits other than bit 0.
-* Limits of `execve` argv/envp on riscv64 and the i386 "argv ignored"
-  behavior.
+* The exact `execve` argv/envp limits (entries, bytes per string) and
+  whether an over-long string is rejected or truncated (section 2.4).
 * `read` (11) input behavior on platforms without a console input driver.
 * The exact address `mmap` picks without `MAP_FIXED` (top-down from the
   stack), the 64 MiB heap cap and the one-MiB stack guard.
@@ -856,7 +904,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.6`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.7`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.

@@ -7,49 +7,6 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-#define ARG_STORE 512
-#define ARG_MAX   33
-
-/*
- * The shell passes the argument vector over fd 7 because i386 execve()
- * ignores argv.  When fd 7 is open, read the NUL-separated strings and
- * rebuild argc/argv; otherwise use the real argv.
- */
-static void resolve_args(int argc, char **argv, int *out_argc, char ***out_argv,
-                         char *store, int storecap, char **vec, int maxvec)
-{
-    if (fcntl(7, F_GETFD, 0) >= 0) {
-        int n = 0;
-        int r;
-        int count = 0;
-        int i = 0;
-
-        while (n < storecap - 1 &&
-               (r = read(7, store + n, storecap - 1 - n)) > 0)
-            n += r;
-        store[n] = '\0';
-        close(7);
-
-        while (i < n && count < maxvec - 1) {
-            vec[count++] = &store[i];
-            while (i < n && store[i])
-                i++;
-            i++;
-        }
-        vec[count] = 0;
-        *out_argc = count;
-        *out_argv = vec;
-        return;
-    }
-
-    if (!argv || argc < 0 || argc > 32) {
-        argc = 0;
-        argv = 0;
-    }
-    *out_argc = argc;
-    *out_argv = argv;
-}
-
 static void put(int fd, const char *s)
 {
     int n = 0;
@@ -107,12 +64,8 @@ static int list(const char *path, int out)
 
 int main(int argc, char *argv[])
 {
-    char store[ARG_STORE];
-    char *vec[ARG_MAX];
     const int out = 1;
     int status = 0;
-
-    resolve_args(argc, argv, &argc, &argv, store, sizeof(store), vec, ARG_MAX);
 
     if (argc < 2)
         return list(".", out);

@@ -234,16 +234,18 @@ static intptr_t sys_execve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     /*
      * argv/envp stay user pointers here: task_execve() validates and
-     * copies them out of the old address space when it consumes them
-     * (riscv64; the i386 implementation still ignores them).
-     *
-     * task_execve() reports a single failure (missing image, bad ELF or
-     * out of memory), so the boundary cannot do better than -ENOENT.
+     * copies them out of the old address space before it switches to the
+     * new one.  It reports a negative errno (-EFAULT/-E2BIG for a bad
+     * vector, -ENOENT for a missing image, ...); the historical riscv64
+     * executor still reports plain -1 for every failure, which keeps the
+     * old -ENOENT result.
      */
     {
         const int rc = task_execve(path_buf, (char *const *)a1,
                                    (char *const *)a2);
-        return rc < 0 ? -ENOENT : rc;
+        if (rc < 0)
+            return rc == -1 ? -ENOENT : rc;
+        return rc;
     }
 }
 

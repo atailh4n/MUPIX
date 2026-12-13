@@ -23,7 +23,9 @@ void task_init(void);
 void task_bootstrap(void);
 void task_create(void (*entry)(void));
 void task_yield(void);
-void enter_user_mode(void (*entry_point)(void), uintptr_t image_end);
+void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
+                     const char *path, char *const argv[], int argc,
+                     char *const envp[], int envc);
 task_t *task_get_current(void);
 void task_exit(int status);
 int task_fork(struct regs *parent_regs);
