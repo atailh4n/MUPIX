@@ -157,6 +157,15 @@ int task_fork(struct regs *parent_regs)
     child->uid = parent->uid;
     child->gid = parent->gid;
 
+    /*
+     * POSIX fork inherits the floating-point environment, so the child
+     * starts with a copy of the parent's saved area (the parent's state
+     * was saved when it trapped into this syscall).  The copy goes
+     * through the aligned pointers, not the raw padding.
+     */
+    arch_fpu_sync(parent);
+    fpu_state_copy(&child->fpu, &parent->fpu);
+
     child->page_dir = paging_clone_dir(parent->page_dir);
     if (child->page_dir == 0)
     {
@@ -405,6 +414,12 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     user_vm_setup(current, image_end, stack_base, USER_STACK_PAGES);
 
     paging_destroy_dir(old_dir);
+
+    /*
+     * exec starts a new image: drop the old FP context.  The resume path
+     * sees an invalid area and sets FS = Initial for the new program.
+     */
+    arch_fpu_exec(current);
 
     /* Never returns: the frame is placed on the kernel stack and sret'd. */
     arch_resume_user_frame(&frame, current->kernel_stack_top);

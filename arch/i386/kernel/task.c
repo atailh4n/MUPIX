@@ -2,6 +2,8 @@
 #include <kernel/sched.h>
 #include <kernel/kmalloc.h>
 #include <kernel/pmm.h>
+#include <arch/fpu.h>
+#include <arch/task.h>
 #include <arch/gdt.h>
 #include <string.h>
 #include <arch/idt.h>
@@ -305,6 +307,14 @@ int task_fork(struct regs *parent_regs)
     child->gid = parent->gid;
 
     /*
+     * POSIX fork inherits the floating-point environment.  The parent can
+     * still have live FP registers (TS clear) if it used FP since the
+     * last switch, so materialise them before copying.
+     */
+    arch_fpu_sync(parent);
+    fpu_state_copy(&child->fpu, &parent->fpu);
+
+    /*
      * The child gets a private copy of the parent's user pages.  A parent
      * in the kernel address space (page_dir == 0) is cloned from the
      * kernel directory's user half.
@@ -473,6 +483,9 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     task_release_mappings(current, old_dir);
     paging_destroy_dir(old_dir);
 
+    /* exec starts a new image with the default FP environment. */
+    arch_fpu_exec(current);
+
     enter_user_mode(entry_point, image_end);
 
     return -1;
@@ -522,4 +535,36 @@ void init_wrapper(void)
 void arch_start_init(void)
 {
     task_create(init_wrapper);
+}
+
+/*
+ * arch_fpu_sync - Materialise @t's live FP state into its save area
+ *
+ * A task that used FP has CR0.TS clear and its registers are live; a
+ * switch would save them, but fork needs the up-to-date image even
+ * though no switch happens in between.
+ */
+void arch_fpu_sync(sched_task_t *t)
+{
+    if (t && !(fpu_read_cr0() & CR0_TS))
+    {
+        fpu_fxsave(fpu_state_data(&t->fpu));
+        t->fpu.valid = 1;
+    }
+}
+
+/*
+ * arch_fpu_exec - Reset the FP environment for a new image
+ *
+ * The saved area is dropped and the live x87/SSE state returns to the
+ * architectural defaults.  TS may still be set (the task never used FP),
+ * so clear it before touching the FP unit; the next switch re-arms it.
+ */
+void arch_fpu_exec(sched_task_t *t)
+{
+    if (t)
+        fpu_state_reset(&t->fpu);
+
+    fpu_clts();
+    fpu_init_live();
 }

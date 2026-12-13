@@ -1,5 +1,7 @@
 #include "arch/arch_init.h"
 #include <arch/idt.h>
+#include <arch/fpu.h>
+#include <arch/task.h>
 #include <arch/gdt.h>
 #include <arch/vga.h>
 #include <arch/memlayout.h>
@@ -66,6 +68,15 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     gdt_init();
     idt_init();
+
+    /*
+     * Floating point: the kernel itself is built -mno-sse/-mno-mmx and
+     * never executes an FP instruction; the FPU belongs to userland.
+     * Enable SSE/SSE exceptions for ring 3, make sure x87 is not
+     * emulated, and start from clean architectural state.  CR0.TS is
+     * armed on every context switch (kernel/mm/sched.c).
+     */
+    arch_fpu_init();
 
     asm volatile("sti");
 
@@ -185,4 +196,29 @@ uint64_t arch_entropy_sample(void)
 
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
     return ((uint64_t)hi << 32) | lo;
+}
+
+/*
+ * arch_fpu_init - One-time FPU/SSE bring-up on the BSP
+ *
+ * - CR0: clear EM (native x87, no emulation) and TS (start usable);
+ *   set MP (WAIT/FWAIT honours TS) and NE (native exception reporting).
+ * - CR4: OSFXSR makes FXSAVE/FXRSTOR cover XMM and enables SSE in ring
+ *   3; OSXMMEXCPT routes unmasked SSE faults to #XF.  The kernel never
+ *   uses SSE itself.
+ * - Reset the live x87/SSE state to the architectural defaults.
+ *
+ * APs inherit the BSP's CR0/CR4 through smp.c's saved copies.
+ */
+void arch_fpu_init(void)
+{
+    uint32_t cr0 = fpu_read_cr0();
+
+    cr0 &= ~(CR0_EM | CR0_TS);
+    cr0 |= CR0_MP | CR0_NE;
+    fpu_write_cr0(cr0);
+
+    fpu_write_cr4(fpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);
+
+    fpu_init_live();
 }

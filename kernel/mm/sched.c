@@ -445,6 +445,15 @@ void sched_schedule(void)
      */
     paging_switch(next->page_dir);
 
+    /*
+     * Floating-point context: save the outgoing task's live state (if it
+     * used FP) and arm the lazy switch for the incoming one.  On i386
+     * this sets CR0.TS so the incoming task's first FP instruction traps
+     * into #NM; riscv64 does it at the trap boundary instead and this
+     * hook is a no-op.
+     */
+    arch_fpu_switch_out(prev);
+
     switch_to_task(&prev->esp, next->esp);
 
     /*

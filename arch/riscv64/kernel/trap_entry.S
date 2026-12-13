@@ -131,6 +131,18 @@ trap_entry:
     bnez    t1, .Lreturn_s
 
     /* ---- return to U-mode ---- */
+
+    /*
+     * Restore the task's floating-point context and set sstatus.FS.
+     * s0 only holds a frame pointer across the call: its user value is
+     * still in the frame and is reloaded below.  Interrupts are off
+     * (frame SIE = 0), so nothing can switch tasks until sret.
+     */
+    mv      s0, sp
+    mv      a0, sp
+    call    fpu_restore_user
+    mv      sp, s0
+
     ld      x1, TF_RA(sp)
     ld      x3, TF_GP(sp)
     ld      x4, TF_TP(sp)
@@ -229,6 +241,16 @@ arch_enter_user:
     li      t1, 0x40100            /* SPP | SUM */
     csrrc   zero, sstatus, t1
     li      t1, 0x20               /* SPIE */
+    csrs    sstatus, t1
+
+    /*
+     * A fresh task has no saved FP context: FS = Initial makes the first
+     * FP instruction legal and marks Dirty.  (The normal resume path
+     * does this in fpu_restore_user.)
+     */
+    li      t1, 0x6000             /* FS mask */
+    csrc    sstatus, t1
+    li      t1, 0x2000             /* FS = Initial */
     csrs    sstatus, t1
 
     sret

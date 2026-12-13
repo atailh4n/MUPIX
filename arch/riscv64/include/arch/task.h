@@ -14,6 +14,22 @@
 void switch_to_task(uintptr_t *old_sp, uintptr_t new_sp);
 
 /*
+ * FPU context hooks.
+ *
+ * riscv64 saves/restores lazily through sstatus.FS at the U-mode trap
+ * boundary (arch/riscv64/kernel/trap.c), not at the context switch, so
+ * arch_fpu_switch_out() is a no-op here.  arch_fpu_sync() is too: a
+ * U-mode task's FP state was already saved when it trapped into the
+ * kernel, which is the only way it can reach fork.
+ */
+struct sched_task;
+
+void arch_fpu_init(void);
+void arch_fpu_switch_out(struct sched_task *out);
+void arch_fpu_sync(struct sched_task *t);
+void arch_fpu_exec(struct sched_task *t);
+
+/*
  * Trap-stack hook.  On i386 this programs TSS.esp0 so a ring-3 trap has a
  * kernel stack.  riscv64 does not need it here: sscratch is loaded with
  * the kernel stack pointer by arch_enter_user() and by the trap return

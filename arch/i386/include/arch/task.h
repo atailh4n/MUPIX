@@ -14,6 +14,22 @@
  */
 void switch_to_task(uintptr_t *old_sp, uintptr_t new_sp);
 
+/*
+ * FPU context hooks (lazy switching through CR0.TS / #NM).
+ *
+ *   arch_fpu_init       BSP bring-up: enable SSE for userland, sane CR0.
+ *   arch_fpu_switch_out Save @out's live state if it used FP, then set TS.
+ *   arch_fpu_sync       Materialise @t's live state (fork needs it even
+ *                       when no switch happened since the last FP use).
+ *   arch_fpu_exec       Reset @t's FP environment for a new image.
+ */
+struct sched_task;
+
+void arch_fpu_init(void);
+void arch_fpu_switch_out(struct sched_task *out);
+void arch_fpu_sync(struct sched_task *t);
+void arch_fpu_exec(struct sched_task *t);
+
 /* Wait for the next interrupt with interrupts enabled (used by AP idle
  * loops).  i386 needs STI before HLT or a masked interrupt cannot wake it. */
 static inline void arch_idle_wait(void)

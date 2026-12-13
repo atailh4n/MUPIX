@@ -72,12 +72,200 @@ static int from_user(struct trap_frame *f)
     return (f->sstatus & SSTATUS_SPP) == 0;
 }
 
+/* ------------------------------------------------------------------ */
+/* Floating-point context (lazy, sstatus.FS)                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The kernel is lp64 and never executes an FP instruction: these
+ * helpers are the ONLY place F/D instructions appear, and only while
+ * sstatus.FS != Off.  The C compiler cannot have a live F register
+ * across the inline asm below (it has no floating-point values to keep
+ * there), so the asm does not list f0-f31 as clobbers.
+ */
+static struct fpu_frame *fpu_area(sched_task_t *t)
+{
+    return (struct fpu_frame *)fpu_state_data(&t->fpu);
+}
+
+static uint64_t sstatus_read(void)
+{
+    uint64_t v;
+
+    asm volatile("csrr %0, sstatus" : "=r"(v));
+    return v;
+}
+
+/* Set FS (read-modify-write of just the FS field). */
+static void sstatus_set_fs(uint64_t fs)
+{
+    asm volatile("csrc sstatus, %0" : : "r"(SSTATUS_FS_MASK) : "memory");
+    if (fs != SSTATUS_FS_OFF)
+        asm volatile("csrs sstatus, %0" : : "r"(fs) : "memory");
+}
+
+static void fpu_save(struct fpu_frame *a)
+{
+    uint32_t fcsr;
+
+    asm volatile(
+        "fsd f0, 0(%0)\n"
+        "fsd f1, 8(%0)\n"
+        "fsd f2, 16(%0)\n"
+        "fsd f3, 24(%0)\n"
+        "fsd f4, 32(%0)\n"
+        "fsd f5, 40(%0)\n"
+        "fsd f6, 48(%0)\n"
+        "fsd f7, 56(%0)\n"
+        "fsd f8, 64(%0)\n"
+        "fsd f9, 72(%0)\n"
+        "fsd f10, 80(%0)\n"
+        "fsd f11, 88(%0)\n"
+        "fsd f12, 96(%0)\n"
+        "fsd f13, 104(%0)\n"
+        "fsd f14, 112(%0)\n"
+        "fsd f15, 120(%0)\n"
+        "fsd f16, 128(%0)\n"
+        "fsd f17, 136(%0)\n"
+        "fsd f18, 144(%0)\n"
+        "fsd f19, 152(%0)\n"
+        "fsd f20, 160(%0)\n"
+        "fsd f21, 168(%0)\n"
+        "fsd f22, 176(%0)\n"
+        "fsd f23, 184(%0)\n"
+        "fsd f24, 192(%0)\n"
+        "fsd f25, 200(%0)\n"
+        "fsd f26, 208(%0)\n"
+        "fsd f27, 216(%0)\n"
+        "fsd f28, 224(%0)\n"
+        "fsd f29, 232(%0)\n"
+        "fsd f30, 240(%0)\n"
+        "fsd f31, 248(%0)\n"
+        : : "r"(&a->f[0]) : "memory");
+
+    asm volatile("csrr %0, fcsr" : "=r"(fcsr));
+    a->fcsr = fcsr;
+}
+
+static void fpu_load(const struct fpu_frame *a)
+{
+    uint32_t fcsr = a->fcsr;
+
+    asm volatile(
+        "fld f0, 0(%0)\n"
+        "fld f1, 8(%0)\n"
+        "fld f2, 16(%0)\n"
+        "fld f3, 24(%0)\n"
+        "fld f4, 32(%0)\n"
+        "fld f5, 40(%0)\n"
+        "fld f6, 48(%0)\n"
+        "fld f7, 56(%0)\n"
+        "fld f8, 64(%0)\n"
+        "fld f9, 72(%0)\n"
+        "fld f10, 80(%0)\n"
+        "fld f11, 88(%0)\n"
+        "fld f12, 96(%0)\n"
+        "fld f13, 104(%0)\n"
+        "fld f14, 112(%0)\n"
+        "fld f15, 120(%0)\n"
+        "fld f16, 128(%0)\n"
+        "fld f17, 136(%0)\n"
+        "fld f18, 144(%0)\n"
+        "fld f19, 152(%0)\n"
+        "fld f20, 160(%0)\n"
+        "fld f21, 168(%0)\n"
+        "fld f22, 176(%0)\n"
+        "fld f23, 184(%0)\n"
+        "fld f24, 192(%0)\n"
+        "fld f25, 200(%0)\n"
+        "fld f26, 208(%0)\n"
+        "fld f27, 216(%0)\n"
+        "fld f28, 224(%0)\n"
+        "fld f29, 232(%0)\n"
+        "fld f30, 240(%0)\n"
+        "fld f31, 248(%0)\n"
+        : : "r"(&a->f[0]) : "memory");
+
+    asm volatile("csrw fcsr, %0" : : "r"(fcsr));
+}
+
+/*
+ * Trap entry from U-mode: the live FP registers still belong to this
+ * task.  Save them when the hardware says they are Dirty, then switch
+ * the FP unit off so no kernel code can disturb them.  FS is restored
+ * to Initial/Clean on the U-mode return path (fpu_restore_user).
+ */
+static void fpu_save_user_entry(void)
+{
+    sched_task_t *t = sched_get_current();
+    const uint64_t fs = sstatus_read() & SSTATUS_FS_MASK;
+
+    if (fs == SSTATUS_FS_OFF)
+        return;
+
+    if (fs == SSTATUS_FS_DIRTY && t)
+    {
+        fpu_save(fpu_area(t));
+        t->fpu.valid = 1;
+    }
+
+    sstatus_set_fs(SSTATUS_FS_OFF);
+}
+
+/*
+ * U-mode return path (called from trap_entry.S after sstatus is
+ * restored, interrupts disabled): give the task its FP context back.
+ * A fresh task gets FS = Initial so its first FP instruction works.
+ */
+void fpu_restore_user(struct trap_frame *frame)
+{
+    sched_task_t *t = sched_get_current();
+
+    (void)frame;
+
+    if (t && t->fpu.valid)
+    {
+        sstatus_set_fs(SSTATUS_FS_INITIAL);
+        fpu_load(fpu_area(t));
+        /* fld writes F registers and marks FS Dirty; the copy in memory
+         * is now current, so record it as Clean. */
+        sstatus_set_fs(SSTATUS_FS_CLEAN);
+    }
+    else
+    {
+        sstatus_set_fs(SSTATUS_FS_INITIAL);
+    }
+}
+
+/* ---- arch hooks (arch/task.h) ---- */
+
+void arch_fpu_init(void)
+{
+    /* Nothing to enable: FS is managed at the trap boundary. */
+}
+
+void arch_fpu_switch_out(sched_task_t *out)
+{
+    (void)out;
+}
+
+void arch_fpu_sync(sched_task_t *t)
+{
+    (void)t;
+}
+
+void arch_fpu_exec(sched_task_t *t)
+{
+    if (t)
+        fpu_state_reset(&t->fpu);
+}
+
 /*
  * Called from trap_entry with a fully saved frame on the kernel stack.
  * Interrupts are disabled here (sstatus.SIE is cleared on trap entry)
  * and must stay that way: nothing in this handler re-enables them.
  */
-void trap_handler(struct trap_frame *f)
+static void trap_dispatch(struct trap_frame *f)
 {
     uint64_t cause = f->scause;
     uint64_t code = SCAUSE_CODE(cause);
@@ -214,4 +402,17 @@ void trap_handler(struct trap_frame *f)
 
     for (;;)
         asm volatile("wfi");
+}
+
+/*
+ * Entry point from trap_entry.S.  A trap from U-mode first parks the
+ * task's floating-point state; the return path (trap_entry.S) restores
+ * it through fpu_restore_user().
+ */
+void trap_handler(struct trap_frame *f)
+{
+    if (from_user(f))
+        fpu_save_user_entry();
+
+    trap_dispatch(f);
 }

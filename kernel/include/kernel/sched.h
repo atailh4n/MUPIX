@@ -68,6 +68,58 @@ typedef struct wait_queue
  */
 #define TASK_KERNEL_STACK_SIZE (8 * 4096)
 
+/*
+ * Per-task floating-point save area (FPU context switching).
+ *
+ * The area is deliberately architecture-neutral: a byte buffer plus a
+ * validity flag.  Each architecture interprets the bytes itself:
+ *
+ *   - i386:    a 512-byte FXSAVE image (x87 + SSE + MXCSR).  FXSAVE and
+ *              FXRSTOR require the buffer to be 16-byte aligned, and
+ *              kmalloc only guarantees 4, so the pointer is aligned at
+ *              run time by fpu_state_data() inside the padded raw buffer.
+ *   - riscv64: struct fpu_frame (arch/trap.h): 32 x uint64_t F registers
+ *              followed by the 32-bit fcsr.
+ *
+ * The area is inline in the task descriptor rather than a separate
+ * allocation: every task needs one, it is freed with the descriptor at
+ * reap, and there is no allocation failure path on fork.  The cost is
+ * 512 + 16 + 1 bytes per descriptor.
+ */
+#define FPU_STATE_SIZE  512
+#define FPU_STATE_ALIGN 16
+
+typedef struct fpu_state
+{
+    uint8_t raw[FPU_STATE_SIZE + FPU_STATE_ALIGN];
+    uint8_t valid;
+} fpu_state_t;
+
+/* Aligned start of the save area (never NULL, always 16-byte aligned). */
+static inline void *fpu_state_data(const fpu_state_t *s)
+{
+    const uintptr_t p = (uintptr_t)s->raw;
+
+    return (void *)((p + (FPU_STATE_ALIGN - 1)) & ~(uintptr_t)(FPU_STATE_ALIGN - 1));
+}
+
+/* Copy a saved FPU context (fork inheritance; never copies the padding). */
+static inline void fpu_state_copy(fpu_state_t *dst, const fpu_state_t *src)
+{
+    uint8_t *d = (uint8_t *)fpu_state_data(dst);
+    const uint8_t *s = (const uint8_t *)fpu_state_data(src);
+
+    for (size_t i = 0; i < FPU_STATE_SIZE; i++)
+        d[i] = s[i];
+    dst->valid = src->valid;
+}
+
+/* exec resets the FP environment: the new image starts fresh. */
+static inline void fpu_state_reset(fpu_state_t *s)
+{
+    s->valid = 0;
+}
+
 /**
  * sched_task_t - Task Descriptor for the scheduler
  *
@@ -88,6 +140,13 @@ typedef struct sched_task
      * (arch/riscv64/include/arch/trap.h).  Only the owning arch reads it.
      */
     struct regs *user_regs;
+    /*
+     * Saved floating-point context of this task (see fpu_state_t above).
+     * Kernel-only tasks never touch FP, so their area stays invalid.
+     * fork copies the parent's area, exec resets it, reap frees it with
+     * the descriptor.
+     */
+    fpu_state_t fpu;
     /*
      * Stack pointers are uintptr_t, not uint32_t: a kernel stack on
      * riscv64 lives above 4 GiB in the direct map, and truncating it

@@ -86,6 +86,25 @@ _Static_assert(__builtin_offsetof(struct trap_frame, stval) == TF_STVAL,
 #define SSTATUS_SPP  (1ULL << 8)
 #define SSTATUS_SUM  (1ULL << 18)
 
+/*
+ * sstatus.FS (bits 13-14): the floating-point state machine.
+ *
+ *   Off     no FP state; any FP instruction (and F CSR access) traps
+ *   Initial registers are not initialised; first FP instruction is legal
+ *   Clean   registers match memory; a write marks Dirty
+ *   Dirty   registers changed since the last save
+ *
+ * The kernel is lp64 and never touches FP registers, so FS is Off the
+ * whole time it runs.  User FP state is saved lazily on the U-mode trap
+ * boundary and restored just before sret (arch/riscv64/kernel/trap.c).
+ */
+#define SSTATUS_FS_SHIFT 13
+#define SSTATUS_FS_MASK  (3ULL << SSTATUS_FS_SHIFT)
+#define SSTATUS_FS_OFF   (0ULL << SSTATUS_FS_SHIFT)
+#define SSTATUS_FS_INITIAL (1ULL << SSTATUS_FS_SHIFT)
+#define SSTATUS_FS_CLEAN (2ULL << SSTATUS_FS_SHIFT)
+#define SSTATUS_FS_DIRTY (3ULL << SSTATUS_FS_SHIFT)
+
 /* scause: interrupt bit and the exception/interrupt codes we handle. */
 #define SCAUSE_INTERRUPT (1ULL << 63)
 #define SCAUSE_CODE(cause) ((cause) & ~SCAUSE_INTERRUPT)
@@ -106,8 +125,27 @@ _Static_assert(__builtin_offsetof(struct trap_frame, stval) == TF_STVAL,
 
 #define IRQ_S_TIMER 5
 
+/*
+ * Saved user floating-point context (the payload of fpu_state_t.raw,
+ * kernel/sched.h).  f holds f0-f31, fcsr the control/status register.
+ */
+struct fpu_frame
+{
+    uint64_t f[32];
+    uint32_t fcsr;
+};
+
 void trap_init(void);
 void trap_handler(struct trap_frame *frame);
+
+/*
+ * fpu_restore_user - Load the current task's FP context before sret
+ *
+ * Called from the U-mode return path in trap_entry.S after sstatus has
+ * been restored, with interrupts disabled.  Sets FS = Clean when the task
+ * has a saved context (reloading it), or FS = Initial for a fresh task.
+ */
+void fpu_restore_user(struct trap_frame *frame);
 
 #endif /* __ASSEMBLER__ */
 

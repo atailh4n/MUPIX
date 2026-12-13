@@ -1,7 +1,9 @@
 #include <arch/idt.h>
+#include <arch/fpu.h>
 #include <arch/io.h>
 #include <arch/apic.h>
 #include <arch/lapic.h>
+#include <arch/task.h>
 #include <kernel/kmsg.h>
 #include <arch/vga.h>
 #include <arch/keyboard.h>
@@ -95,6 +97,50 @@ static const char *exception_names[] = {
 
 extern void keyboard_handler(struct regs *r);
 
+/*
+ * #NM (vector 7): the first FP/SSE instruction of the incoming task
+ * after a context switch.  Clear TS and hand the task its FP state back;
+ * a task that never used FP starts from the architectural defaults.
+ * The faulting instruction is retried after iret.
+ *
+ * A kernel-mode #NM is not expected (the kernel is -mno-sse and uses no
+ * x87), but clearing TS is the correct minimal response: the kernel may
+ * then use the FP unit freely.
+ */
+static void fpu_device_not_available(struct regs *r)
+{
+    fpu_clts();
+
+    if ((r->cs & 3) != 3)
+        return;
+
+    sched_task_t *t = sched_get_current();
+    if (!t)
+        return;
+
+    if (t->fpu.valid)
+        fpu_fxrstor(fpu_state_data(&t->fpu));
+    else
+        fpu_init_live();
+}
+
+/*
+ * Called by sched_schedule() before switch_to_task().  If the outgoing
+ * task used FP (TS was cleared by its #NM), save the live state and mark
+ * it valid; then arm the lazy switch by setting TS.  A task that never
+ * touched FP keeps its (invalid) area untouched.
+ */
+void arch_fpu_switch_out(sched_task_t *out)
+{
+    if (out && !(fpu_read_cr0() & CR0_TS))
+    {
+        fpu_fxsave(fpu_state_data(&out->fpu));
+        out->fpu.valid = 1;
+    }
+
+    fpu_write_cr0(fpu_read_cr0() | CR0_TS);
+}
+
 void interrupt_handler(struct regs *r)
 {
     /*
@@ -107,6 +153,12 @@ void interrupt_handler(struct regs *r)
     if (r->int_no == 14)
     {
         vm_handle_fault(r);
+        return;
+    }
+
+    if (r->int_no == 7)
+    {
+        fpu_device_not_available(r);
         return;
     }
 
