@@ -14,9 +14,11 @@
  * BSS sections.
  */
 
-int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end) {
+int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end,
+             auxv_image_t *aux) {
     const Elf32_Ehdr *header = elf_data;
     uintptr_t highest = 0;
+    uintptr_t phdr_va = 0;
 
     // 1. Basic validation
     if (header->e_ident[0] != 0x7F ||
@@ -34,6 +36,23 @@ int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end) {
 
     // 2. Iterate through Program Headers
     const Elf32_Phdr *ph = (Elf32_Phdr *)((uint8_t *)elf_data + header->e_phoff);
+
+    /*
+     * AT_PHDR: the address where the program header table is mapped in
+     * the new image.  user.ld places the headers inside the first
+     * PT_LOAD (FILEHDR PHDRS), so the table's file offset e_phoff lies
+     * in that segment's file range: its virtual address is
+     * p_vaddr + (e_phoff - p_offset).  0 if no segment covers it.
+     */
+    for (int i = 0; i < header->e_phnum; i++) {
+        if (ph[i].p_type != PT_LOAD)
+            continue;
+        if (header->e_phoff >= ph[i].p_offset &&
+            header->e_phoff - ph[i].p_offset < ph[i].p_filesz) {
+            phdr_va = auxv_phdr(header->e_phoff, ph[i].p_offset, ph[i].p_vaddr);
+            break;
+        }
+    }
 
     for (int i = 0; i < header->e_phnum; i++) {
         // Only interested in loadable segments
@@ -105,5 +124,11 @@ int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end) {
     *entry = (void (*)(void))header->e_entry;
     if (image_end)
         *image_end = highest;
+    if (aux) {
+        aux->phdr = phdr_va;
+        aux->phent = header->e_phentsize;
+        aux->phnum = header->e_phnum;
+        aux->entry = header->e_entry;
+    }
     return 0;
 }

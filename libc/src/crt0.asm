@@ -20,7 +20,8 @@ _start:
     mov dword [__stack_chk_guard], 0x9e3779b9
 .guard_ok:
     ; The kernel enters user mode with esp pointing at argc; the argv
-    ; pointer array (NULL terminated) follows, then the envp array.
+    ; pointer array (NULL terminated) follows, then the envp array, then
+    ; the auxiliary vector ({type, value} pairs, AT_NULL terminated).
     mov eax, [esp]          ; argc
     lea ecx, [esp+4]        ; argv
     lea edx, [ecx+eax*4+4]  ; envp = argv + (argc + 1) * 4

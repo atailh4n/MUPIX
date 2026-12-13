@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <kernel/auxv.h>
 
 #define ELF_MAGIC 0x464C457F
 
@@ -47,6 +48,17 @@ typedef struct {
 #define PF_W 0x2
 #define PF_R 0x4
 
-int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end);
+/*
+ * elf_load - Load one ELF32 i386 image into the active user space
+ * @elf_data:   whole file, in kernel memory
+ * @entry:      receives e_entry
+ * @image_end:  optional, receives the highest loaded segment end
+ * @aux:        optional, receives AT_PHDR/AT_PHENT/AT_PHNUM/AT_ENTRY
+ *              information for the auxiliary vector (kernel/auxv.h)
+ *
+ * Returns 0 or -1.
+ */
+int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end,
+             auxv_image_t *aux);
 
 #endif

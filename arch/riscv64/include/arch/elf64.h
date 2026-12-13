@@ -2,6 +2,7 @@
 #define __ARCH_RISCV64_ELF64_H
 
 #include <stddef.h>
+#include <kernel/auxv.h>
 #include <arch/trap.h>
 
 /*
@@ -27,17 +28,19 @@
  * @out:   receives the initial trap frame (sepc/sp/a0/a1/a2/sstatus)
  * @image_end:  optional, receives the highest loaded segment end
  * @stack_base: optional, receives the first page of the user stack
+ * @aux:   optional, receives AT_PHDR/AT_PHENT/AT_PHNUM/AT_ENTRY
+ *         information for the auxiliary vector (kernel/auxv.h)
  *
  * Validates the header and every PT_LOAD against @size and USER_TOP,
  * maps the segments page by page with W^X permissions taken from
  * p_flags, maps a fresh stack below USER_TOP and lays out argc/argv/
- * envp on it.  Returns 0 or -1; on failure the caller owns (and must
- * destroy) the partially populated address space.
+ * envp and the auxiliary vector on it.  Returns 0 or -1; on failure the
+ * caller owns (and must destroy) the partially populated address space.
  */
-int elf64_load(const void *data, size_t size,
+int elf64_load(const void *data, size_t size, const char *path,
                const char *const argv[], int argc,
                const char *const envp[], int envc,
                struct trap_frame *out, uintptr_t *image_end,
-               uintptr_t *stack_base);
+               uintptr_t *stack_base, auxv_image_t *aux);
 
 #endif /* __ARCH_RISCV64_ELF64_H */

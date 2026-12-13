@@ -3,8 +3,10 @@
  *
  * The kernel enters U-mode with a0 = argc, a1 = argv, a2 = envp and a
  * 16-byte aligned sp pointing at the initial stack, which already holds
- * the argv/envp strings and pointer arrays.  They are handed to
- * main(argc, argv, envp) unchanged (saved across the canary seed).
+ * the argv/envp strings and pointer arrays followed by the auxiliary
+ * vector.  argc/argv/envp are handed to main(argc, argv, envp)
+ * unchanged (saved across the canary seed); the auxiliary vector that
+ * follows the NULL-terminated envp array is published for later use.
  *
  * gp is the small-data anchor: set it under .option norelax so the
  * assembler does not turn `la` into a gp-relative sequence before gp

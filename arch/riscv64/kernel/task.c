@@ -400,9 +400,9 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     current->page_dir = new_dir;
     paging_switch(new_dir);
 
-    if (elf64_load(image, size, (const char *const *)kargv, argc,
+    if (elf64_load(image, size, path, (const char *const *)kargv, argc,
                    (const char *const *)kenvp, envc, &frame, &image_end,
-                   &stack_base) < 0)
+                   &stack_base, NULL) < 0)
     {
         kfree(image);
         current->page_dir = old_dir;

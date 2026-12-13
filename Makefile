@@ -141,6 +141,7 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
@@ -174,6 +175,7 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \

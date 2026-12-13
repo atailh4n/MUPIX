@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.7** (see `sdk/VERSION`)
+**ABI version: 0.8** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -91,35 +91,42 @@ convention (`arch/i386/kernel/syscall.c`, `arch/riscv64/kernel/trap.c`).
     argument bytes and 1024 environment bytes; riscv64 allows 32 entries
     per vector, 2048 argument bytes and 1024 environment bytes.
 
-### 2.4 Initial process stack: argc, argv, envp
+### 2.4 Initial process stack: argc, argv, envp, auxv
 
 On a successful `execve`, the kernel copies `argv`/`envp` into kernel memory
 and builds the new program's initial user stack from them. `_start` in the C
 runtime then calls `main(argc, argv, envp)`; a program that declares fewer
 parameters simply ignores the rest.
 
-Both architectures place the strings at the top of the mapped stack and the
-two NULL-terminated pointer arrays below them. The array order differs
-because i386 has no register for `envp` and derives it from `argv`:
+Both architectures place the strings (the executed path, then the `argv`
+and `envp` strings), the 16 `AT_RANDOM` bytes and the startup block at the
+top of the mapped stack. The startup block is contiguous and in the same
+increasing-address order on both: `argc`, `argv[]`, `envp[]`, `auxv[]`.
 
 ```
 i386 (esp = argc, 16-byte aligned)
-high  strings
+high  strings (path, argv, envp)
+      16 random bytes                 (AT_RANDOM)
+      auxv: {type, value} pairs, AT_NULL last
       envp[envc-1] ... envp[0], NULL
       argv[argc-1] ... argv[0], NULL
-low   argc                      <- esp
+low   argc                          <- esp
 
-riscv64 (a0 = argc, a1 = argv, a2 = envp)
-high  strings
+riscv64 (a0 = argc, a1 = argv, a2 = envp; sp 16-byte aligned)
+high  strings (path, argv, envp)
+      16 random bytes                 (AT_RANDOM)
+      auxv: {type, value} pairs, AT_NULL last
+      envp[envc-1] ... envp[0], NULL
       argv[argc-1] ... argv[0], NULL
-      envp[envc-1] ... envp[0], NULL   (absent when envc == 0)
-low   sp (16-byte aligned)
+low   sp                            <- no argc word (it is in a0)
 ```
 
 * **i386**: `_start` reads `argc = [esp]`, `argv = esp + 4`,
-  `envp = argv + (argc + 1) * 4`.
-* **riscv64**: `sp` is 16-byte aligned just below the arrays, and `a2`
-  is `0` when `envc == 0`.
+  `envp = argv + (argc + 1) * 4`, `auxv = envp + (envc + 1) * 4`.
+* **riscv64**: `a1`/`a2` are `argv`/`envp`, `sp` is 16-byte aligned just
+  below the arrays, and `a2` is `0` when `envc == 0` -- the `envp`
+  terminator word is still written, so `auxv` is always found by walking
+  `argv` past its NULL to the `envp` NULL and reading the next word.
 
 Kernel callers that do not supply a vector (the first exec of `init`) get
 `argv = { path, NULL }` and `envp = { NULL }` synthesized, so `argc >= 1` and
@@ -132,6 +139,55 @@ process untouched): 16 entries per vector on i386 (32 on riscv64), 256 bytes
 per string including the NUL on i386, 2048 argument bytes and 1024
 environment bytes on both. riscv64 truncates a string that does not fit the
 remaining argument buffer; i386 rejects it.
+
+#### 2.4.1 Auxiliary vector
+
+After `envp` the kernel writes an array of `{uintptr_t type; uintptr_t value;}`
+pairs terminated by `AT_NULL` (`type == 0`). The numbers are Linux's `AT_*`
+values, so a runtime written for Linux reads them unchanged. Both
+architectures emit the same pairs in this order:
+
+| Type | Name | Value |
+|------|------|-------|
+| 6 | `AT_PAGESZ` | 4096 |
+| 3 | `AT_PHDR` | address of the program headers in the new image (see below) |
+| 4 | `AT_PHENT` | `e_phentsize` (32 on i386, 56 on riscv64) |
+| 5 | `AT_PHNUM` | `e_phnum` |
+| 9 | `AT_ENTRY` | `e_entry` |
+| 7 | `AT_BASE` | 0 (static executable; no dynamic loader) |
+| 25 | `AT_RANDOM` | address of 16 bytes from the kernel CSPRNG on the stack |
+| 11 | `AT_UID` | effective uid of the task |
+| 12 | `AT_EUID` | effective uid of the task |
+| 13 | `AT_GID` | effective gid of the task |
+| 14 | `AT_EGID` | effective gid of the task |
+| 23 | `AT_SECURE` | 0 (no setuid transition yet) |
+| 31 | `AT_EXECFN` | address of the executed path string on the stack |
+| 16 | `AT_HWCAP` | 0 on both current ports |
+| 17 | `AT_CLKTCK` | 100 (`USER_HZ`, matching the 100 Hz timer) |
+| 0 | `AT_NULL` | 0 (terminator) |
+
+`AT_PHDR` is the virtual address where the program header table is mapped.
+The user linker scripts (`user/user.ld`, `user/user64.ld`) place the ELF and
+program headers inside the first `PT_LOAD` (`FILEHDR PHDRS`), so the kernel
+finds the `PT_LOAD` segment whose file range `[p_offset, p_offset +
+p_filesz)` contains `e_phoff` and reports `p_vaddr + (e_phoff - p_offset)`
+(checked against `readelf -l`). If the headers were ever not covered by a
+segment, `AT_PHDR` would be 0 and a runtime could not read the phdrs -- which
+is exactly what a TLS-initializing libc (musl reads `PT_TLS` through them)
+needs for thread-local storage.
+
+#### 2.4.2 Thread pointer and TLS
+
+Thread-local storage is not part of the kernel ABI yet; the two ports differ:
+
+* **riscv64**: `tp` is user-owned. The kernel uses `tp` as the per-CPU
+  pointer while it runs (`this_cpu()`), but trap entry saves the user `tp`
+  in the trap frame and reloads the per-CPU pointer, and the return path
+  restores the user value before `sret`. A program may therefore keep TLS
+  state in `tp` and it survives traps and preemption (a user-managed
+  thread pointer; there is no `__tls_get_addr` support in the kernel).
+* **i386**: there is no thread pointer and no TLS. `set_thread_area` with
+  per-process LDTs is future work; `errno` is a plain global until then.
 
 ---
 
@@ -904,7 +960,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.7`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.8`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.

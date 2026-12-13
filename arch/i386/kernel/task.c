@@ -265,12 +265,17 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
 
 /*
  * Build the initial user stack, mirroring arch/riscv64/kernel/elf64.c:
- * the argv/envp strings sit at the top, then the NULL-terminated envp
- * pointer array, the NULL-terminated argv pointer array, and argc at the
- * lowest address:
+ * the argv/envp strings, the executed path and the 16 random bytes sit at
+ * the top, then the auxiliary vector, the envp and argv pointer arrays,
+ * and argc at the lowest address:
  *
  *   high  +----------------------------+
- *         | strings (argv, then envp)  |
+ *         | strings (path, argv, envp) |
+ *         +----------------------------+
+ *         | 16 random bytes (AT_RANDOM)|
+ *         +----------------------------+
+ *         | auxv: {type, value} pairs, |
+ *         |       AT_NULL last         |
  *         +----------------------------+
  *         | envp[envc-1] ... envp[0], 0 |
  *         +----------------------------+
@@ -279,20 +284,40 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
  *   low   | argc                       | <- esp, 16-byte aligned
  *         +----------------------------+
  *
- * Padding is inserted between the strings and the envp array so argc
- * lands on a 16-byte boundary.  Returns the new esp, or 0 if the data
- * does not fit (impossible with the EXEC_* limits, but checked).
+ * The block is contiguous and in the conventional order argc, argv,
+ * envp, auxv, so a runtime locates the vector by walking past the
+ * NULL-terminated envp array (exactly what musl does).  Padding goes
+ * between the random bytes and the auxv so argc lands on a 16-byte
+ * boundary.  Returns the new esp, or 0 if the data does not fit
+ * (impossible with the EXEC_* limits, but checked).
  */
 static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
                                  char *const argv[], int argc,
-                                 char *const envp[], int envc)
+                                 char *const envp[], int envc,
+                                 const char *path, const auxv_image_t *img,
+                                 uint32_t uid, uint32_t gid)
 {
     uint32_t arg_ptrs[EXEC_MAX_VEC];
     uint32_t env_ptrs[EXEC_MAX_VEC];
+    uint32_t auxv_bytes = AUXV_PAIRS * AUXV_PAIR_WORDS * 4;
     uint32_t sp = stack_top;
-    uint32_t arrays;
+    uint32_t block;
     uint32_t pad;
+    uint32_t path_va;
+    uint32_t random_va;
+    auxv_pair_t auxv[AUXV_PAIRS];
+    uint8_t random[AUXV_RANDOM_BYTES];
 
+    /* The executed path goes first: AT_EXECFN points at it. */
+    {
+        const uint32_t len = (uint32_t)strlen(path) + 1;
+
+        sp -= len;
+        if (sp < stack_base)
+            return 0;
+        memcpy((void *)sp, path, len);
+        path_va = sp;
+    }
     for (int i = argc - 1; i >= 0; i--)
     {
         const uint32_t len = (uint32_t)strlen(argv[i]) + 1;
@@ -314,12 +339,26 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
         env_ptrs[i] = sp;
     }
 
+    /* AT_RANDOM: 16 CSPRNG bytes, 4-byte aligned (i386 words are 4). */
+    random_bytes(random, sizeof(random));
+    sp -= sizeof(random);
     sp &= ~3u;
-    arrays = (uint32_t)(envc + 1) * 4 + (uint32_t)(argc + 1) * 4 + 4;
-    if (sp < stack_base + arrays)
+    random_va = sp;
+    memcpy((void *)sp, random, sizeof(random));
+
+    auxv_build(auxv, img, path_va, random_va, uid, gid, 0);
+
+    sp &= ~3u;
+    block = auxv_bytes + (uint32_t)(envc + 1) * 4 +
+            (uint32_t)(argc + 1) * 4 + 4;
+    if (sp < stack_base + block)
         return 0;
-    pad = (sp - arrays) & 15u;
+    pad = (sp - block) & 15u;
     sp -= pad;
+
+    /* Highest first: auxv, envp, argv, argc ends up lowest. */
+    sp -= auxv_bytes;
+    memcpy((void *)sp, auxv, auxv_bytes);
 
     sp -= (uint32_t)(envc + 1) * 4;
     {
@@ -347,12 +386,14 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
 /**
  * enter_user_mode - Transition to Ring 3
  * @entry_point: User-mode address to start execution
- * @path: Program name, used as argv[0] when @argv is empty
+ * @image_end: Highest loaded image address (brk heap start)
+ * @path: Program name, used as argv[0] when @argv is empty, and AT_EXECFN
  * @argv/@envp: Kernel copies of the argument and environment vectors
+ * @aux: Program header information for the auxiliary vector (may be NULL)
  */
 void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
                      const char *path, char *const argv[], int argc,
-                     char *const envp[], int envc)
+                     char *const envp[], int envc, const auxv_image_t *aux)
 {
     /*
      * The first user process gets its handle table here; exec calls this
@@ -416,10 +457,11 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
         envc = EXEC_MAX_VEC;
 
     const uint32_t user_stack_top = stack_base + 4 * 4096;
-    const uint32_t user_esp = build_user_stack(user_stack_top, stack_base,
-                                               argv, argc, envp, envc);
+    const uint32_t user_esp = build_user_stack(
+        user_stack_top, stack_base, argv, argc, envp, envc, path, aux,
+        current ? current->uid : 0, current ? current->gid : 0);
     if (!user_esp)
-        panic("enter_user_mode: argv/envp do not fit on the user stack");
+        panic("enter_user_mode: argv/envp/auxv do not fit on the user stack");
 
     /*
      * Now that both the image and the stack are mapped, define the
@@ -687,7 +729,8 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     void (*entry_point)(void);
     uintptr_t image_end = 0;
-    if (elf_load(elf_data, &entry_point, &image_end) < 0)
+    auxv_image_t aux = {0, 0, 0, 0};
+    if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
     {
         console_puts("Failed to load program ELF"); console_putc('\n');
         current->page_dir = old_dir;
@@ -710,7 +753,8 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      */
     fd_close_cloexec();
 
-    enter_user_mode(entry_point, image_end, path, kargv, argc, kenvp, envc);
+    enter_user_mode(entry_point, image_end, path, kargv, argc, kenvp, envc,
+                    &aux);
 
     return -1;
 }
@@ -744,15 +788,16 @@ void init_wrapper(void)
 
     void (*entry_point)(void);
     uintptr_t image_end = 0;
+    auxv_image_t aux = {0, 0, 0, 0};
 
-    if (elf_load(elf_data, &entry_point, &image_end) < 0)
+    if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
     {
         console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
         while (1)
             task_yield();
     }
 
-    enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0);
+    enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0, &aux);
 }
 
 /* Boot hook called by kernel_main(): spawn init on the i386 kernel. */
