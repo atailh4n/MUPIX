@@ -90,11 +90,30 @@ typedef int (*object_parse_fn)(object_header_t *object,
  */
 typedef void (*object_destroy_fn)(object_header_t *object);
 
+/**
+ * object_handle_event_fn - Per-handle lifecycle notification
+ * @object:         the object the handle refers to
+ * @granted_access: access mask stored in that handle's slot
+ *
+ * Optional.  Called AFTER a handle has been installed (insert, dup, dup2,
+ * fork) and BEFORE a handle's reference is dropped (close, dup2 replace,
+ * table destroy), so the object is still alive in both directions.
+ *
+ * A type whose handles play different roles distinguished by their grant
+ * uses this to count them: the pipe (kernel/ipc/pipe.c) counts its read
+ * (grant READ) and write (grant WRITE) ends this way, and marks an end
+ * closed when its last handle goes away -- even across dup and fork.
+ */
+typedef void (*object_handle_event_fn)(object_header_t *object,
+                                       uint32_t granted_access);
+
 /** A static type descriptor, registered once. */
 struct object_type {
     const char *name;
     object_parse_fn parse;     /* NULL if the type cannot contain a path */
     object_destroy_fn destroy; /* NULL if there is nothing to clean */
+    object_handle_event_fn handle_add;    /* NULL if the type does not care */
+    object_handle_event_fn handle_remove; /* NULL if the type does not care */
 };
 
 /** Minimal security descriptor. */
@@ -323,6 +342,53 @@ int object_handle_duplicate(object_handle_table_t *src_table,
                             handle_t src_handle,
                             object_handle_table_t *dst_table,
                             handle_t *dst_handle);
+
+/**
+ * object_handle_dup - Duplicate a handle inside its own table
+ * @table:      table holding @handle
+ * @handle:     handle to duplicate
+ * @out_handle: receives the new handle on success
+ *
+ * Installs the same object with the same granted access in the lowest free
+ * slot.  The two handles are independent slots sharing one object (and,
+ * for a file, one vfs_file offset), exactly like POSIX dup(2).  The
+ * existing generation encoding is preserved: the new slot's current
+ * generation is used.
+ *
+ * Returns OBJ_OK, OBJ_ERR_HANDLE (invalid/stale source) or
+ * OBJ_ERR_NO_MEMORY (table full).
+ */
+int object_handle_dup(object_handle_table_t *table, handle_t handle,
+                      handle_t *out_handle);
+
+/**
+ * object_handle_dup_from - Like object_handle_dup, but slot >= @min_slot
+ * @min_slot: lowest slot index the new handle may use (1-based)
+ *
+ * This is F_DUPFD: the caller asks for the lowest free descriptor at or
+ * above a number.  Values below 1 are clamped to 1.
+ */
+int object_handle_dup_from(object_handle_table_t *table, handle_t handle,
+                           uint32_t min_slot, handle_t *out_handle);
+
+/**
+ * object_handle_dup_to - Duplicate @handle into a specific slot
+ * @table:      table holding @handle
+ * @handle:     source handle
+ * @target:     handle whose LOW 16 BITS select the destination slot
+ * @out_handle: receives the installed handle on success
+ *
+ * This is dup2(2): if the destination slot is occupied it is closed first
+ * (bumping its generation, running the type's handle_remove hook), then
+ * the duplicate is installed there with the slot's current generation.
+ * The generation encoded in @target is ignored -- only its slot index
+ * matters.  If @target selects the source's own slot, nothing changes and
+ * @out_handle is the source handle.
+ *
+ * Returns OBJ_OK, OBJ_ERR_HANDLE (bad source or slot) or a close error.
+ */
+int object_handle_dup_to(object_handle_table_t *table, handle_t handle,
+                         handle_t target, handle_t *out_handle);
 
 /**
  * object_handle_table_duplicate - Duplicate every handle from src into dst

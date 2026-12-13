@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.3** (see `sdk/VERSION`)
+**ABI version: 0.4** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -146,6 +146,14 @@ libc keeps its `< 0` tests.
 | 39 | `mmap` | `mmap` | addr, len, prot, flags, fd, offset | address | `-errno` |
 | 40 | `munmap` | `munmap` | addr, len | `0` | `-errno` |
 | 41 | `mprotect` | `mprotect` | addr, len, prot | `0` | `-errno` |
+| 42 | `lseek` | `lseek` | fd, offset, whence | new offset | `-errno` |
+| 43 | `fstat` | `fstat` | fd, `struct mupix_stat *` | `0` | `-errno` |
+| 44 | `dup` | `dup` | fd | new fd | `-errno` |
+| 45 | `dup2` | `dup2` | oldfd, newfd | new fd | `-errno` |
+| 46 | `dup3` | `dup3` | oldfd, newfd, flags | new fd | `-errno` |
+| 47 | `pipe2` | `pipe2` | `int fds[2]`, flags | `0` | `-errno` |
+| 48 | `getdents64` | `getdents64` | fd, buf, len | bytes written | `-errno` |
+| 49 | `fcntl` | `fcntl` | fd, cmd, arg | command-specific | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -172,7 +180,8 @@ the console and never returns.
 success. On i386 the path is looked up by exact basename in MUPIXFS and
 `argv`/`envp` are **ignored**. On riscv64 the path is resolved through the
 VFS and `argv`/`envp` are copied into the new image (see 2.3 for limits).
-Handles survive exec (there is no close-on-exec).
+Handles survive exec unless they are marked `FD_CLOEXEC` (section 5.4), in
+which case they are closed before the new image starts.
 
 **7 `getpid()`** returns the caller's pid.
 
@@ -253,6 +262,35 @@ necessarily page-aligned).
 memory; **40 `munmap`** and **41 `mprotect`** operate on the result. See
 section 7.1.
 
+**42 `lseek(fd, offset, whence)`** repositions the offset of an open file
+(`whence` 0 = start, 1 = current, 2 = end) and returns the new offset.
+A negative result or a position past the end of the file is `-EINVAL`
+(the VFS is read-only, so such a position could never hold data); a pipe
+or endpoint is `-ESPIPE`. The offset belongs to the open file, so every
+`dup`/`dup2`/`fork` handle shares it.
+
+**43 `fstat(fd, st)`** fills `struct mupix_stat` (section 11) from the
+open file behind `fd`. A non-file descriptor is `-EBADF`.
+
+**44..46 `dup`/`dup2`/`dup3`** duplicate descriptors; see section 5.5.
+
+**47 `pipe2(fds, flags)`** creates a pipe; see section 6.6.
+
+**48 `getdents64(fd, buf, len)`** fills `buf` with Linux `dirent64` records
+(8-byte aligned, `d_type` = `DT_UNKNOWN` because the VFS readdir returns
+only a name and an inode number) and returns the byte count, `0` at the
+end of the directory. The file offset is the entry index, so entries are
+consumed exactly when they are delivered: a record that does not fit is
+put back for the next call. A non-directory is `-ENOTDIR`; a buffer too
+small for even one record is `-EINVAL`.
+
+**49 `fcntl(fd, cmd, arg)`** implements `F_DUPFD` (0), `F_GETFD` (1),
+`F_SETFD` (2), `F_GETFL` (3), `F_SETFL` (4) and `F_DUPFD_CLOEXEC` (1030);
+anything else is `-EINVAL`. `F_DUPFD*` returns the lowest free descriptor
+`>= arg`; `F_GETFD`/`F_SETFD` read and write the `FD_CLOEXEC` bit (1);
+`F_GETFL` reports the access mode, `O_APPEND` and `O_NONBLOCK`;
+`F_SETFL` changes **only** `O_NONBLOCK` (other bits are ignored).
+
 ---
 
 ## 4. Return values and error convention
@@ -317,8 +355,13 @@ A handle is an unsigned 32-bit value stored in an `int`:
 * Handles are only meaningful to the process that owns them; the numeric
   value must never be stored in a file or compared to anything but `< 0`.
 * The table is kept across `exec` and destroyed at reap.
-* `close` is generic: it works for files, endpoints, shared-memory objects
-  and restricted capabilities alike.
+* `close` is generic: it works for files, endpoints, pipes, shared-memory
+  objects and restricted capabilities alike.
+* Each slot also carries the per-descriptor status bits: `FD_CLOEXEC`
+  and `O_NONBLOCK` live in two 64-bit bitmaps in the task descriptor
+  (`sched_task_t::fd_cloexec`, `fd_nonblock`), indexed by slot. `fcntl`
+  manipulates them; they are inherited by `fork` and travel with the
+  descriptor through `dup`/`dup2`.
 
 ### 5.3 Inheritance and sharing
 
@@ -331,9 +374,34 @@ A handle is an unsigned 32-bit value stored in an `int`:
   share the **read/write offset**, exactly like POSIX `fork`.
 * Closing one side drops only that handle; the object is destroyed when the
   last handle is closed (or the table is destroyed at reap).
-* There is no `dup`/`dup2`.
+* `exec` keeps the table but closes every descriptor marked `FD_CLOEXEC`
+  (section 5.4).
 
-### 5.4 Standard descriptors
+### 5.4 Close-on-exec
+
+* `FD_CLOEXEC` (value 1) is the per-descriptor close-on-exec flag, read
+  and written with `fcntl` `F_GETFD`/`F_SETFD`.
+* `execve` closes every descriptor whose flag is set, through the normal
+  close path, before the new image is entered. The rest of the table
+  survives exec, as before.
+* `dup`/`dup2`/`F_DUPFD` clear the flag on the new descriptor;
+  `dup3(O_CLOEXEC)`, `F_DUPFD_CLOEXEC` and `open(O_CLOEXEC)` set it.
+
+### 5.5 dup, dup2, dup3
+
+* `dup(fd)` installs the same object with the same rights in the lowest
+  free slot. The new descriptor shares the open file (and therefore its
+  offset) with the original, exactly like POSIX `dup`.
+* `dup2(oldfd, newfd)` closes the slot selected by `newfd` if it is
+  occupied, then installs a duplicate of `oldfd` there. `dup2(fd, fd)`
+  does nothing and returns `fd`.
+* `dup3(oldfd, newfd, flags)` is `dup2` except that `oldfd == newfd` is
+  `-EINVAL` and `flags` may only contain `O_CLOEXEC`.
+* Because a handle embeds its slot generation, the **returned** descriptor
+  may differ numerically from the `newfd` passed in (the target slot's
+  generation is bumped when it is replaced). Always use the return value.
+
+### 5.6 Standard descriptors
 
 * fd 0 is never allocated (slot 0), and there is no stdin stream: console
   input is syscall 11.
@@ -415,6 +483,31 @@ installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
   object type, missing rights, or an invalid user buffer.
 * IPC currently has a single failure value internally; the boundary maps
   every IPC failure to `-EINVAL`. More specific codes are future work.
+
+### 6.6 Pipes
+
+Implemented in `kernel/ipc/pipe.c`. A pipe is one object holding a 4 KiB
+ring, a read wait queue, a write wait queue and a lock. `pipe2(fds,
+flags)` installs two descriptors to it -- the read end (rights
+`ACCESS_READ`) and the write end (`ACCESS_WRITE`) -- into `fds[0]` and
+`fds[1]`.
+
+* `flags` may contain `O_CLOEXEC` and `O_NONBLOCK` (bit 0x800), applied to
+  both descriptors; any other bit is `-EINVAL`.
+* `read` on the read end: returns available bytes (up to the requested
+  length); if the pipe is empty and a writer exists it blocks; if it is
+  empty and every write end is closed it returns `0` (EOF).
+* `write` on the write end: copies as much as fits and returns the count;
+  if the ring is full it blocks; if every read end is closed it returns
+  `-EPIPE`.
+* `O_NONBLOCK` (set by `pipe2` or `fcntl F_SETFL`) turns the two blocks
+  into `-EAGAIN`.
+* Closing the last read handle marks the read end closed and wakes
+  writers with `-EPIPE`; closing the last write handle marks the write end
+  closed and wakes readers (they drain the ring, then see EOF). The
+  bookkeeping counts handles, so `dup`/`dup2`/`fork` copies of an end are
+  all accounted for. The object lives while either end is open.
+* `lseek` on a pipe is `-ESPIPE`.
 
 ---
 
@@ -621,9 +714,13 @@ The values match the kernel's `VFS_O_*` bits and are FROZEN:
 | `O_CREAT` | 0x4 | create if missing |
 | `O_TRUNC` | 0x8 | truncate to zero |
 | `O_APPEND` | 0x10 | write at end |
+| `O_NONBLOCK` | 0x800 | non-blocking pipe I/O (descriptor flag) |
+| `O_CLOEXEC` | 0x80000 | close at exec (descriptor flag) |
 
 `flags == 0` is accepted by `open` as read-only. The access field must be
 non-zero after that mapping, and unknown bits are rejected with `-EINVAL`.
+`O_NONBLOCK` and `O_CLOEXEC` are not filesystem flags: they are recorded
+on the descriptor and are also accepted by `dup3`, `pipe2` and `fcntl`.
 
 ---
 
@@ -657,6 +754,21 @@ Layout on **both** architectures (i386 and riscv64):
 These values are asserted at compile time in
 `sdk/examples/abi_check.c`; the build fails if the header changes.
 
+### 11.2 `struct dirent64` (getdents64 records)
+
+Fixed 64-bit fields on both architectures (`libc/include/unistd.h`):
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `d_ino` | 0 | 8 |
+| `d_off` | 8 | 8 |
+| `d_reclen` | 16 | 2 |
+| `d_type` | 18 | 1 |
+| `d_name` | 19 | NUL-terminated, padded to `d_reclen` |
+
+`d_reclen` is a multiple of 8; `d_off` is an opaque cookie (the next entry
+index); `d_type` is always `DT_UNKNOWN` (0) for now.
+
 Other kernel structures (task descriptors, inodes, object headers) are
 internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and
 may change at any time.
@@ -667,7 +779,7 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..41 and their argument order; number 0 is invalid;
+* Syscall numbers 1..49 and their argument order; number 0 is invalid;
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
@@ -701,6 +813,8 @@ may change at any time.
   stack), the 64 MiB heap cap and the one-MiB stack guard.
 * The `PROT_NONE` encoding (a present page with the user bit cleared) and
   the practical effect that i386 cannot make a page non-executable.
+* `getdents64`'s `d_type` (always `DT_UNKNOWN`) and `d_off` cookie values,
+  and the wakeup order of blocked pipe readers/writers.
 
 ### 12.3 UNSPECIFIED
 
@@ -712,7 +826,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.2`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.4`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -803,6 +917,7 @@ so the staging directory contains exactly those nine headers. Arch headers
 | handle encoding, access bits | `kernel/include/kernel/object.h`, `kernel/object/object.c` |
 | fd layer | `kernel/include/kernel/fd.h`, `kernel/fs/fd.c` |
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
+| pipes | `kernel/include/kernel/pipe.h`, `kernel/ipc/pipe.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
 | VMAs, brk/mmap | `kernel/include/kernel/vma.h`, `kernel/mm/vma.c`, `kernel/include/kernel/user_vm.h`, `kernel/mm/user_vm.c` |
 | VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |

@@ -93,6 +93,28 @@
 #define SYS_MMAP            39
 #define SYS_MUNMAP          40
 #define SYS_MPROTECT        41
+/*
+ * POSIX descriptor/IO surface (task A1, kernel/fs/fd.c):
+ *   42 lseek(fd, offset, whence)        -> new offset or -errno
+ *   43 fstat(fd, struct mupix_stat *)   -> 0 or -errno
+ *   44 dup(fd)                         -> new fd or -errno
+ *   45 dup2(oldfd, newfd)               -> new fd or -errno
+ *   46 dup3(oldfd, newfd, flags)        -> new fd or -errno
+ *   47 pipe2(int fds[2], flags)         -> 0 or -errno
+ *   48 getdents64(fd, buf, len)         -> bytes or -errno
+ *   49 fcntl(fd, cmd, arg)              -> depends on cmd or -errno
+ *
+ * All use at most three arguments.  Note that a descriptor is an opaque
+ * handle with a generation in its high bits (see sdk/ABI.md section 5).
+ */
+#define SYS_LSEEK           42
+#define SYS_FSTAT           43
+#define SYS_DUP             44
+#define SYS_DUP2            45
+#define SYS_DUP3            46
+#define SYS_PIPE2           47
+#define SYS_GETDENTS64      48
+#define SYS_FCNTL           49
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

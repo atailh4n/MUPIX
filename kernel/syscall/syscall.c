@@ -450,15 +450,32 @@ static intptr_t sys_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     char path[256];
     uint32_t flags = (uint32_t)a1;
+    const uint32_t fd_flags = flags & (FD_O_CLOEXEC | FD_O_NONBLOCK);
+    int fd;
 
     if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
         return -EFAULT;
+
+    /*
+     * O_CLOEXEC and O_NONBLOCK are descriptor flags, not VFS open flags:
+     * strip them before the VFS sees the mode, then record them on the
+     * new descriptor through fcntl.
+     */
+    flags &= ~(FD_O_CLOEXEC | FD_O_NONBLOCK);
 
     /* No flags means read-only, the only mode the read-only VFS needs. */
     if (flags == 0)
         flags = VFS_O_RDONLY;
 
-    return fd_open(path, flags);
+    fd = fd_open(path, flags);
+    if (fd > 0)
+    {
+        if (fd_flags & FD_O_CLOEXEC)
+            fd_fcntl(fd, FD_F_SETFD, FD_CLOEXEC);
+        if (fd_flags & FD_O_NONBLOCK)
+            fd_fcntl(fd, FD_F_SETFL, FD_O_NONBLOCK);
+    }
+    return fd;
 }
 
 static intptr_t sys_readfd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -933,6 +950,124 @@ static intptr_t sys_mprotect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return user_mprotect((void *)a0, (size_t)a1, (int)a2);
 }
 
+/*
+ * POSIX descriptor/IO surface (42..49, kernel/fs/fd.c).
+ *
+ * These only validate/copy user arguments and forward; the fd layer owns
+ * descriptor lifetime, offset and pipe semantics.
+ */
+static intptr_t sys_lseek(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return fd_lseek((int)a0, (int)a1, (int)a2);
+}
+
+static intptr_t sys_fstat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    struct mupix_stat st;
+    int rc;
+
+    if (!paging_user_range_ok(a1, sizeof(st), true))
+        return -EFAULT;
+
+    rc = fd_fstat((int)a0, &st);
+    if (rc < 0)
+        return rc;
+
+    if (copy_to_user((void *)a1, &st, sizeof(st)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+static intptr_t sys_dup(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                        uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return fd_dup((int)a0);
+}
+
+static intptr_t sys_dup2(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return fd_dup2((int)a0, (int)a1);
+}
+
+static intptr_t sys_dup3(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return fd_dup3((int)a0, (int)a1, (int)a2);
+}
+
+static intptr_t sys_pipe2(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    int fds[2];
+    int rc;
+
+    /* Validate before creating anything: a bad pointer must leak nothing. */
+    if (!paging_user_range_ok(a0, sizeof(fds), true))
+        return -EFAULT;
+
+    rc = fd_pipe2(fds, (int)a1);
+    if (rc < 0)
+        return rc;
+
+    if (copy_to_user((void *)a0, fds, sizeof(fds)) < 0)
+    {
+        /* The user will never see the descriptors: close both. */
+        fd_close(fds[0]);
+        fd_close(fds[1]);
+        return -EFAULT;
+    }
+    return 0;
+}
+
+static intptr_t sys_getdents64(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                               uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    const int fd = (int)a0;
+    void *buf = (void *)a1;
+    const int len = (int)a2;
+    intptr_t rc;
+
+    if (fd <= 0)
+        return -EBADF;
+    if (!buf)
+        return -EFAULT;
+    if (len <= 0)
+        return -EINVAL;
+
+    /*
+     * The whole output range is validated once; the records are then
+     * written directly into it, bracketed for riscv64's SUM (a no-op on
+     * i386), exactly like readfd.
+     */
+    if (!paging_user_range_ok(a1, (uint32_t)len, true))
+        return -EFAULT;
+
+    const uintptr_t old = arch_user_access_begin();
+    rc = fd_getdents64(fd, buf, (size_t)len);
+    arch_user_access_end(old);
+    return rc;
+}
+
+static intptr_t sys_fcntl(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return fd_fcntl((int)a0, (int)a1, (int)a2);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -976,6 +1111,14 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_mmap,       // 39 - anonymous private mapping
     sys_munmap,     // 40 - remove a mapping
     sys_mprotect,   // 41 - change mapping protection
+    sys_lseek,      // 42 - set the file offset
+    sys_fstat,      // 43 - stat an open descriptor
+    sys_dup,        // 44 - duplicate a descriptor
+    sys_dup2,       // 45 - duplicate onto a given descriptor
+    sys_dup3,       // 46 - dup2 with flags (O_CLOEXEC)
+    sys_pipe2,      // 47 - create a pipe
+    sys_getdents64, // 48 - read directory entries as dirent64
+    sys_fcntl,      // 49 - descriptor control
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

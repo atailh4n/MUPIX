@@ -202,3 +202,44 @@ int getrandom(void *buf, size_t len)
 {
     return syscall(37, (uintptr_t)buf, (uintptr_t)len, 0);
 }
+
+int lseek(int fd, int offset, int whence)
+{
+    return syscall(42, (uintptr_t)fd, (uintptr_t)offset, (uintptr_t)whence);
+}
+
+int fstat(int fd, struct mupix_stat *st)
+{
+    return syscall(43, (uintptr_t)fd, (uintptr_t)st, 0);
+}
+
+int dup(int fd)
+{
+    return syscall(44, (uintptr_t)fd, 0, 0);
+}
+
+int dup2(int oldfd, int newfd)
+{
+    return syscall(45, (uintptr_t)oldfd, (uintptr_t)newfd, 0);
+}
+
+int dup3(int oldfd, int newfd, int flags)
+{
+    return syscall(46, (uintptr_t)oldfd, (uintptr_t)newfd,
+                   (uintptr_t)flags);
+}
+
+int pipe2(int fds[2], int flags)
+{
+    return syscall(47, (uintptr_t)fds, (uintptr_t)flags, 0);
+}
+
+int getdents64(int fd, void *buf, int len)
+{
+    return syscall(48, (uintptr_t)fd, (uintptr_t)buf, (uintptr_t)len);
+}
+
+int fcntl(int fd, int cmd, int arg)
+{
+    return syscall(49, (uintptr_t)fd, (uintptr_t)cmd, (uintptr_t)arg);
+}

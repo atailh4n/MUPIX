@@ -144,6 +144,7 @@ KERNEL_OBJS = \
 	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
+	kernel/ipc/pipe.o \
 	kernel/mm/shmem.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
@@ -175,6 +176,7 @@ KERNEL_OBJS = \
 	kernel/random/random.o \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
+	kernel/ipc/pipe.o \
 	kernel/mm/shmem.o \
 	kernel/block/block.o \
 	kernel/console/console.o \

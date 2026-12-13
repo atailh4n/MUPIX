@@ -330,19 +330,22 @@ void object_handle_table_init(object_handle_table_t *table)
 }
 
 /*
- * Insert a handle, taking ownership of ONE reference on success.  On
- * failure the caller still owns its reference.  Static: object_open is the
- * only user, and it transfers the reference it got from the lookup.
+ * Insert a handle in the lowest free slot >= @start, taking ownership of
+ * ONE reference on success.  On failure the caller still owns its
+ * reference.
  */
-static int object_handle_table_insert(object_handle_table_t *table,
-                                      object_header_t *object,
-                                      uint32_t granted_access,
-                                      handle_t *out_handle)
+static int object_handle_table_insert_from(object_handle_table_t *table,
+                                           object_header_t *object,
+                                           uint32_t granted_access,
+                                           uint32_t start,
+                                           handle_t *out_handle)
 {
     if (!table || !object || !out_handle)
         return OBJ_ERR_INVALID;
+    if (start < 1)
+        start = 1;
 
-    for (uint32_t i = 1; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
+    for (uint32_t i = start; i < OBJECT_HANDLE_TABLE_CAPACITY; i++) {
         object_handle_slot_t *slot = &table->slots[i];
 
         if (slot->object)
@@ -353,10 +356,23 @@ static int object_handle_table_insert(object_handle_table_t *table,
         __atomic_add_fetch(&object->handle_count, 1, __ATOMIC_RELAXED);
         table->count++;
         *out_handle = handle_encode(i, slot->generation);
+
+        /* A type that counts handles by role (the pipe) sees the new one. */
+        if (object->type && object->type->handle_add)
+            object->type->handle_add(object, granted_access);
         return OBJ_OK;
     }
 
     return OBJ_ERR_NO_MEMORY;
+}
+
+static int object_handle_table_insert(object_handle_table_t *table,
+                                      object_header_t *object,
+                                      uint32_t granted_access,
+                                      handle_t *out_handle)
+{
+    return object_handle_table_insert_from(table, object, granted_access, 1,
+                                           out_handle);
 }
 
 /* Bump a generation, skipping 0 (0 would collide with the invalid handle). */
@@ -445,6 +461,7 @@ int object_close(object_handle_table_t *table, handle_t handle)
         return OBJ_ERR_HANDLE;
 
     object_header_t *object = slot->object;
+    const uint32_t granted = slot->granted_access;
 
     /* Clear the slot BEFORE dropping the reference: a double close can
      * never dereference the same handle-held reference twice. */
@@ -455,6 +472,13 @@ int object_close(object_handle_table_t *table, handle_t handle)
 
     if (__atomic_fetch_sub(&object->handle_count, 1, __ATOMIC_RELAXED) == 0)
         panic("object: handle_count underflow");
+
+    /*
+     * Notify the type while the object is still alive: dropping the last
+     * reference below may run its destroy callback and free it.
+     */
+    if (object->type && object->type->handle_remove)
+        object->type->handle_remove(object, granted);
 
     object_dereference(object);
     return OBJ_OK;
@@ -488,6 +512,82 @@ int object_handle_duplicate(object_handle_table_t *src_table,
     return status;
 }
 
+int object_handle_dup(object_handle_table_t *table, handle_t handle,
+                      handle_t *out_handle)
+{
+    return object_handle_dup_from(table, handle, 1, out_handle);
+}
+
+int object_handle_dup_from(object_handle_table_t *table, handle_t handle,
+                           uint32_t min_slot, handle_t *out_handle)
+{
+    object_handle_slot_t *src = handle_resolve(table, handle);
+    object_header_t *object;
+    int status;
+
+    if (!src || !out_handle)
+        return OBJ_ERR_HANDLE;
+
+    object = src->object;
+    object_reference(object);
+
+    status = object_handle_table_insert_from(table, object,
+                                             src->granted_access, min_slot,
+                                             out_handle);
+    if (status != OBJ_OK)
+        object_dereference(object);
+
+    return status;
+}
+
+int object_handle_dup_to(object_handle_table_t *table, handle_t handle,
+                         handle_t target, handle_t *out_handle)
+{
+    object_handle_slot_t *src = handle_resolve(table, handle);
+    const uint32_t index = OBJECT_HANDLE_INDEX(target);
+    object_handle_slot_t *slot;
+    object_header_t *object;
+    int status;
+
+    if (!src || !out_handle)
+        return OBJ_ERR_HANDLE;
+    if (index == 0 || index >= OBJECT_HANDLE_TABLE_CAPACITY)
+        return OBJ_ERR_HANDLE;
+
+    /* Same slot: this is dup2(fd, fd), a no-op returning the fd. */
+    if (index == OBJECT_HANDLE_INDEX(handle)) {
+        *out_handle = handle;
+        return OBJ_OK;
+    }
+
+    /*
+     * Replace, dup2-style: close whatever occupies the destination first.
+     * That bumps its generation and runs the type's handle_remove hook, so
+     * a pipe end installed there is accounted for exactly once.
+     */
+    slot = &table->slots[index];
+    if (slot->object) {
+        status = object_close(table,
+                              handle_encode(index, slot->generation));
+        if (status != OBJ_OK)
+            return status;
+    }
+
+    object = src->object;
+    object_reference(object);
+
+    slot = &table->slots[index];
+    slot->object = object;
+    slot->granted_access = src->granted_access;
+    __atomic_add_fetch(&object->handle_count, 1, __ATOMIC_RELAXED);
+    table->count++;
+    *out_handle = handle_encode(index, slot->generation);
+
+    if (object->type && object->type->handle_add)
+        object->type->handle_add(object, slot->granted_access);
+    return OBJ_OK;
+}
+
 int object_handle_table_duplicate(object_handle_table_t *src,
                                   object_handle_table_t *dst)
 {
@@ -517,6 +617,11 @@ int object_handle_table_duplicate(object_handle_table_t *src,
         target->generation = slot->generation;
         __atomic_add_fetch(&slot->object->handle_count, 1, __ATOMIC_RELAXED);
         dst->count++;
+
+        /* The child's handles are new handles on the same objects. */
+        if (slot->object->type && slot->object->type->handle_add)
+            slot->object->type->handle_add(slot->object,
+                                           slot->granted_access);
     }
 
     return OBJ_OK;
@@ -534,12 +639,17 @@ void object_handle_table_destroy(object_handle_table_t *table)
             continue;
 
         object_header_t *object = slot->object;
+        const uint32_t granted = slot->granted_access;
         slot->object = NULL;
         slot->granted_access = 0;
         handle_generation_bump(slot);
 
         if (__atomic_fetch_sub(&object->handle_count, 1, __ATOMIC_RELAXED) == 0)
             panic("object: handle_count underflow");
+
+        /* Same as object_close: notify before the last reference drops. */
+        if (object->type && object->type->handle_remove)
+            object->type->handle_remove(object, granted);
 
         object_dereference(object);
     }

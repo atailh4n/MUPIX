@@ -157,6 +157,10 @@ int task_fork(struct regs *parent_regs)
     child->uid = parent->uid;
     child->gid = parent->gid;
 
+    /* Per-descriptor status bits follow the inherited handle table. */
+    child->fd_cloexec = parent->fd_cloexec;
+    child->fd_nonblock = parent->fd_nonblock;
+
     /*
      * POSIX fork inherits the floating-point environment, so the child
      * starts with a copy of the parent's saved area (the parent's state
@@ -420,6 +424,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      * sees an invalid area and sets FS = Initial for the new program.
      */
     arch_fpu_exec(current);
+
+    /*
+     * exec closes every FD_CLOEXEC descriptor.  The handle table survives
+     * exec, so this must run before the new image is entered (and it goes
+     * through the normal close path, so pipe ends are accounted for).
+     */
+    fd_close_cloexec();
 
     /* Never returns: the frame is placed on the kernel stack and sret'd. */
     arch_resume_user_frame(&frame, current->kernel_stack_top);

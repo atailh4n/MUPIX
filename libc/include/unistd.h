@@ -5,6 +5,9 @@
 #include <stdint.h>
 #include <stddef.h>
 
+/* Fully defined below; the descriptor prototypes only need the tag. */
+struct mupix_stat;
+
 int fork(void);
 int execve(const char *path, char *const argv[], char *const envp[]);
 void exit(int status);
@@ -21,20 +24,53 @@ void gets(char *buf, int max);
  * errno.h); test `< 0` and consult errno for the reason.
  */
 /*
- * open(2) flags.  The values match the kernel's VFS_O_* bits (sys_open
- * forwards them unchanged); O_RDONLY is the access bit, not zero, but the
+ * open(2) flags and fcntl(2) live in fcntl.h.  The values match the
+ * kernel's VFS_O_* bits; O_RDONLY is the access bit, not zero, but the
  * syscall still accepts 0 as read-only for legacy callers.
  */
-#define O_RDONLY 0x1
-#define O_WRONLY 0x2
-#define O_RDWR   0x3
-#define O_CREAT  0x4
-#define O_TRUNC  0x8
-#define O_APPEND 0x10
-int open(const char *path, int flags);
+#include <fcntl.h>
 int read(int fd, void *buf, int n);
 int write(int fd, const void *buf, int n);
 int close(int fd);
+
+/*
+ * Descriptor operations (syscalls 42..49).  On failure they return -1 and
+ * set errno, like every libc wrapper.  A descriptor is an opaque handle
+ * with a generation in its high bits: never assume small sequential
+ * numbers, only test fd < 0.
+ *
+ *   lseek(fd, off, whence)  SEEK_SET(0)/SEEK_CUR(1)/SEEK_END(2)
+ *   fstat(fd, st)          stat the open file
+ *   dup(fd)                new descriptor, same open file (shared offset)
+ *   dup2(old, new)         new becomes a copy of old (new is closed first)
+ *   dup3(old, new, flags)  dup2 + O_CLOEXEC; old == new is invalid
+ *   pipe2(fds, flags)      O_CLOEXEC / O_NONBLOCK for both ends
+ */
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+
+int lseek(int fd, int offset, int whence);
+int fstat(int fd, struct mupix_stat *st);
+int dup(int fd);
+int dup2(int oldfd, int newfd);
+int dup3(int oldfd, int newfd, int flags);
+int pipe2(int fds[2], int flags);
+
+/*
+ * Linux dirent64 records, as returned by getdents64(fd, buf, len):
+ * 8-byte aligned, d_type is DT_UNKNOWN (the kernel readdir yields only a
+ * name and an inode number).
+ */
+struct dirent64 {
+    uint64_t d_ino;
+    int64_t d_off;
+    uint16_t d_reclen;
+    uint8_t d_type;
+    char d_name[];
+};
+#define DT_UNKNOWN 0
+int getdents64(int fd, void *buf, int len);
 /*
  * Directory entry iteration: fills name (up to cap bytes) and returns 0,
  * or returns -1 at the end of the directory.

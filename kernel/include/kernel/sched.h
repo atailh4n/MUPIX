@@ -173,6 +173,24 @@ typedef struct sched_task
     struct object_handle_table *objects;
 
     /*
+     * Per-descriptor status bits, indexed by handle SLOT (bit i is slot
+     * i; the table has OBJECT_HANDLE_TABLE_CAPACITY = 64 slots, so one
+     * uint64_t each holds them all):
+     *
+     *   fd_cloexec  - FD_CLOEXEC: close this descriptor at execve
+     *                 (fd_close_cloexec in kernel/fs/fd.c).
+     *   fd_nonblock - O_NONBLOCK: a pipe read/write returns -EAGAIN
+     *                 instead of blocking.
+     *
+     * They live in the task, next to the handle table they describe, and
+     * are inherited by fork with the table.  fcntl (F_GETFD/F_SETFD,
+     * F_GETFL/F_SETFL) is the userspace interface; dup/dup2 clear
+     * cloexec, dup3 and F_DUPFD_CLOEXEC set it.
+     */
+    uint64_t fd_cloexec;
+    uint64_t fd_nonblock;
+
+    /*
      * Every user mapping of this task (kernel/mm/vma.c): the loaded image,
      * the stack, the brk heap, anonymous mmap regions and shared-memory
      * mappings (a node holding an object reference).  One list for all of

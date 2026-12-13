@@ -76,6 +76,12 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/
 echo "  Building test_vma..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_vma.c kernel/mm/vma.c -o "$BUILD_DIR/test_vma"
 
+# Test 15: pipe ring helpers (the real inline helpers in kernel/pipe.h).
+# The ring is pure index arithmetic; the blocking/end-accounting half in
+# kernel/ipc/pipe.c is covered by the in-kernel A1 test.
+echo "  Building test_pipe..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_pipe.c -o "$BUILD_DIR/test_pipe"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -109,6 +115,7 @@ run_test "FDT" "$BUILD_DIR/test_fdt"
 run_test "CSPRNG" "$BUILD_DIR/test_random"
 run_test "errno mappings" "$BUILD_DIR/test_errno"
 run_test "VMA" "$BUILD_DIR/test_vma"
+run_test "pipe ring" "$BUILD_DIR/test_pipe"
 
 echo ""
 echo "================"

@@ -7,6 +7,7 @@
 #include <arch/gdt.h>
 #include <string.h>
 #include <arch/idt.h>
+#include <kernel/fd.h>
 #include <kernel/fs.h>
 #include <kernel/object.h>
 #include <kernel/user_vm.h>
@@ -307,6 +308,14 @@ int task_fork(struct regs *parent_regs)
     child->gid = parent->gid;
 
     /*
+     * Per-descriptor status bits belong to the inherited descriptors:
+     * FD_CLOEXEC and O_NONBLOCK follow the handle into the child, exactly
+     * like the handle table duplicated below.
+     */
+    child->fd_cloexec = parent->fd_cloexec;
+    child->fd_nonblock = parent->fd_nonblock;
+
+    /*
      * POSIX fork inherits the floating-point environment.  The parent can
      * still have live FP registers (TS clear) if it used FP since the
      * last switch, so materialise them before copying.
@@ -485,6 +494,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     /* exec starts a new image with the default FP environment. */
     arch_fpu_exec(current);
+
+    /*
+     * exec closes every FD_CLOEXEC descriptor.  The handle table survives
+     * exec, so this must run before the new image is entered (and it goes
+     * through the normal close path, so pipe ends are accounted for).
+     */
+    fd_close_cloexec();
 
     enter_user_mode(entry_point, image_end);
 
