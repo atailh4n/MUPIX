@@ -64,12 +64,17 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fdt.c kernel/fd
 echo "  Building test_random..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_random.c kernel/random/random.c -o "$BUILD_DIR/test_random"
 
-# Test 13: errno mappings (compiles the real kernel/syscall/errno.c).
-# errno_map.h includes the subsystem headers; vfs.h pulls arch/spinlock.h,
+# Test 13: errno mappings (compiles the real kernel/syscall/errno.c).# errno_map.h includes the subsystem headers; vfs.h pulls arch/spinlock.h,
 # so the i386 include path is needed for that header only.  The test links
 # no arch code: the mappings are pure functions.
 echo "  Building test_errno..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_errno.c kernel/syscall/errno.c -o "$BUILD_DIR/test_errno"
+
+# Test 14: per-task VMA list (compiles the real kernel/mm/vma.c).
+# vma.c only needs kmalloc/kfree, which the test maps onto the host
+# allocator; no arch headers are involved.
+echo "  Building test_vma..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_vma.c kernel/mm/vma.c -o "$BUILD_DIR/test_vma"
 
 echo ""
 echo "Running tests..."
@@ -103,6 +108,7 @@ run_test "ACPI MADT" "$BUILD_DIR/test_acpi_madt"
 run_test "FDT" "$BUILD_DIR/test_fdt"
 run_test "CSPRNG" "$BUILD_DIR/test_random"
 run_test "errno mappings" "$BUILD_DIR/test_errno"
+run_test "VMA" "$BUILD_DIR/test_vma"
 
 echo ""
 echo "================"

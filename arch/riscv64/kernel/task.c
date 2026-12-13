@@ -8,7 +8,9 @@
 #include <kernel/fd.h>
 #include <kernel/shmem.h>
 #include <kernel/syscall.h>
+#include <kernel/user_vm.h>
 #include <kernel/vfs.h>
+#include <kernel/vma.h>
 #include <arch/elf64.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
@@ -162,6 +164,19 @@ int task_fork(struct regs *parent_regs)
         return -1;
     }
 
+    /* The address space was copied page by page: mirror its VMAs.  Shared
+     * memory nodes are skipped, exactly like the old mapping list. */
+    if (vma_clone(parent->vmas, &child->vmas) < 0)
+    {
+        paging_destroy_dir(child->page_dir);
+        kfree(child);
+        return -1;
+    }
+    child->brk_start = parent->brk_start;
+    child->brk_current = parent->brk_current;
+    child->brk_limit = parent->brk_limit;
+    child->mmap_hint = parent->mmap_hint;
+
     stack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
     if (!stack)
         goto fail_dir;
@@ -208,6 +223,7 @@ fail_frame:
 fail_stack:
     kfree(stack);
 fail_dir:
+    vma_destroy_all(child->vmas);
     paging_destroy_dir(child->page_dir);
     kfree(child);
     return -1;
@@ -308,6 +324,8 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     size_t size;
     struct trap_frame frame;
     phys_addr_t old_dir, new_dir;
+    uintptr_t image_end = 0;
+    uintptr_t stack_base = 0;
 
     if (!current || !path || !*path)
         return -1;
@@ -365,7 +383,8 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     paging_switch(new_dir);
 
     if (elf64_load(image, size, (const char *const *)kargv, argc,
-                   (const char *const *)kenvp, envc, &frame) < 0)
+                   (const char *const *)kenvp, envc, &frame, &image_end,
+                   &stack_base) < 0)
     {
         kfree(image);
         current->page_dir = old_dir;
@@ -378,6 +397,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     /* The old image is unreachable now (0 = kernel dir: no-op). */
     task_release_mappings(current, old_dir);
+
+    /*
+     * Define the new process's regions: brk heap above the image, mmap
+     * area below the stack, and the stack VMA itself.
+     */
+    user_vm_setup(current, image_end, stack_base, USER_STACK_PAGES);
+
     paging_destroy_dir(old_dir);
 
     /* Never returns: the frame is placed on the kernel stack and sret'd. */

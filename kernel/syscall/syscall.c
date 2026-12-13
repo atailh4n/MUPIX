@@ -20,6 +20,7 @@
 #include <kernel/shmem.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
+#include <kernel/user_vm.h>
 #include <kernel/vfs.h>
 
 // Maximum string length to copy from userspace
@@ -897,9 +898,43 @@ static intptr_t sys_getrandom(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return (intptr_t)done;
 }
 
+/*
+ * Address-space syscalls (kernel/mm/user_vm.c).
+ *
+ * brk is POSIX-style: it never reports an error, an out-of-range request
+ * simply leaves the break where it was.  mmap/munmap/mprotect return a
+ * negative errno directly.
+ */
+static intptr_t sys_brk(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                        uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return user_brk(a0);
+}
+
+static intptr_t sys_mmap(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    return user_mmap((void *)a0, (size_t)a1, (int)a2, (int)a3, (int)a4,
+                     (uint32_t)a5);
+}
+
+static intptr_t sys_munmap(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return user_munmap((void *)a0, (size_t)a1);
+}
+
+static intptr_t sys_mprotect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return user_mprotect((void *)a0, (size_t)a1, (int)a2);
+}
+
 // Syscall table - index = syscall number
-static const syscall_fn_t syscall_table[] = {
-    NULL,           // 0  - invalid
+static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
     sys_clear,      // 2  - clear screen
     sys_yield,      // 3  - yield CPU
@@ -937,6 +972,10 @@ static const syscall_fn_t syscall_table[] = {
     sys_shm_unmap,  // 35 - unmap a shared-memory object
     sys_restrict,   // 36 - derive a handle with fewer rights
     sys_getrandom,  // 37 - fill a buffer from the kernel CSPRNG
+    sys_brk,        // 38 - query/move the program break
+    sys_mmap,       // 39 - anonymous private mapping
+    sys_munmap,     // 40 - remove a mapping
+    sys_mprotect,   // 41 - change mapping protection
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

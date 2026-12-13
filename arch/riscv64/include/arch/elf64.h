@@ -25,6 +25,8 @@
  * @envp:  kernel copies of the environment strings (may be NULL)
  * @envc:  number of environment strings
  * @out:   receives the initial trap frame (sepc/sp/a0/a1/a2/sstatus)
+ * @image_end:  optional, receives the highest loaded segment end
+ * @stack_base: optional, receives the first page of the user stack
  *
  * Validates the header and every PT_LOAD against @size and USER_TOP,
  * maps the segments page by page with W^X permissions taken from
@@ -35,6 +37,7 @@
 int elf64_load(const void *data, size_t size,
                const char *const argv[], int argc,
                const char *const envp[], int envc,
-               struct trap_frame *out);
+               struct trap_frame *out, uintptr_t *image_end,
+               uintptr_t *stack_base);
 
 #endif /* __ARCH_RISCV64_ELF64_H */

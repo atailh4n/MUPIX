@@ -191,12 +191,14 @@ static int validate(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, size_t size)
 int elf64_load(const void *data, size_t size,
                const char *const argv[], int argc,
                const char *const envp[], int envc,
-               struct trap_frame *out)
+               struct trap_frame *out, uintptr_t *image_end,
+               uintptr_t *stack_base_out)
 {
     const uint8_t *file = data;
     const Elf64_Ehdr *eh = data;
     const Elf64_Phdr *ph;
     phys_addr_t frames[USER_STACK_PAGES];
+    uint64_t highest = 0;
     /*
      * Stack ASLR-lite: shift the 16 KiB stack DOWN by a random number of
      * pages.  Only the stack moves; the executable image stays at its
@@ -246,6 +248,9 @@ int elf64_load(const void *data, size_t size,
 
         seg_start = align_down(p->p_vaddr);
         seg_end = align_up(p->p_vaddr + p->p_memsz);
+
+        if (seg_end > highest)
+            highest = seg_end;
 
         for (uint64_t va = seg_start; va < seg_end; va += PAGE_SIZE)
         {
@@ -348,5 +353,9 @@ int elf64_load(const void *data, size_t size,
     /* Return to U-mode (SPP=0), interrupts enabled after sret (SPIE=1),
      * interrupts off until then (SIE=0), SUM=0. */
     out->sstatus = SSTATUS_SPIE;
+    if (image_end)
+        *image_end = highest;
+    if (stack_base_out)
+        *stack_base_out = stack_base;
     return 0;
 }

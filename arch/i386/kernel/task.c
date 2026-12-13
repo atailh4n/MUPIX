@@ -7,6 +7,8 @@
 #include <arch/idt.h>
 #include <kernel/fs.h>
 #include <kernel/object.h>
+#include <kernel/user_vm.h>
+#include <kernel/vma.h>
 #include <arch/elf32.h>
 #include <kernel/shmem.h>
 #include <kernel/aslr.h>
@@ -201,7 +203,7 @@ void task_exit(int status)
  * enter_user_mode - Transition to Ring 3
  * @entry_point: User-mode address to start execution
  */
-void enter_user_mode(void (*entry_point)(void))
+void enter_user_mode(void (*entry_point)(void), uintptr_t image_end)
 {
     /*
      * The first user process gets its handle table here; exec calls this
@@ -242,6 +244,14 @@ void enter_user_mode(void (*entry_point)(void))
                  PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER);
     }
     uint32_t user_stack_top = stack_base + 4 * 4096 - 8;
+
+    /*
+     * Now that both the image and the stack are mapped, define the
+     * per-process regions: the brk heap above the image, the top-down
+     * mmap area below the stack, and the stack's own VMA.  The old
+     * image's VMAs were released by task_execve() before this call.
+     */
+    user_vm_setup(current, image_end, stack_base, 4);
 
     asm volatile(
         "mov $0x23, %%ax \n"
@@ -306,10 +316,29 @@ int task_fork(struct regs *parent_regs)
         return -1;
     }
 
+    /*
+     * The address space was copied page by page, so the child's mapping
+     * list must mirror the parent's (brk, mmap and stack regions).  Shared
+     * memory nodes are not inherited (vma_clone skips them), exactly like
+     * the old mapping list.
+     */
+    if (vma_clone(parent->vmas, &child->vmas) < 0)
+    {
+        vma_destroy_all(child->vmas);
+        paging_destroy_dir(child->page_dir);
+        kfree(child);
+        return -1;
+    }
+    child->brk_start = parent->brk_start;
+    child->brk_current = parent->brk_current;
+    child->brk_limit = parent->brk_limit;
+    child->mmap_hint = parent->mmap_hint;
+
     // Allocate kernel stack for child
     uint8_t *stack_mem = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
     if (!stack_mem)
     {
+        vma_destroy_all(child->vmas);
         paging_destroy_dir(child->page_dir);
         kfree(child);
         return -1;
@@ -321,6 +350,7 @@ int task_fork(struct regs *parent_regs)
     if (!child_regs)
     {
         kfree(stack_mem);
+        vma_destroy_all(child->vmas);
         paging_destroy_dir(child->page_dir);
         kfree(child);
         return -1;
@@ -343,6 +373,7 @@ int task_fork(struct regs *parent_regs)
         {
             kfree(child_regs);
             kfree(stack_mem);
+            vma_destroy_all(child->vmas);
             paging_destroy_dir(child->page_dir);
             kfree(child);
             return -1;
@@ -356,6 +387,7 @@ int task_fork(struct regs *parent_regs)
             kfree(child_table);
             kfree(child_regs);
             kfree(stack_mem);
+            vma_destroy_all(child->vmas);
             paging_destroy_dir(child->page_dir);
             kfree(child);
             return -1;
@@ -427,7 +459,8 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     paging_switch(new_dir);
 
     void (*entry_point)(void);
-    if (elf_load(elf_data, &entry_point) < 0)
+    uintptr_t image_end = 0;
+    if (elf_load(elf_data, &entry_point, &image_end) < 0)
     {
         console_puts("Failed to load program ELF"); console_putc('\n');
         current->page_dir = old_dir;
@@ -440,7 +473,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     task_release_mappings(current, old_dir);
     paging_destroy_dir(old_dir);
 
-    enter_user_mode(entry_point);
+    enter_user_mode(entry_point, image_end);
 
     return -1;
 }
@@ -473,15 +506,16 @@ void init_wrapper(void)
     }
 
     void (*entry_point)(void);
+    uintptr_t image_end = 0;
 
-    if (elf_load(elf_data, &entry_point) < 0)
+    if (elf_load(elf_data, &entry_point, &image_end) < 0)
     {
         console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
         while (1)
             task_yield();
     }
 
-    enter_user_mode(entry_point);
+    enter_user_mode(entry_point, image_end);
 }
 
 /* Boot hook called by kernel_main(): spawn init on the i386 kernel. */

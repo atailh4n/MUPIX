@@ -828,6 +828,14 @@ bool paging_user_range_free(uintptr_t addr, size_t len)
     return true;
 }
 
+bool paging_user_range_in_bounds(uintptr_t addr, size_t len)
+{
+    if (len == 0)
+        return true;
+
+    return addr < USER_TOP && len <= (size_t)(USER_TOP - addr);
+}
+
 void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len)
 {
     if (len == 0)
@@ -853,6 +861,102 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len)
 
         if (l0[L0_INDEX(page)] & PTE_V)
             l0[L0_INDEX(page)] = 0;
+    }
+
+    tlb_flush();
+}
+
+/*
+ * The unmapping walk again, but handing every present leaf frame back to
+ * the PMM.  Anonymous mappings only: shm frames belong to their object.
+ */
+void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
+                                  size_t len)
+{
+    if (len == 0)
+        return;
+
+    uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t end = vaddr + len;
+
+    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    {
+        const uint64_t e2 = l2[L2_INDEX(page)];
+
+        if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l1 = table_at(PTE_PA(e2));
+        const uint64_t e1 = l1[L1_INDEX(page)];
+
+        if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l0 = table_at(PTE_PA(e1));
+        uint64_t e0 = l0[L0_INDEX(page)];
+
+        if (!(e0 & PTE_V))
+            continue;
+
+        pmm_free(PTE_PA(e0));
+        l0[L0_INDEX(page)] = 0;
+    }
+
+    tlb_flush();
+}
+
+/*
+ * Rewrite leaf permissions, keeping the frame address.  A PROT_NONE leaf
+ * must still be a valid leaf (V=1 with R/W/X=0 would be a pointer to the
+ * next level), so it becomes R with U cleared: U-mode faults, S-mode can
+ * still read and free it at teardown.
+ */
+void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
+                         uint32_t prot)
+{
+    if (len == 0)
+        return;
+
+    uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t end = vaddr + len;
+
+    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    {
+        const uint64_t e2 = l2[L2_INDEX(page)];
+
+        if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l1 = table_at(PTE_PA(e2));
+        const uint64_t e1 = l1[L1_INDEX(page)];
+
+        if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+            continue;
+
+        uint64_t *l0 = table_at(PTE_PA(e1));
+        const uint64_t e0 = l0[L0_INDEX(page)];
+
+        if (!(e0 & PTE_V))
+            continue;
+
+        uint64_t flags = PTE_V | PTE_A | PTE_D;
+
+        if (prot == 0)
+        {
+            flags |= PTE_R;
+        }
+        else
+        {
+            flags |= PTE_U;
+            if (prot & 0x1)
+                flags |= PTE_R;
+            if (prot & 0x2)
+                flags |= PTE_R | PTE_W;
+            if (prot & 0x4)
+                flags |= PTE_X;
+        }
+
+        l0[L0_INDEX(page)] = make_pte(PTE_PA(e0), flags);
     }
 
     tlb_flush();

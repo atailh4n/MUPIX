@@ -14,8 +14,9 @@
  * BSS sections.
  */
 
-int elf_load(void *elf_data, void (**entry)(void)) {
+int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end) {
     const Elf32_Ehdr *header = elf_data;
+    uintptr_t highest = 0;
 
     // 1. Basic validation
     if (header->e_ident[0] != 0x7F ||
@@ -65,6 +66,9 @@ int elf_load(void *elf_data, void (**entry)(void)) {
         const uint32_t seg_start = ph[i].p_vaddr & ~0xFFF;
         const uint32_t seg_end = (ph[i].p_vaddr + ph[i].p_memsz + 0xFFF) & ~0xFFF;
 
+        if (seg_end > highest)
+            highest = seg_end;
+
         for (uint32_t page = seg_start; page < seg_end; page += 0x1000) {
             /* paddr 0: vm_map_page allocates a frame through the PMM. */
             if (vm_map_page(page, 0, PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER) < 0) {
@@ -99,5 +103,7 @@ int elf_load(void *elf_data, void (**entry)(void)) {
 
     // 7. Return entry point for execution
     *entry = (void (*)(void))header->e_entry;
+    if (image_end)
+        *image_end = highest;
     return 0;
 }

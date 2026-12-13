@@ -11,7 +11,7 @@
  */
 struct regs;
 struct object_header;
-struct task_mapping;
+struct vma;
 
 /**
  * Scheduler Subsystem - Round Robin Task Scheduling
@@ -114,12 +114,25 @@ typedef struct sched_task
     struct object_handle_table *objects;
 
     /*
-     * Shared-memory mappings of this task (kernel/mm/shmem.c).  Each node
-     * references the shm object, keeping its frames alive while mapped.
-     * Not inherited by fork (mappings belong to one address space) and
-     * released at exec/reap before the directory is destroyed.
+     * Every user mapping of this task (kernel/mm/vma.c): the loaded image,
+     * the stack, the brk heap, anonymous mmap regions and shared-memory
+     * mappings (a node holding an object reference).  One list for all of
+     * them.  It belongs to the task and needs no lock (see vma.h); fork
+     * clones it, exec and reap release it before the directory is
+     * destroyed.
      */
-    struct task_mapping *mappings;
+    struct vma *vmas;
+
+    /*
+     * brk() heap and mmap() bookkeeping, set up by the exec path
+     * (user_vm_setup): the heap grows from @brk_start up to @brk_limit,
+     * the mmap area grows DOWN from @mmap_hint, and @brk_current is the
+     * current program break.  All zero for kernel-only tasks.
+     */
+    uintptr_t brk_start;
+    uintptr_t brk_current;
+    uintptr_t brk_limit;
+    uintptr_t mmap_hint;
 
     /*
      * Effective credentials.  Kernel tasks (the boot task and every

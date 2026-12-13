@@ -180,6 +180,40 @@ bool paging_user_range_ok(uintptr_t addr, size_t len, bool write);
 bool paging_user_range_free(uintptr_t addr, size_t len);
 
 /*
+ * paging_user_range_in_bounds - Check that a user range fits below USER_TOP
+ *
+ * Only the architectural limit is checked; nothing is said about whether
+ * the range is mapped.  Used by mmap/munmap/mprotect.
+ */
+bool paging_user_range_in_bounds(uintptr_t addr, size_t len);
+
+/*
+ * paging_user_unmap_range_free - Clear user PTEs and free their frames
+ * @dir_phys: Sv39 root, or 0 for the kernel root
+ * @vaddr: page-aligned start
+ * @len: number of bytes
+ *
+ * Like paging_user_unmap_range() but every present leaf frame is returned
+ * to the PMM.  Only for anonymous mappings; never for shm-backed pages.
+ */
+void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
+                                  size_t len);
+
+/*
+ * paging_user_protect - Rewrite leaf permissions
+ * @dir_phys: Sv39 root, or 0 for the kernel root
+ * @vaddr: page-aligned start
+ * @len: number of bytes
+ * @prot: bit 0 read, bit 1 write, bit 2 exec (the user PROT_* values)
+ *
+ * Preserves the frame address.  PROT_NONE becomes a valid read-only leaf
+ * with U cleared: U-mode faults, S-mode can still free the frame at
+ * teardown.  Flushes the TLB.
+ */
+void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
+                         uint32_t prot);
+
+/*
  * paging_user_unmap_range - Clear user PTEs for [vaddr, vaddr+len)
  * @dir_phys: Sv39 root, or 0 for the kernel root
  *

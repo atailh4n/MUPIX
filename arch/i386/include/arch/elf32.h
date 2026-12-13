@@ -47,6 +47,6 @@ typedef struct {
 #define PF_W 0x2
 #define PF_R 0x4
 
-int elf_load(void *elf_data, void (**entry)(void));
+int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end);
 
 #endif

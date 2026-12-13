@@ -81,6 +81,18 @@
  * range for the whole (capped) length.
  */
 #define SYS_GETRANDOM       37
+/*
+ * 38 brk(addr)                       -> new break (addr == 0 queries)
+ * 39 mmap(addr, len, prot, flags, fd, offset) -> address or -errno
+ * 40 munmap(addr, len)               -> 0 or -errno
+ * 41 mprotect(addr, len, prot)       -> 0 or -errno
+ *
+ * Anonymous private mappings only; see sdk/ABI.md section 7.
+ */
+#define SYS_BRK             38
+#define SYS_MMAP            39
+#define SYS_MUNMAP          40
+#define SYS_MPROTECT        41
 
 /** Syscall handler: six machine-word arguments, machine-word result. */
 typedef intptr_t (*syscall_fn_t)(uintptr_t a0, uintptr_t a1, uintptr_t a2,

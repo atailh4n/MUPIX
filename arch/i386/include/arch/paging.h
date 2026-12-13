@@ -104,6 +104,46 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write);
 bool paging_user_range_free(uint32_t addr, size_t len);
 
 /**
+ * paging_user_range_in_bounds - Check that a user range fits in user space
+ * @addr: user virtual address
+ * @len: number of bytes
+ *
+ * Only the architectural limit is checked (the whole range must stay below
+ * KERNEL_VIRT_BASE); nothing is said about whether it is mapped.  Used by
+ * mmap/munmap/mprotect to reject impossible addresses.
+ */
+bool paging_user_range_in_bounds(uintptr_t addr, size_t len);
+
+/**
+ * paging_user_unmap_range_free - Clear user PTEs and free their frames
+ * @dir_phys: address space, or 0 for the kernel directory
+ * @vaddr: page-aligned start
+ * @len: number of bytes
+ *
+ * Like paging_user_unmap_range() but every present leaf frame is returned
+ * to the PMM.  Used for anonymous mappings (munmap, brk shrink).  Never use
+ * it on shm-backed pages: those frames belong to the shared object.
+ */
+void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
+                                  size_t len);
+
+/**
+ * paging_user_protect - Rewrite the permission bits of a user range
+ * @dir_phys: address space, or 0 for the kernel directory
+ * @vaddr: page-aligned start
+ * @len: number of bytes
+ * @prot: bit 0 read, bit 1 write, bit 2 exec (the user PROT_* values)
+ *
+ * Only present leaf PTEs are changed; their frame address is preserved.
+ * i386 has no NX bit, so execute permission is implicit.  PROT_NONE is
+ * expressed by clearing the PTE's user bit (the page stays present so the
+ * frame is still reachable at teardown): ring 3 faults, the kernel does
+ * not.  The TLB is invalidated for the pages when @dir_phys is active.
+ */
+void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
+                         uint32_t prot);
+
+/**
  * paging_user_unmap_range - Clear user PTEs for [vaddr, vaddr+len)
  * @dir_phys: address space, or 0 for the kernel directory
  * @vaddr: page-aligned start

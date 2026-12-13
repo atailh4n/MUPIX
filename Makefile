@@ -138,6 +138,8 @@ KERNEL_OBJS = \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
 	kernel/mm/vm.o \
+	kernel/mm/vma.o \
+	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
@@ -167,6 +169,8 @@ KERNEL_OBJS = \
 	kernel/panic.o \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
+	kernel/mm/vma.o \
+	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
@@ -209,7 +213,8 @@ LIBC_USER_OBJS = \
 	$(LIBC_SYSCALL) \
 	libc/src/errno.o \
 	libc/src/stdio.o \
-	libc/src/unistd.o
+	libc/src/unistd.o \
+	libc/src/mman.o
 
 # Userspace programs (source-relative)
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem
@@ -504,8 +509,9 @@ SDK_IPC_OBJS = ipc-server ipc-client
 
 sdk:
 	@rm -rf $(SDK_DIR)
-	@mkdir -p $(SDK_DIR)/include $(SDK_DIR)/examples
+	@mkdir -p $(SDK_DIR)/include $(SDK_DIR)/include/sys $(SDK_DIR)/examples
 	@cp libc/include/*.h $(SDK_DIR)/include/
+	@cp libc/include/sys/*.h $(SDK_DIR)/include/sys/
 	@cp sdk/ABI.md sdk/VERSION $(SDK_DIR)/
 	@cp sdk/examples/*.c $(SDK_DIR)/examples/
 	@echo "SDK staged in $(SDK_DIR)"

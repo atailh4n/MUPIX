@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.2** (see `sdk/VERSION`)
+**ABI version: 0.3** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -142,6 +142,10 @@ libc keeps its `< 0` tests.
 | 35 | `shm_unmap` | `shm_unmap` | vaddr | `0` | `-errno` |
 | 36 | `restrict` | `cap_restrict` | fd, mask | new handle | `-errno` |
 | 37 | `getrandom` | `getrandom` | buf, len | bytes written | `-errno` |
+| 38 | `brk` | `brk`/`sbrk` | addr (0 = query) | new break | never fails; returns the current break |
+| 39 | `mmap` | `mmap` | addr, len, prot, flags, fd, offset | address | `-errno` |
+| 40 | `munmap` | `munmap` | addr, len | `0` | `-errno` |
+| 41 | `mprotect` | `mprotect` | addr, len, prot | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -156,7 +160,9 @@ documented no-op that still returns `0`.
 **4 `fork()`** duplicates the calling process. The parent receives the
 child's pid, the child receives `0`. The child's handle table is a duplicate
 of the parent's (same objects, independent slots), credentials are copied,
-and shared-memory mappings are **not** inherited.
+the VMA list (heap, anonymous mmap, stack) is cloned together with the
+eagerly copied address space, and shared-memory mappings are **not**
+inherited.
 
 **5 `exit(status)`** terminates the caller with an `int` status. The task
 becomes a zombie until its parent reaps it with `wait`. It prints a line to
@@ -236,6 +242,16 @@ cannot.
 sections 6 and 7. **37 `getrandom(buf, len)`** fills `buf` from the kernel
 CSPRNG; `len` is capped at 4096, `len == 0` returns `0`, and the whole
 (capped) range must be writable.
+
+**38 `brk(addr)`** queries (with `0`) or moves the program break. It never
+returns an error: a request outside `[heap_start, heap_limit]` leaves the
+break unchanged, POSIX style. Growing maps fresh zeroed writable pages;
+shrinking unmaps and frees them. Returns the resulting break (not
+necessarily page-aligned).
+
+**39 `mmap(addr, len, prot, flags, fd, offset)`** maps anonymous private
+memory; **40 `munmap`** and **41 `mprotect`** operate on the result. See
+section 7.1.
 
 ---
 
@@ -418,8 +434,8 @@ Implemented in `kernel/mm/shmem.c`.
   * `flags` bit 0 (`SHM_WRITABLE`) requests a writable mapping; a read-only
     mapping needs `ACCESS_READ`, a writable one `ACCESS_WRITE` too.
   * Other flag bits are currently ignored. **EXPERIMENTAL**.
-  * The mapping is recorded per task and holds one reference on the
-    object.
+  * The mapping is recorded in the task's VMA list (`kernel/mm/vma.c`) as a
+    node holding one reference on the object.
 * `shm_unmap(vaddr)` (35): removes **this task's** mapping at exactly
   `vaddr`, clears the PTEs and drops the reference. A second unmap (or an
   address that was never mapped by this task) fails with `-EINVAL`.
@@ -436,7 +452,64 @@ Implemented in `kernel/mm/shmem.c`.
 * There is no syscall to query an object's size: the size is out-of-band
   (typically sent as one of the four IPC words). **UNSPECIFIED** beyond the
   creator's knowledge.
-* There is no anonymous `mmap`: the caller chooses the address.
+
+### 7.1 Anonymous memory: brk, mmap, munmap, mprotect
+
+Implemented in `kernel/mm/user_vm.c` over the per-task VMA list
+(`kernel/mm/vma.c`). At `exec` the kernel defines three regions:
+
+* the **heap**: starts at the first page above the loaded image
+  (`heap_start`) and is capped at 64 MiB or one MiB below the stack,
+  whichever is lower (`heap_limit`);
+* the **mmap area**: grows **down** from the bottom of the user stack;
+* the **stack** itself, recorded as a VMA.
+
+`brk(addr)` (38) moves the break inside `[heap_start, heap_limit]`.
+Growing allocates zeroed frames and maps them read/write; shrinking
+unmaps and frees the pages above the new break. An out-of-range request is
+not an error: the current break is returned unchanged. The libc `sbrk`
+wrapper turns "wanted != got" into `-1` + `ENOMEM`.
+
+`mmap(addr, len, prot, flags, fd, offset)` (39):
+
+* Only `MAP_PRIVATE | MAP_ANONYMOUS` is supported. `MAP_SHARED` and
+  unknown flag bits fail with `-EINVAL`; a non-negative `fd`
+  (file-backed) fails with `-ENODEV`; a non-zero `offset` fails with
+  `-EINVAL`.
+* `len` is rounded up to a page and must be non-zero.
+* `MAP_FIXED` honors `addr`, which must be page-aligned, in user space and
+  entirely free; otherwise the call fails with `-EINVAL`.
+* Without `MAP_FIXED` the address argument is ignored and the region is
+  placed top-down from the current mmap hint.
+* `PROT_READ/WRITE/EXEC/NONE` are honored exactly. Every frame is zeroed
+  before it becomes user-visible, so a mapping never exposes stale data.
+* Returns the address, or a negative errno (`-EINVAL`, `-ENODEV`,
+  `-ENOMEM`).
+
+`munmap(addr, len)` (40) removes or splits the VMAs covering the range,
+unmaps the pages, frees anonymous frames and drops shared-memory object
+references. Unmapping an unmapped range succeeds (POSIX). A range that
+would only partially cover a shared-memory mapping fails with `-EINVAL`
+(a shm node owns exactly one object reference and cannot be split).
+
+`mprotect(addr, len, prot)` (41) requires the range to be fully covered by
+VMAs (splitting at the edges as needed) and rewrites the page permissions.
+A gap or a partial shared-memory range fails with `-EINVAL`.
+
+**W^X policy.** The kernel and its own mappings are W^X, but an anonymous
+user mapping may request `PROT_WRITE | PROT_EXEC` explicitly: a JIT (tcc)
+needs it, and the user owns the mapping. This is a deliberate user-space
+exception. File-backed mappings, when they exist, will never be W+X.
+Mappings are always user-accessible unless `PROT_NONE` is requested.
+`PROT_NONE` is implemented with a present page whose user bit is cleared
+(there is no NX bit on i386): user access faults, the kernel can still free
+the frame at teardown.
+
+Inheritance: `fork` clones the VMA list together with the eagerly copied
+address space, so the child sees the parent's heap, mmap and stack regions
+(and its own copy of their data). Shared-memory mappings are the exception:
+they are not inherited, exactly as before. `exec` replaces the whole list,
+and reap releases it.
 
 ---
 
@@ -498,8 +571,9 @@ work. The initrd is intrinsically read-only.
   idle/boot tasks also consume pids. `getpid` returns 0 only when there is
   no current task. Each child records its parent's pid.
 * **Address space**: each user task has a private page directory; the
-  kernel half is shared. `exec` builds a new address space and releases the
-  old one.
+  kernel half is shared. Per-task regions (image, stack, brk heap,
+  anonymous mmap, shm mappings) are tracked in one VMA list. `exec` builds
+  a new address space and releases the old one.
 * **Stacks**: the user stack is set up by the ELF loader (i386: 4 pages
   just below the user/kernel boundary, with a small random offset;
   riscv64: 16 KiB just below `USER_TOP`). The **kernel stack** (8 pages,
@@ -593,7 +667,7 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..37 and their argument order; number 0 is invalid;
+* Syscall numbers 1..41 and their argument order; number 0 is invalid;
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
@@ -623,6 +697,10 @@ may change at any time.
 * Limits of `execve` argv/envp on riscv64 and the i386 "argv ignored"
   behavior.
 * `read` (11) input behavior on platforms without a console input driver.
+* The exact address `mmap` picks without `MAP_FIXED` (top-down from the
+  stack), the 64 MiB heap cap and the one-MiB stack guard.
+* The `PROT_NONE` encoding (a present page with the user bit cleared) and
+  the practical effect that i386 cannot make a page non-executable.
 
 ### 12.3 UNSPECIFIED
 
@@ -726,6 +804,7 @@ so the staging directory contains exactly those nine headers. Arch headers
 | fd layer | `kernel/include/kernel/fd.h`, `kernel/fs/fd.c` |
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
+| VMAs, brk/mmap | `kernel/include/kernel/vma.h`, `kernel/mm/vma.c`, `kernel/include/kernel/user_vm.h`, `kernel/mm/user_vm.c` |
 | VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |
 | credentials, PIDs, process state | `kernel/include/kernel/sched.h`, `kernel/mm/sched.c` |
 | public headers | `libc/include/*.h` |

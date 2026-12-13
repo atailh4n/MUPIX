@@ -14,6 +14,10 @@
  * or by task_release_mappings() at exec/reap.  The frames themselves are
  * freed by the object's destroy callback, i.e. when the last handle AND
  * the last mapping are gone.
+ *
+ * Mappings live in the task's single VMA list (kernel/include/kernel/vma.h)
+ * as nodes of kind VMA_KIND_SHM carrying the object pointer.  There is no
+ * separate mapping list any more.
  */
 
 struct sched_task;
@@ -23,20 +27,6 @@ struct sched_task;
 
 /* shm_map() flags: bit 0 makes the mapping writable. */
 #define SHM_MAP_WRITABLE 1u
-
-/*
- * One mapping of a shm object in one task's address space.  Nodes are
- * owned by the task and only touched by it (map/unmap) or after it has
- * stopped running (release at reap/exec), so no lock is needed.
- */
-typedef struct task_mapping
-{
-    struct object_header *object; /* referenced shm object */
-    uintptr_t vaddr;              /* page-aligned user base */
-    uint32_t pages;
-    uint8_t writable;
-    struct task_mapping *next;
-} task_mapping_t;
 
 /**
  * shm_create - Allocate a shared-memory object and install a handle
@@ -52,7 +42,7 @@ int shm_create(size_t size);
  *
  * @vaddr must be page aligned and every page must be unmapped.  Mapping
  * READ needs OBJECT_ACCESS_READ; a writable mapping needs WRITE too.
- * Takes one reference on the object, recorded in the task's mapping list.
+ * Takes one reference on the object, recorded in the task's VMA list.
  * Returns 0 or -1.
  */
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags);
@@ -67,15 +57,28 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags);
  */
 int shm_unmap(uintptr_t vaddr);
 
+struct object_header;
+
+/**
+ * shm_mapping_release - Drop one mapping reference on a shm object
+ * @object: object referenced by a VMA_KIND_SHM node
+ *
+ * Decrements the object's mapping count (when it is a shm object) and
+ * dereferences it.  Used by munmap and by task_release_mappings().
+ */
+void shm_mapping_release(struct object_header *object);
+
 /**
  * task_release_mappings - Drop every mapping of @task before its
  *                          address space @dir_phys is destroyed
  *
  * Must run BEFORE paging_destroy_dir(): otherwise the directory teardown
  * would pmm_free the shm frames through their still-present user PTEs and
- * corrupt the shared object.  Clears the PTEs in @dir_phys (which need not
- * be the active directory), dereferences each object and frees the nodes.
- * Called from exec (old directory) and from the reaper (zombie directory).
+ * corrupt the shared object.  Clears the shm PTEs in @dir_phys (which need
+ * not be the active directory), dereferences each shm object and frees all
+ * VMA nodes.  Anonymous/heap/stack PTEs are left in place so that
+ * paging_destroy_dir() frees their frames.  Called from exec (old
+ * directory) and from the reaper (zombie directory).
  */
 void task_release_mappings(struct sched_task *task, phys_addr_t dir_phys);
 

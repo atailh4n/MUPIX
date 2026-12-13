@@ -5,6 +5,7 @@
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
+#include <kernel/vma.h>
 
 #include <arch/memlayout.h>
 #include <arch/paging.h>
@@ -20,20 +21,20 @@
  *
  * REFERENCES
  *   - one per handle (object manager),
- *   - one per user mapping (task_mapping_t in the task's list).
+ *   - one per user mapping (a VMA_KIND_SHM node in the task's VMA list).
  * A handle closed while its pages are mapped therefore does NOT destroy
  * the object: the mapping reference keeps the frames alive until
  * shm_unmap() (or exec/reap) drops it.
  *
  * MAPPING LIFETIME
- *   shm_map() records { object, vaddr, pages, writable } in the current
- *   task.  shm_unmap() clears the PTEs, drops the reference and frees the
- *   node.  task_release_mappings() does the same for every node and is
- *   called at exec and at reap BEFORE paging_destroy_dir(), because the
- *   directory teardown would otherwise pmm_free the shm frames through
- *   their still-present PTEs (double free).
+ *   shm_map() records the mapping as a VMA node.  shm_unmap() clears the
+ *   PTEs, drops the reference and frees the node.  task_release_mappings()
+ *   does the same for every shm node and is called at exec and at reap
+ *   BEFORE paging_destroy_dir(), because the directory teardown would
+ *   otherwise pmm_free the shm frames through their still-present PTEs
+ *   (double free).
  *
- * The mapping list is per task and only touched by that task, or after it
+ * The VMA list is per task and only touched by that task, or after it
  * has stopped running (reap), so it needs no lock.  The body's mappings
  * counter is atomic because several tasks may map the same object.
  */
@@ -156,7 +157,6 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
     uint32_t access = OBJECT_ACCESS_READ;
     object_header_t *object;
     shm_body_t *shm;
-    task_mapping_t *node;
     size_t len;
 
     if (!self)
@@ -186,8 +186,8 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
     if (!paging_user_range_free(vaddr, len))
         return -1;
 
-    node = kmalloc(sizeof(*node));
-    if (!node)
+    /* One VMA per shm mapping: no overlap with any existing mapping. */
+    if (vma_find_overlap(self->vmas, vaddr, vaddr + len))
         return -1;
 
     for (uint32_t i = 0; i < shm->pages; i++)
@@ -206,84 +206,99 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
     }
 
     object_reference(object);
+    if (vma_add(&self->vmas, vaddr, vaddr + len,
+                VMA_PROT_READ | (writable ? VMA_PROT_WRITE : 0),
+                flags, VMA_KIND_SHM, object) < 0)
+    {
+        paging_user_unmap_range(paging_current_dir_phys(), vaddr, len);
+        object_dereference(object);
+        return -1;
+    }
+
     __atomic_add_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
-
-    node->object = object;
-    node->vaddr = vaddr;
-    node->pages = shm->pages;
-    node->writable = (uint8_t)writable;
-    node->next = self->mappings;
-    self->mappings = node;
-
     return 0;
 }
 
 int shm_unmap(uintptr_t vaddr)
 {
     sched_task_t *self = sched_get_current();
-    task_mapping_t **pp;
-    task_mapping_t *node;
+    vma_t *node;
+    vma_t *removed = NULL;
+    shm_body_t *shm;
+    uintptr_t end;
 
     if (!self)
         return -1;
 
-    pp = &self->mappings;
-    while (*pp && (*pp)->vaddr != vaddr)
-        pp = &(*pp)->next;
-
-    node = *pp;
-    if (!node)
+    node = vma_find(self->vmas, vaddr);
+    if (!node || node->start != vaddr || node->kind != VMA_KIND_SHM ||
+        !node->object)
         return -1; /* no such mapping (also a double unmap) */
 
-    *pp = node->next;
+    end = node->end;
 
-    paging_user_unmap_range(paging_current_dir_phys(), vaddr,
-                            (size_t)node->pages * SHM_PAGE_SIZE);
+    if (vma_remove_range(&self->vmas, vaddr, end, &removed) < 0)
+        return -1;
 
-    if (node->object && node->object->type == &shm_object_type)
+    paging_user_unmap_range(paging_current_dir_phys(), vaddr, end - vaddr);
+
+    shm = object_body(node->object);
+    if (shm)
+        __atomic_sub_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
+
+    object_dereference(node->object);
+
+    vma_destroy_all(removed);
+    return 0;
+}
+
+void shm_mapping_release(object_header_t *object)
+{
+    if (!object)
+        return;
+
+    if (object->type == &shm_object_type)
     {
-        shm_body_t *shm = object_body(node->object);
+        shm_body_t *shm = object_body(object);
 
         if (shm)
             __atomic_sub_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
     }
 
-    object_dereference(node->object);
-    kfree(node);
-    return 0;
+    object_dereference(object);
 }
 
 void task_release_mappings(sched_task_t *task, phys_addr_t dir_phys)
 {
-    task_mapping_t *node;
+    vma_t *node;
 
     if (!task)
         return;
 
-    node = task->mappings;
-    task->mappings = NULL;
+    node = task->vmas;
+    task->vmas = NULL;
 
     while (node)
     {
-        task_mapping_t *next = node->next;
+        vma_t *next = node->next;
 
-        /*
-         * Clear the PTEs first.  @dir_phys is the address space being
-         * torn down and need not be active (reap runs in the parent).
-         */
-        paging_user_unmap_range(dir_phys, node->vaddr,
-                                (size_t)node->pages * SHM_PAGE_SIZE);
-
-        if (node->object && node->object->type == &shm_object_type)
+        if (node->object)
         {
-            shm_body_t *shm = object_body(node->object);
-
-            if (shm)
-                __atomic_sub_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
+            /*
+             * Clear the PTEs first.  @dir_phys is the address space being
+             * torn down and need not be active (reap runs in the parent).
+             */
+            paging_user_unmap_range(dir_phys, node->start,
+                                    node->end - node->start);
+            shm_mapping_release(node->object);
         }
+        /*
+         * Anonymous, heap and stack nodes keep their PTEs: the following
+         * paging_destroy_dir() frees those frames through them.
+         */
 
-        object_dereference(node->object);
         kfree(node);
         node = next;
     }
 }
+

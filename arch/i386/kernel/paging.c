@@ -162,6 +162,14 @@ bool paging_user_range_free(uint32_t addr, size_t len)
     return true;
 }
 
+bool paging_user_range_in_bounds(uint32_t addr, size_t len)
+{
+    if (len == 0)
+        return true;
+
+    return addr < KERNEL_VIRT_BASE && len <= (size_t)(KERNEL_VIRT_BASE - addr);
+}
+
 void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
 {
     if (len == 0)
@@ -194,6 +202,92 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
         {
             asm volatile("invlpg (%0)" ::"r"(page) : "memory");
         }
+    }
+}
+
+/*
+ * Same walk as paging_user_unmap_range(), but the frame behind each present
+ * leaf is returned to the PMM.  Only anonymous mappings may use this.
+ */
+void paging_user_unmap_range_free(phys_addr_t dir_phys, uint32_t vaddr,
+                                  size_t len)
+{
+    if (len == 0)
+        return;
+
+    uint32_t *dir = (dir_phys == 0) ? paging_current_dir()
+                                   : (uint32_t *)phys_to_virt(dir_phys);
+    if (dir == NULL)
+        return;
+
+    const bool active = (dir == paging_current_dir());
+    const uint32_t end = vaddr + (uint32_t)len;
+
+    for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
+    {
+        const uint32_t pde = dir[page >> 22];
+
+        if (!(pde & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        const uint32_t index = (page >> 12) & 0x3FF;
+
+        if (!(pt[index] & PAGING_PAGE_PRESENT))
+            continue;
+
+        pmm_free(pt[index] & ~0xFFFu);
+        pt[index] = 0;
+
+        if (active)
+            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+    }
+}
+
+/*
+ * Rewrite leaf permissions.  The frame address is preserved and only the
+ * PRESENT/USER/RW bits are rebuilt, so a PROT_NONE page stays present with
+ * U=0: ring 3 faults on it while paging_destroy_dir() can still free it.
+ */
+void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
+                         uint32_t prot)
+{
+    if (len == 0)
+        return;
+
+    uint32_t *dir = (dir_phys == 0) ? paging_current_dir()
+                                   : (uint32_t *)phys_to_virt(dir_phys);
+    if (dir == NULL)
+        return;
+
+    const bool active = (dir == paging_current_dir());
+    const uint32_t end = vaddr + (uint32_t)len;
+
+    for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
+    {
+        const uint32_t pde = dir[page >> 22];
+
+        if (!(pde & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        const uint32_t index = (page >> 12) & 0x3FF;
+
+        if (!(pt[index] & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t flags = PAGING_PAGE_PRESENT;
+        if (prot != 0)
+        {
+            flags |= PAGING_PAGE_USER;
+            if (prot & 0x2)
+                flags |= PAGING_PAGE_RW;
+        }
+
+        pt[index] = (pt[index] & ~0xFFFu) | flags;
+
+        if (active)
+            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
     }
 }
 

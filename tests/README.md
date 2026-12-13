@@ -28,6 +28,7 @@ change breaks a test:
 | `test_fdt` | `tests/test_fdt.c` + `kernel/fdt/fdt.c` | Real code (pure parser, hand-built device-tree blobs). |
 | `test_random` | `tests/test_random.c` + `kernel/random/random.c` | Real code (arch entropy hook and kernel symbols stubbed). |
 | `test_errno` | `tests/test_errno.c` + `kernel/syscall/errno.c` | Real code (pure subsystem-status to errno mappings; no arch code linked). |
+| `test_vma` | `tests/test_vma.c` + `kernel/mm/vma.c` | Real code (kmalloc/kfree mapped onto the host allocator). |
 
 ## Adding a suite
 
