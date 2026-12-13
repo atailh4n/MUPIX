@@ -4,9 +4,9 @@
 #include <arch/idt.h>
 #include <arch/spinlock.h>
 
-char kbd_buffer[KBD_BUFFER_SIZE];
-int kbd_buffer_head = 0;
-int kbd_buffer_tail = 0;
+static char kbd_buffer[KBD_BUFFER_SIZE];
+static int kbd_buffer_head = 0;
+static int kbd_buffer_tail = 0;
 
 /*
  * The IRQ handler (producer) and a reader on another CPU (sys_read)
@@ -133,18 +133,4 @@ void keyboard_handler(struct regs *r)
     (void)alt_pressed;
 
     kbd_putc(ascii);
-}
-
-int keyboard_has_data(void)
-{
-    uint32_t flags;
-    spin_lock_irqsave(&kbd_lock, &flags);
-    const int has = kbd_buffer_head != kbd_buffer_tail;
-    spin_unlock_irqrestore(&kbd_lock, flags);
-    return has;
-}
-
-char keyboard_read_char(void)
-{
-    return kbd_getchar();
 }

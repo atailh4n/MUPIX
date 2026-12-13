@@ -69,31 +69,6 @@ static struct acpi_table_entry acpi_tables[ACPI_MAX_TABLES];
 static uint32_t acpi_table_count;
 
 /* ------------------------------------------------------------------ */
-/* Small output helpers (console has hex only)                         */
-/* ------------------------------------------------------------------ */
-
-static void acpi_put_dec(uint32_t value)
-{
-    char buf[10];
-    int i = 0;
-
-    if (value == 0)
-    {
-        console_putc('0');
-        return;
-    }
-
-    while (value > 0 && i < (int)sizeof(buf))
-    {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
-/* ------------------------------------------------------------------ */
 /* Page mapping for table reads                                       */
 /* ------------------------------------------------------------------ */
 
@@ -523,11 +498,11 @@ int acpi_init(void)
 
     /* One concise summary line. */
     console_puts("[OK] acpi: rev ");
-    acpi_put_dec(acpi_info.revision);
+    console_putdec(acpi_info.revision);
     console_puts(", ");
     console_puts(root_name);
     console_puts(", ");
-    acpi_put_dec(acpi_info.table_count);
+    console_putdec(acpi_info.table_count);
     console_puts(" tables, S5 ");
     console_puts(acpi_info.s5_supported ? "supported" : "not supported");
     console_puts(", OEM ");

@@ -31,27 +31,6 @@ const struct madt_info *apic_madt_info(void)
     return apic_active ? &apic_madt : 0;
 }
 
-static void apic_put_dec(uint32_t value)
-{
-    char buf[10];
-    int i = 0;
-
-    if (value == 0)
-    {
-        console_putc('0');
-        return;
-    }
-
-    while (value > 0 && i < (int)sizeof(buf))
-    {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
 static void apic_fallback(const char *why)
 {
     console_puts("[--] apic: ");
@@ -125,13 +104,13 @@ void apic_init(void)
     console_puts("[OK] apic: LAPIC @0x");
     console_put_hex(lapic_phys_base());
     console_puts(" id ");
-    apic_put_dec(lapic_id());
+    console_putdec(lapic_id());
     console_puts(", IOAPIC @0x");
     console_put_hex(ioapic_phys_base());
     console_puts(" ");
-    apic_put_dec(ioapic_redir_count());
+    console_putdec(ioapic_redir_count());
     console_puts(" lines, ");
-    apic_put_dec(info.cpu_count);
+    console_putdec(info.cpu_count);
     console_puts(info.cpu_count == 1 ? " CPU" : " CPUs");
     console_puts(", PIC masked\n");
 }

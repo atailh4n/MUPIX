@@ -7,10 +7,11 @@
  * The text buffer is physical 0xB8000, reached through the direct map.
  * The direct map marks the VGA/ROM window uncached (PCD).
  */
-unsigned char *terminal_buffer = (unsigned char *)phys_to_virt(VGA_PHYS);
-unsigned int vga_index = 0;
-int cursor_x = 0;
-int cursor_y = 0;
+static unsigned char *terminal_buffer = (unsigned char *)phys_to_virt(VGA_PHYS);
+static int cursor_x = 0;
+static int cursor_y = 0;
+
+static void update_cursor(int x, int y);
 
 bool vga_mapping_ok(void)
 {
@@ -37,7 +38,6 @@ void vga_clear_screen(void)
     }
     cursor_x = 0;
     cursor_y = 0;
-    vga_index = 0;
     update_cursor(0, 0);
 }
 
@@ -136,7 +136,7 @@ void print_char(const char c, unsigned char color)
     @param chr = Char to print.
     @param color = VGA buffer color.
 */
-void update_cursor(int x, int y)
+static void update_cursor(int x, int y)
 {
     unsigned short pos = y * 80 + x;
 

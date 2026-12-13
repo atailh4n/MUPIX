@@ -135,14 +135,3 @@ void kfree(void *ptr)
 
     spin_unlock_irqrestore(&heap_lock, flags);
 }
-
-/**
- * print_heap_map - Diagnostic dump of heap state
- */
-void print_heap_map(void)
-{
-    kmalloc_block_t *curr = heap_start;
-    // Note: kprint would be used here, but we'll leave it as a placeholder
-    // to avoid depending on tty/vga in this module if possible.
-    (void)curr;
-}

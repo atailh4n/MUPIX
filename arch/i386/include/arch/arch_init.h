@@ -30,11 +30,4 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys);
  */
 void arch_dump_multiboot_info(multiboot_info_t *mbi);
 
-/**
- * @brief Puts the CPU into a low-power state until an interrupt occurs.
- * 
- * This is the standard procedure for the idle task/loop of the architecture.
- */
-void arch_idle(void);
-
 #endif // ARCH_ARCH_INIT_H

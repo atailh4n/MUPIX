@@ -174,11 +174,6 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     kernel_main(&info);
 }
 
-void arch_idle(void)
-{
-    asm volatile("hlt");
-}
-
 /*
  * Entropy hook for the kernel CSPRNG (kernel/random/random.c): the x86
  * timestamp counter is cheap and jittery, which is exactly what the

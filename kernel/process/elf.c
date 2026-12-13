@@ -6,8 +6,6 @@
 #include <arch/memlayout.h>
 #include <arch/paging.h>
 
-#include "arch/vga.h"
-
 /**
  * ELF Executable Loader
  * 
@@ -68,7 +66,7 @@ int elf_load(void *elf_data, void (**entry)(void)) {
         const uint32_t seg_end = (ph[i].p_vaddr + ph[i].p_memsz + 0xFFF) & ~0xFFF;
 
         for (uint32_t page = seg_start; page < seg_end; page += 0x1000) {
-            // Identity mapping for now, but using VM subsystem to abstract allocation
+            /* paddr 0: vm_map_page allocates a frame through the PMM. */
             if (vm_map_page(page, 0, PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER) < 0) {
                 console_puts("ELF: Failed to map page for segment"); console_putc('\n');
                 return -1;

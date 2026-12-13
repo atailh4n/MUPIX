@@ -55,27 +55,6 @@ static uint32_t off_esp;
 static uint32_t off_entry;
 static uint32_t off_index;
 
-static void put_dec(uint32_t value)
-{
-    char buf[10];
-    int i = 0;
-
-    if (value == 0)
-    {
-        console_putc('0');
-        return;
-    }
-
-    while (value > 0 && i < (int)sizeof(buf))
-    {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
 static inline uint32_t read_cr0(void)
 {
     uint32_t v;
@@ -359,7 +338,7 @@ void smp_init(void)
             else
             {
                 console_puts("[--] smp: AP ");
-                put_dec(id);
+                console_putdec(id);
                 console_puts(" did not come online\n");
             }
         }
@@ -382,8 +361,8 @@ void smp_init(void)
     }
 
     console_puts("[OK] smp: ");
-    put_dec(online);
+    console_putdec(online);
     console_puts(online == 1 ? " CPU online (BSP id " : " CPUs online (BSP id ");
-    put_dec(cpus[0].apic_id);
+    console_putdec(cpus[0].apic_id);
     console_puts(")\n");
 }

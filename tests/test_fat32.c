@@ -1,5 +1,5 @@
 /**
- * Host-side tests for the read-only FAT32 core.
+ * Host-side tests for the FAT32 core.
  *
  * These tests compile the REAL kernel/fs/fat32.c (plus the real block
  * layer) and drive it with in-memory fake block devices.  FAT32 images are

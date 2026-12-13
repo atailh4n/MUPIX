@@ -2,7 +2,10 @@
 #define VM_H
 
 #include <stdint.h>
-#include <arch/idt.h>
+
+/* Saved register set from a trap; defined by the architecture
+ * (arch/idt.h on i386).  Only the pointer is passed around here. */
+struct regs;
 
 /**
  * VM Subsystem - Virtual Memory Manager

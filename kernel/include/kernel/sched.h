@@ -82,6 +82,11 @@ typedef struct sched_task
     uint32_t run_time;
 
     void (*entry)(void); // Task entry point
+    /*
+     * Opaque saved user context.  On i386 it is a struct regs
+     * (arch/idt.h); on riscv64 it is a struct trap_frame
+     * (arch/riscv64/include/arch/trap.h).  Only the owning arch reads it.
+     */
     struct regs *user_regs;
     /*
      * Stack pointers are uintptr_t, not uint32_t: a kernel stack on

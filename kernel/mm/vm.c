@@ -2,9 +2,9 @@
 #include "kernel/pmm.h"
 #include <arch/memlayout.h>
 #include <arch/paging.h>
+#include <arch/idt.h>
 #include <kernel/panic.h>
 #include <kernel/sched.h>
-#include <arch/vga.h>
 #include <string.h>
 
 #include "kernel/console.h"
@@ -99,13 +99,9 @@ void vm_handle_fault(struct regs *r)
 
     // Log to serial as VGA will be cleared by panic
     console_puts("\nPAGE FAULT at 0x");
-    // Simple hex to serial without console_put_hex(which might be risky here)
-    char hex[] = "0123456789ABCDEF";
-    for (int i = 28; i >= 0; i -= 4)
-        console_putc(hex[(faulting_address >> i) & 0xF]);
+    console_put_hex(faulting_address);
     console_puts(" - EIP: 0x");
-    for (int i = 28; i >= 0; i -= 4)
-        console_putc(hex[(r->eip >> i) & 0xF]);
+    console_put_hex(r->eip);
     console_puts("\n");
 
     int present = r->err_code & 0x1; // Page present
@@ -117,8 +113,7 @@ void vm_handle_fault(struct regs *r)
         console_puts("Reason: Write access\n");
 
     console_puts("Error code: 0x");
-    for (int i = 28; i >= 0; i -= 4)
-        console_putc(hex[(r->err_code >> i) & 0xF]);
+    console_put_hex(r->err_code);
     console_puts("\n");
 
     /*

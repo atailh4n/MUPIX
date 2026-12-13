@@ -1,3 +1,6 @@
+#ifndef ARCH_I386_SERIAL_H
+#define ARCH_I386_SERIAL_H
+
 #include <stdint.h>
 #include <arch/io.h>
 
@@ -37,3 +40,5 @@ static inline char serial_read_char(void)
         ;
     return (char)inb(COM1);
 }
+
+#endif /* ARCH_I386_SERIAL_H */

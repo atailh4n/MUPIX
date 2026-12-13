@@ -676,27 +676,6 @@ static intptr_t sys_ps(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return 0;
 }
 
-static void meminfo_put_dec(uint32_t value)
-{
-    char buf[10];
-    int i = 0;
-
-    if (value == 0)
-    {
-        console_putc('0');
-        return;
-    }
-
-    while (value > 0 && i < (int)sizeof(buf))
-    {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
 static intptr_t sys_meminfo(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
@@ -709,24 +688,24 @@ static intptr_t sys_meminfo(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     console_puts("\n");
 
     console_puts("Total frames: ");
-    meminfo_put_dec((uint32_t)stats.total_frames);
+    console_putdec((uint32_t)stats.total_frames);
     console_puts("\n");
 
     console_puts("Used frames:  ");
-    meminfo_put_dec((uint32_t)stats.used_frames);
+    console_putdec((uint32_t)stats.used_frames);
     console_puts("\n");
 
     console_puts("Free frames:  ");
-    meminfo_put_dec((uint32_t)stats.free_frames);
+    console_putdec((uint32_t)stats.free_frames);
     console_puts(" (");
-    meminfo_put_dec((uint32_t)((stats.free_frames * PMM_FRAME_SIZE) / 1024));
+    console_putdec((uint32_t)((stats.free_frames * PMM_FRAME_SIZE) / 1024));
     console_puts(" KiB)\n");
 
     /* Only mention the unmanaged tail when there actually is one. */
     if (stats.unmanaged_bytes > 0)
     {
         console_puts("Unmanaged:    ");
-        meminfo_put_dec((uint32_t)(stats.unmanaged_bytes / 1024));
+        console_putdec((uint32_t)(stats.unmanaged_bytes / 1024));
         console_puts(" KiB (above the direct map)\n");
     }
 
