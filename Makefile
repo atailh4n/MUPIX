@@ -113,15 +113,21 @@ KERNEL_OBJS = \
 	libc/src/stdlib.o \
 	libc/src/syscall.o
 else
-# riscv64: generic kernel core only.  vm/object/vfs/fd/elf/user mode are
-# i386-only for now and are deliberately left out.
+# riscv64: generic kernel core plus the object manager, the VFS/fd layer
+# and the two filesystems.  vm/elf/user mode stay i386-only until R6.
 KERNEL_OBJS = \
 	kernel/panic.o \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
 	kernel/mm/sched.o \
+	kernel/object/object.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
+	kernel/fs/mupixfs.o \
+	kernel/fs/fat32.o \
+	kernel/fs/fat32_vfs.o \
+	kernel/fs/vfs.o \
+	kernel/fs/fd.o \
 	libc/src/string.o \
 	libc/src/stdlib.o
 endif
@@ -149,11 +155,29 @@ BUILD_MK   = $(BUILD_DIR)/host/mkmupixfs
 KERNEL_BIN = $(BARCH)/kernel.bin
 INITRD     = $(BARCH)/mupixfs.img
 
+# riscv64 embedded initrd.  The i386 user programs are 32-bit and are not
+# built for riscv64 (R6 adds real riscv64 userland), so the riscv64 initrd
+# is packed from a small set of data files.  The image is embedded in the
+# kernel binary as a const array in .rodata; see arch/riscv64/include/
+# arch/initrd.h and the rules below.
+R64_INITRD_DIR     = $(BARCH)/initrd
+R64_INITRD_HELLO   = $(R64_INITRD_DIR)/hello.txt
+R64_INITRD_LONG    = $(R64_INITRD_DIR)/a-rather-long-file-name-from-the-initrd.txt
+R64_INITRD_PATTERN = $(R64_INITRD_DIR)/pattern.bin
+R64_INITRD_FILES   = $(R64_INITRD_HELLO) $(R64_INITRD_LONG) $(R64_INITRD_PATTERN)
+R64_INITRD_IMG     = $(R64_INITRD_DIR)/mupixfs.img
+R64_INITRD_SRC     = $(BARCH)/embedded_initrd.c
+R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
+
+ifeq ($(ARCH),riscv64)
+BUILD_OBJS += $(R64_INITRD_OBJ)
+endif
+
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 
 # Default target
 ifeq ($(ARCH),riscv64)
-# Bring-up kernel only: no initrd/userspace yet.
+# Bring-up kernel with the embedded initrd; no userspace yet.
 all: $(KERNEL_BIN)
 	@ln -sf $(KERNEL_BIN) kernel.bin
 else
@@ -176,6 +200,41 @@ $(INITRD): $(BUILD_MK) $(BUILD_USER)
 $(BUILD_MK): tools/mkmupixfs.c
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOST_CFLAGS) $< -o $@
+
+# riscv64 initrd payload.  The contents are part of the boot VFS self-test
+# contract (arch/riscv64/kernel/main.c): keep the two in sync.
+$(R64_INITRD_HELLO):
+	@mkdir -p $(dir $@)
+	@printf 'Hello from the embedded MUPIXFS on riscv64\n' > $@
+
+$(R64_INITRD_LONG):
+	@mkdir -p $(dir $@)
+	@printf 'The long name survives MUPIXFS entry packing.\n' > $@
+
+# ~40 KiB deterministic binary pattern: one full 0..255 cycle per 256 bytes.
+# LC_ALL=C keeps awk's %c single-byte for values above 127.
+$(R64_INITRD_PATTERN):
+	@mkdir -p $(dir $@)
+	@LC_ALL=C awk 'BEGIN { for (i = 0; i < 40960; i++) printf "%c", i % 256 }' > $@
+
+$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES)
+	@mkdir -p $(dir $@)
+	$(BUILD_MK) $@ $(R64_INITRD_FILES)
+
+# Embed the image as a const array in a dedicated read-only input section.
+# xxd -i emits the bytes; sed renames the symbols and moves the array into
+# .rodata.embedded_initrd, which the riscv64 linker script folds into
+# .rodata (mapped R, never W).  The base pointer is therefore a kernel
+# virtual address, exactly what mupixfs_init() needs.
+$(R64_INITRD_SRC): $(R64_INITRD_IMG)
+	@mkdir -p $(dir $@)
+	@xxd -i $< | sed \
+		-e 's/^unsigned char .*\[\] =/const unsigned char embedded_initrd[] __attribute__((section(".rodata.embedded_initrd"), aligned(16))) =/' \
+		-e 's/^unsigned int .*_len =/const unsigned int embedded_initrd_len =/' > $@
+
+$(R64_INITRD_OBJ): $(R64_INITRD_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
 
 # Userspace program linking
 $(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) user/user.ld
@@ -310,6 +369,10 @@ disk: $(KERNEL_BIN) $(if $(filter i386,$(ARCH)),$(INITRD))
 	@mkfs.fat -F 32 $(DISK_IMG) >/dev/null
 	@mcopy -i $(DISK_IMG) $(KERNEL_BIN) ::/kernel.bin
 	@if [ "$(ARCH)" = "i386" ]; then mcopy -i $(DISK_IMG) $(INITRD) ::/mupixfs.img; fi
+	@if [ "$(ARCH)" = "riscv64" ]; then \
+		printf 'Hello from FAT32 on virtio-blk\n' > $(BUILD_DIR)/disk_selftest.txt; \
+		mcopy -i $(DISK_IMG) $(BUILD_DIR)/disk_selftest.txt ::/disk.txt; \
+	fi
 	@echo "Created $(DISK_IMG) ($(DISK_MB) MiB, FAT32)"
 
 # i386 uses the ATA disk, riscv64 the virtio-blk device.

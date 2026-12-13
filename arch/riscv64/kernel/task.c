@@ -12,9 +12,10 @@
  * riscv64 kernel-task support.
  *
  * This is the kernel-only subset of the i386 task.c: create a task,
- * bootstrap it on first switch, yield and exit.  There is no user mode,
- * no address space and no handle table on riscv64 yet (R5 adds those),
- * so nothing here touches a trap frame.
+ * bootstrap it on first switch, yield and exit, plus the on-demand
+ * handle table the fd layer needs.  There is no user mode and no address
+ * space on riscv64 yet (R6 adds those), so nothing here touches a trap
+ * frame.
  */
 
 void task_bootstrap(void)
@@ -82,12 +83,26 @@ task_t *task_get_current(void)
 }
 
 /*
- * The generic scheduler's reap path destroys the zombie's handle table.
- * riscv64 has no user mode or handle tables yet, and the path is
- * unreachable without user tasks; this no-op keeps the generic sched.c
- * linkable without pulling the object manager into the build.
+ * task_handle_table - Current task's object handle table, created on demand
+ *
+ * A task gets exactly one table for its lifetime; exec keeps it and only
+ * reap destroys it.  The boot task allocates one lazily the first time
+ * the fd layer runs (the boot VFS self-test), exactly like i386.
  */
-void object_handle_table_destroy(object_handle_table_t *table)
+struct object_handle_table *task_handle_table(void)
 {
-    (void)table;
+    sched_task_t *current = sched_get_current();
+    if (!current)
+        return NULL;
+
+    if (!current->objects)
+    {
+        object_handle_table_t *table = kmalloc(sizeof(*table));
+        if (!table)
+            return NULL;
+        object_handle_table_init(table);
+        current->objects = table;
+    }
+
+    return current->objects;
 }

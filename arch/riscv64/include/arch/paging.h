@@ -82,7 +82,7 @@ uint64_t paging_arena_used_end(void);
 
 /*
  * Address-space switch.  riscv64 has a single kernel address space (no
- * user mode yet), so this is a no-op until R5 introduces per-task
+ * user mode yet), so this is a no-op until R6 introduces per-task
  * directories; the scheduler still calls it so the interface is the same
  * as i386.
  */
@@ -92,8 +92,8 @@ static inline void paging_switch(uintptr_t dir_phys)
 }
 
 /*
- * No user address spaces exist on riscv64 yet, so there is nothing to
- * destroy.  The declaration is needed by the generic scheduler's reap
+ * No user address spaces exist on riscv64 yet (R6), so there is nothing
+ * to destroy.  The declaration is needed by the generic scheduler's reap
  * path, which is unreachable without user tasks.
  */
 static inline void paging_destroy_dir(uintptr_t dir_phys)

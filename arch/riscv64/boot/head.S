@@ -169,6 +169,14 @@ boot_root:
 
     .section .bss
     .balign 16
+/*
+ * 64 KiB: the boot VFS self-test walks a path through vfs_lookup()
+ * (~10 KiB of component/path arrays) and then into FAT32, whose read
+ * path keeps a 4 KiB bounce buffer on the stack.  The i386 task stack is
+ * sized for the same chain (TASK_KERNEL_STACK_SIZE = 32 KiB); the boot
+ * stack here is the only stack before the first task switch, so it gets
+ * double that for headroom.
+ */
 kernel_stack:
-    .space 16384
+    .space 65536
 kernel_stack_top:
