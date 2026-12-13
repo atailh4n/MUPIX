@@ -3,8 +3,22 @@ global _start
 global syscall6
 extern main
 extern exit
+extern getrandom
+extern __stack_chk_guard
 
 _start:
+    ; Seed the stack-protector canary before any protected C function.
+    ; getrandom(void *buf, size_t len): cdecl, len pushed first.
+    mov eax, __stack_chk_guard
+    push dword 4
+    push eax
+    call getrandom
+    add esp, 8
+    ; A zero guard would disable the check; force a non-zero value.
+    cmp dword [__stack_chk_guard], 0
+    jne .guard_ok
+    mov dword [__stack_chk_guard], 0x9e3779b9
+.guard_ok:
     call main
     push eax
     call exit

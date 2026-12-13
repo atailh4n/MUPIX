@@ -116,6 +116,22 @@ bool paging_user_range_free(uint32_t addr, size_t len);
 void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len);
 
 /**
+ * paging_user_clear_write - Make a user range read-only
+ * @vaddr: start address (rounded down to a page)
+ * @len: number of bytes
+ *
+ * Clears the write bit of every present leaf PTE in the range, in the
+ * directory currently loaded in this CPU's CR3, and invalidates the TLB
+ * for each page.  Used by the ELF loader for non-writable PT_LOAD
+ * segments (W^X).
+ *
+ * i386 without PAE has no NX bit: the pages stay executable, only the
+ * write bit is removed.  riscv64 maps final R/W/X permissions directly
+ * from the ELF flags instead.
+ */
+void paging_user_clear_write(uint32_t vaddr, size_t len);
+
+/**
  * paging_kernel_dir_phys - Physical address of the kernel page directory
  */
 phys_addr_t paging_kernel_dir_phys(void);

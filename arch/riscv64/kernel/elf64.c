@@ -5,6 +5,7 @@
 #include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <arch/trap.h>
+#include <kernel/aslr.h>
 #include <kernel/pmm.h>
 
 /*
@@ -157,7 +158,13 @@ static int validate(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, size_t size)
          * every section, so a real program never overlaps. */
         const uint64_t start = align_down(p->p_vaddr);
         const uint64_t end = align_up(p->p_vaddr + p->p_memsz);
-        const uint64_t stack_low = USER_TOP - USER_STACK_PAGES * PAGE_SIZE;
+        /*
+         * The stack is mapped after the segments, shifted down by a
+         * random ASLR offset.  Reserve the whole randomization window
+         * here so no shift can ever overlap a segment.
+         */
+        const uint64_t stack_low = USER_TOP - USER_STACK_PAGES * PAGE_SIZE -
+                                   ASLR_STACK_MAX_OFFSET;
 
         /* The stack is mapped after the segments; an overlap would make
          * map_user_page() panic on a double map. */
@@ -190,8 +197,15 @@ int elf64_load(const void *data, size_t size,
     const Elf64_Ehdr *eh = data;
     const Elf64_Phdr *ph;
     phys_addr_t frames[USER_STACK_PAGES];
-    uint64_t stack_base = USER_TOP - USER_STACK_PAGES * PAGE_SIZE;
-    uint64_t sp = USER_TOP;
+    /*
+     * Stack ASLR-lite: shift the 16 KiB stack DOWN by a random number of
+     * pages.  Only the stack moves; the executable image stays at its
+     * linked address (PIE is future work).  The offset is page aligned,
+     * so the 16-byte-aligned sp below stays 16-byte aligned.
+     */
+    const uint64_t stack_offset = (uint64_t)aslr_stack_offset();
+    uint64_t stack_base = USER_TOP - USER_STACK_PAGES * PAGE_SIZE - stack_offset;
+    uint64_t sp = USER_TOP - stack_offset;
     uint64_t arg_ptrs[MAX_VEC];
     uint64_t env_ptrs[MAX_VEC];
     uint64_t vec[MAX_VEC + 1];

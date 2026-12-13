@@ -1,5 +1,25 @@
 #include "kernel/panic.h"
 #include <kernel/console.h>
+#include <stdint.h>
+
+/*
+ * Stack-protector runtime (kernel link unit).
+ *
+ * The guard is seeded from a timestamp early in the architecture boot
+ * path (arch_init on i386, after the rdtime probe on riscv64).  Until
+ * then it is zero, which makes early canaries inert; see
+ * kernel/include/kernel/stack_chk.h.  The userland provides its own
+ * guard and __stack_chk_fail in libc/src/stack_chk.c, which is never
+ * part of the kernel object list.
+ */
+uintptr_t __stack_chk_guard;
+
+__attribute__((noreturn, no_stack_protector))
+void __stack_chk_fail(void)
+{
+    panic("stack smashing detected");
+    __builtin_unreachable();
+}
 
 /**
  * panic - Unrecoverable kernel error

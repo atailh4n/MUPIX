@@ -21,6 +21,21 @@ _start:
     la      gp, __global_pointer$
     .option pop
 
+    /*
+     * Seed the stack-protector canary before any protected C function:
+     * getrandom(&__stack_chk_guard, sizeof(uintptr_t)).  A zero guard
+     * would disable the check, so force a non-zero value.
+     */
+    la      a0, __stack_chk_guard
+    li      a1, 8
+    call    getrandom
+    la      t0, __stack_chk_guard
+    ld      t1, 0(t0)
+    bnez    t1, .Lguard_ok
+    li      t1, 0x9e3779b9
+    sd      t1, 0(t0)
+.Lguard_ok:
+
     call    main
 
     /* exit(main's return value): number 5 in a7, status in a0. */

@@ -20,6 +20,7 @@
 #include <kernel/sched.h>
 #include <kernel/task.h>
 #include <kernel/random.h>
+#include <kernel/stack_chk.h>
 #include <string.h>
 
 /* Hart that reached riscv64_main; secondary harts are parked in head.S. */
@@ -236,7 +237,14 @@ void arch_start_init(void)
  *   trap -> percpu -> PMM -> kmalloc -> virtio -> scheduler -> timer,
  * then it fills boot_info_t and calls the generic kernel_main() (objects,
  * initrd, mounts, VFS self-test, banner, init task, idle loop).
+ *
+ * It is compiled without the stack protector because it installs the
+ * canary part-way through its own frame: a canary saved at entry (with
+ * the guard still zero) would never match at return.  Everything it
+ * calls before the rdtime probe runs with the initial zero guard, i.e.
+ * unprotected; that is a documented limit of the riscv64 boot path.
  */
+__attribute__((no_stack_protector))
 static void higher_half_main(void)
 {
     /* The direct map was executable during the hand-off only. */
@@ -325,6 +333,16 @@ static void higher_half_main(void)
     timer_enable();
 
     /*
+     * rdtime is now proven usable (timer_init probed it): install the
+     * stack-protector canary.  Functions that ran earlier executed with
+     * the initial zero guard and are documented as unprotected; the
+     * guard is non-zero from here on.
+     */
+    uint64_t now;
+    __asm__ volatile("rdtime %0" : "=r"(now) : : "memory");
+    __stack_chk_guard = stack_chk_mix(now);
+
+    /*
      * Seed the CSPRNG now that rdtime is known to be legal (timer_init
      * probed it), the scheduler tick is running and the PMM is up.  The
      * entropy hook below reads rdtime directly for jitter.
@@ -359,6 +377,12 @@ static void enter_higher_half(void)
         asm volatile("wfi");
 }
 
+/*
+ * The C entry reached from head.S.  It runs before rdtime is known to be
+ * usable, so it is compiled without the stack protector: the guard is
+ * still zero here (see higher_half_main).
+ */
+__attribute__((no_stack_protector))
 void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
 {
     boot_hartid = hartid;

@@ -165,6 +165,7 @@ LIBC_USER_OBJS = \
 	$(LIBC_CRT0) \
 	libc/src/string.o \
 	libc/src/stdlib.o \
+	libc/src/stack_chk.o \
 	$(LIBC_SYSCALL) \
 	libc/src/stdio.o \
 	libc/src/unistd.o

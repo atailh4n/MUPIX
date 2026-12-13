@@ -197,6 +197,43 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
     }
 }
 
+/*
+ * W^X helper for the ELF loader: clear the write bit of the leaf PTEs in
+ * [vaddr, vaddr+len).  The PDE keeps PAGING_PAGE_RW (write permission is
+ * the AND of PDE and PTE), so clearing the PTE is enough to make the page
+ * read-only for ring 3 and ring 0 alike.  Without PAE there is no NX
+ * bit, so the page stays executable: this gives read-only text, not
+ * non-executable data.
+ */
+void paging_user_clear_write(uint32_t vaddr, size_t len)
+{
+    if (len == 0)
+        return;
+
+    uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
+        return;
+
+    const uint32_t end = vaddr + (uint32_t)len;
+
+    for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
+    {
+        const uint32_t pde = dir[page >> 22];
+
+        if (!(pde & PAGING_PAGE_PRESENT))
+            continue;
+
+        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        const uint32_t index = (page >> 12) & 0x3FF;
+
+        if (!(pt[index] & PAGING_PAGE_PRESENT))
+            continue;
+
+        pt[index] &= ~PAGING_PAGE_RW;
+        asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+    }
+}
+
 void paging_init(const boot_memmap_t *memmap)
 {
     const phys_addr_t dir_phys = pmm_alloc();

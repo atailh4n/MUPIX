@@ -22,6 +22,7 @@
 #include <kernel/console.h>
 #include <kernel/block.h>
 #include <kernel/random.h>
+#include <kernel/stack_chk.h>
 #include <string.h>
 
 /**
@@ -35,8 +36,24 @@
  * bootloader hands over is physical and is translated once, here.
  */
 
+/*
+ * The first C entry on i386.  It is compiled without the stack
+ * protector because it installs the canary itself: the guard must be
+ * live before any protected function runs.
+ */
+__attribute__((no_stack_protector))
 void arch_init(unsigned int magic, uint32_t mb_info_phys)
 {
+    /*
+     * FIRST statement: seed the stack-protector canary before any call.
+     * rdtsc is available from reset; both halves are mixed so the guard
+     * is non-zero and unpredictable at boot.
+     */
+    uint32_t tsc_lo, tsc_hi;
+
+    __asm__ volatile("rdtsc" : "=a"(tsc_lo), "=d"(tsc_hi) : : "memory");
+    __stack_chk_guard = stack_chk_mix(((uint64_t)tsc_hi << 32) | tsc_lo);
+
     if (magic != MULTIBOOT_MAGIC)
     {
         panic("arch_init: Wrong MULTIBOOT_MAGIC");

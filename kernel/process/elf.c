@@ -83,9 +83,23 @@ int elf_load(void *elf_data, void (**entry)(void)) {
         if (ph[i].p_memsz > ph[i].p_filesz) {
             memset((uint8_t *)dest + ph[i].p_filesz, 0, ph[i].p_memsz - ph[i].p_filesz);
         }
+
+        /*
+         * 6. W^X: a segment without PF_W becomes read-only.  The copy
+         * above ran with the pages writable; now the PTEs lose their
+         * write bit.
+         *
+         * i386 without PAE has no NX bit, so code is read-only but still
+         * executable, and data is executable too.  riscv64 maps the
+         * final R/W/X permissions directly from p_flags in its ELF64
+         * loader.
+         */
+        if (!(ph[i].p_flags & PF_W)) {
+            paging_user_clear_write(seg_start, seg_end - seg_start);
+        }
     }
 
-    // 6. Return entry point for execution
+    // 7. Return entry point for execution
     *entry = (void (*)(void))header->e_entry;
     return 0;
 }

@@ -9,6 +9,7 @@
 #include <kernel/object.h>
 #include <kernel/elf.h>
 #include <kernel/shmem.h>
+#include <kernel/aslr.h>
 #include <arch/vga.h>
 #include <stdlib.h>
 #include <kernel/console.h>
@@ -221,15 +222,26 @@ void enter_user_mode(void (*entry_point)(void))
         current->kernel_stack_top = kernel_stack_top;
     tss_set_stack(kernel_stack_top);
 
-    // Map user stack: 4 pages = 16KB at 0xBFFFC000–0xBFFFFFFF
+    /*
+     * User stack: 4 pages = 16KB, just below the user/kernel boundary.
+     *
+     * Stack ASLR-lite: shift the whole region DOWN by a random number of
+     * pages (ASLR_STACK_PAGES slots).  Only the stack moves; the
+     * executable image stays at its linked address (PIE is future
+     * work).  The region remains far above any program segment and
+     * below KERNEL_VIRT_BASE.
+     */
+    const uint32_t stack_offset = (uint32_t)aslr_stack_offset();
+    const uint32_t stack_base = 0xBFFFC000u - stack_offset;
+
     for (int i = 0; i < 4; i++) {
         const uint32_t phys = pmm_alloc();
         if (!phys)
             panic("enter_user_mode: no memory for user stack");
-        map_page(0xBFFFC000 + i * 4096, phys,
+        map_page(stack_base + i * 4096, phys,
                  PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER);
     }
-    uint32_t user_stack_top = 0xBFFFFFF8;
+    uint32_t user_stack_top = stack_base + 4 * 4096 - 8;
 
     asm volatile(
         "mov $0x23, %%ax \n"
