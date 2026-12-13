@@ -7,6 +7,8 @@
 #include <arch/paging.h>
 #include <arch/ata.h>
 #include <arch/acpi.h>
+#include <arch/apic.h>
+#include <arch/mmio.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/kmalloc.h>
@@ -55,9 +57,17 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
 
     paging_init(&memmap);
 
+    /*
+     * Reserve the device MMIO window's page tables before any address
+     * space is created: user directories share PDE 768..1023.
+     */
+    mmio_init();
+
     vm_init();
 
     acpi_init();
+
+    apic_init();
 
     kmalloc_init(KMALLOC_DEFAULT_SIZE);
 

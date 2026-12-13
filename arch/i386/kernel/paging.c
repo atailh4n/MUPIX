@@ -18,8 +18,8 @@
  *
  * boot.asm installs a bootstrap directory that identity-maps the first
  * 64 MiB and direct-maps the same range.  paging_init() replaces it with
- * the real directory: usable RAM inside the 1 GiB window plus the first
- * MiB (VGA/ROM uncached).
+ * the real directory: usable RAM inside the direct-map window plus the
+ * first MiB (VGA/ROM uncached).
  */
 
 /*
@@ -128,7 +128,7 @@ void paging_init(const boot_memmap_t *memmap)
     uint32_t *dir = (uint32_t *)phys_to_virt(dir_phys);
     memset(dir, 0, PMM_FRAME_SIZE);
 
-    /* Direct-map every usable region that fits in the 1 GiB window. */
+    /* Direct-map every usable region that fits in the direct-map window. */
     for (size_t i = 0; i < memmap->region_count; i++)
     {
         const boot_mem_region_t *region = &memmap->regions[i];

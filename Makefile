@@ -42,10 +42,15 @@ ARCH_OBJS = \
 	arch/i386/kernel/gdt.o \
 	arch/i386/kernel/idt.o \
 	arch/i386/kernel/paging.o \
+	arch/i386/kernel/mmio.o \
 	arch/i386/kernel/syscall.o \
 	arch/i386/kernel/task.o \
 	arch/i386/acpi/acpi.o \
 	arch/i386/acpi/acpi_aml.o \
+	arch/i386/acpi/acpi_madt.o \
+	arch/i386/apic/apic.o \
+	arch/i386/apic/lapic.o \
+	arch/i386/apic/ioapic.o \
 	arch/i386/drivers/vga.o \
 	arch/i386/drivers/keyboard.o \
 	arch/i386/drivers/ata.o \

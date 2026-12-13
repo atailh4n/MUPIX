@@ -731,9 +731,9 @@ static void sys_meminfo(struct regs *r)
     /* Only mention the unmanaged tail when there actually is one. */
     if (stats.unmanaged_bytes > 0)
     {
-        console_puts("Above 1 GiB:  ");
+        console_puts("Unmanaged:    ");
         meminfo_put_dec((uint32_t)(stats.unmanaged_bytes / 1024));
-        console_puts(" KiB (not managed)\n");
+        console_puts(" KiB (above the direct map)\n");
     }
 
     r->eax = 0;

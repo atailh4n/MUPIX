@@ -13,6 +13,7 @@
 #define PAGING_PAGE_PRESENT 0x1
 #define PAGING_PAGE_RW      0x2
 #define PAGING_PAGE_USER    0x4
+#define PAGING_PAGE_PWT     0x8
 #define PAGING_PAGE_PCD     0x10
 
 /*
@@ -24,8 +25,8 @@ extern uint32_t *kernel_page_dir;
 
 /**
  * paging_init - Build and install the kernel page directory
- * @memmap: Boot memory map; every usable region in the 1 GiB window is
- *          direct-mapped at KERNEL_VIRT_BASE, plus the first MiB with
+ * @memmap: Boot memory map; every usable region below DIRECT_MAP_LIMIT
+ *          is direct-mapped at KERNEL_VIRT_BASE, plus the first MiB with
  *          the VGA/ROM window uncached.
  *
  * Replaces the bootstrap directory installed by boot.asm.  Must run

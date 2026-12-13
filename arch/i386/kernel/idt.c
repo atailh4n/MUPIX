@@ -1,5 +1,7 @@
 #include <arch/idt.h>
 #include <arch/io.h>
+#include <arch/apic.h>
+#include <arch/lapic.h>
 #include <kernel/kmsg.h>
 #include <arch/vga.h>
 #include <arch/keyboard.h>
@@ -95,6 +97,13 @@ extern void keyboard_handler(struct regs *r);
 
 void interrupt_handler(struct regs *r)
 {
+    /*
+     * Spurious LAPIC interrupt: the in-service bit was never set, so it
+     * must NOT be EOI'd (Intel SDM Vol. 3, "Spurious Interrupt").
+     */
+    if (r->int_no == LAPIC_SPURIOUS_VECTOR)
+        return;
+
     if (r->int_no == 14)
     {
         vm_handle_fault(r);
@@ -121,9 +130,21 @@ void interrupt_handler(struct regs *r)
                 break;
         }
 
-        if (r->int_no >= 40)
-            outb(PIC2_CMD, PIC_EOI);
-        
-        outb(PIC1_CMD, PIC_EOI);
+        /*
+         * Announce the end of the interrupt to whichever controller
+         * delivered it.  The APIC path uses the LAPIC EOI; the 8259 path
+         * is only taken when apic_init() left the PIC in charge.
+         */
+        if (apic_enabled())
+        {
+            lapic_eoi();
+        }
+        else
+        {
+            if (r->int_no >= 40)
+                outb(PIC2_CMD, PIC_EOI);
+
+            outb(PIC1_CMD, PIC_EOI);
+        }
     }
 }

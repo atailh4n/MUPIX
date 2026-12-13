@@ -1,0 +1,20 @@
+#ifndef ARCH_APIC_H
+#define ARCH_APIC_H
+
+#include <stdbool.h>
+
+/**
+ * APIC bring-up (i386, BSP only)
+ *
+ * apic_init() parses the MADT, brings up the local APIC, routes the ISA
+ * IRQs through the I/O APIC and silences the 8259.  When anything is
+ * missing it leaves the 8259 path untouched and reports it.
+ */
+
+/** apic_init - Bring up LAPIC + IOAPIC on the BSP, or stay on the 8259. */
+void apic_init(void);
+
+/** apic_enabled - true when interrupts are delivered through the APIC. */
+bool apic_enabled(void);
+
+#endif // ARCH_APIC_H

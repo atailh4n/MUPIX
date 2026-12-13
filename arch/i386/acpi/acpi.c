@@ -15,7 +15,7 @@
  * Table pages may live in reserved/ACPI-reclaim memory that the direct map
  * does not cover (paging_init maps usable RAM plus the first MiB only).
  * Every read therefore goes through acpi_map(), which either fills in the
- * direct-map PTE or, for tables at or above the 1 GiB window, maps the
+ * direct-map PTE or, for tables above the direct-map limit, maps the
  * pages into a temporary kernel-only window below KERNEL_VIRT_BASE.
  */
 
@@ -24,7 +24,7 @@
 #define ACPI_MAX_TABLES     32
 
 /*
- * Temporary kernel-only window for tables above the 1 GiB direct map.
+ * Temporary kernel-only window for tables above the direct map.
  * 0xBF000000 is in the user half but far above user programs (0x400000)
  * and below the user stack (0xBFFFC000), and it is only used from kernel
  * code.  One 4 MiB PDE covers the whole 1 MiB table bound.

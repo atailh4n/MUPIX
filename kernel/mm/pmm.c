@@ -11,7 +11,7 @@
  * 1 for "used/reserved" and 0 for "free/allocatable".
  *
  * The bitmap is a static array in .bss: PMM_BOOTSTRAP_SIZE bytes cover
- * the whole 1 GiB direct-map window (32 KiB), so it never needs to be
+ * the whole direct-map window (32 KiB), so it never needs to be
  * relocated. Frames the kernel cannot reach through the direct map are
  * not managed at all: total_pages is clamped to DIRECT_MAP_LIMIT.
  *
@@ -300,14 +300,16 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
 
     /*
      * The kernel can only dereference physical memory through the direct
-     * map, which covers the first GiB. Anything above it is not managed:
-     * handing out such frames would fault on first use.
+     * map, which covers DIRECT_MAP_LIMIT bytes. Anything above it is not
+     * managed: handing out such frames would fault on first use.
      */
     if (max_phys_addr > DIRECT_MAP_LIMIT) {
         unmanaged_bytes = max_phys_addr - DIRECT_MAP_LIMIT;
         max_phys_addr = DIRECT_MAP_LIMIT;
 
-        console_puts("[PMM] RAM above the 1 GiB direct-map window ignored: ");
+        console_puts("[PMM] RAM above the direct-map limit (0x");
+        console_put_hex((uint32_t)DIRECT_MAP_LIMIT);
+        console_puts(") is unmanaged: ");
         console_put_hex((uint32_t)unmanaged_bytes);
         console_puts(" bytes\n");
     }

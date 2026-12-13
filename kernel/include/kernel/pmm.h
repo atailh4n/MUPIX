@@ -15,7 +15,7 @@
  * modules, which is far beyond what the initrd needs.
  */
 #define PMM_MAX_RESERVED   64
-/* Covers the whole 1 GiB direct-map window (1 bit per 4 KiB frame). */
+/* Covers the whole direct-map window (1 bit per 4 KiB frame). */
 #define PMM_BOOTSTRAP_SIZE 1024*32
 
 /**
@@ -70,8 +70,8 @@ typedef struct pmm_stats {
  * 
  * Parses the Multiboot memory map, reserves the kernel, bootloader data
  * and mmap gaps, and pre-allocates a small frame pool for early page
- * tables. RAM above the 1 GiB direct-map window is not managed and is
- * reported.
+ * tables. RAM above the direct-map limit (DIRECT_MAP_LIMIT) is not
+ * managed and is reported.
  */
 void pmm_init(const boot_memmap_t *pmm_mmap);
 
