@@ -102,11 +102,12 @@ echo "  Building test_fb..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -idirafter libc/include \
 	tests/test_fb.c kernel/drivers/fb.c libc/src/font8x8.c -o "$BUILD_DIR/test_fb"
 
-# Test 19: PCI helpers (header-only pure functions in arch/riscv64/include/
-# arch/pci.h): ECAM offsets with bounds, BAR size decoding and the MMIO
-# window allocator.  No arch code is linked.
+# Test 19: PCI helpers (header-only pure functions in kernel/pci.h and the
+# arch headers): ECAM offsets with bounds, BAR size decoding, the MMIO
+# window allocator, the x86 mechanism-#1 config address encoding, BAR
+# address validation and range overlap.  No arch code is linked.
 echo "  Building test_pci..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_pci.c -o "$BUILD_DIR/test_pci"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/riscv64/include tests/test_pci.c -o "$BUILD_DIR/test_pci"
 
 # Test 20: display protocol packing and the pure user drawing helpers.
 # -idirafter keeps the host's stdio/string while making the public font

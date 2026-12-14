@@ -29,6 +29,17 @@ typedef struct spinlock
 
 #define SPINLOCK_INIT { 0 }
 
+/*
+ * Relaxation hint for spin and device-poll loops: PAUSE (rep nop on
+ * pre-SSE2 cores) de-pipelines the loop and saves power.  It is legal in
+ * ring 0 and in host-side tests (x86-64 user space), and has no memory
+ * side effects of its own - callers that need ordering use a fence.
+ */
+static inline void cpu_relax(void)
+{
+    __asm__ volatile("pause" ::: "memory");
+}
+
 /** spin_lock - Acquire @lock, spinning until it is free. */
 static inline void spin_lock(spinlock_t *lock)
 {

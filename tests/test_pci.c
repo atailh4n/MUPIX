@@ -1,8 +1,10 @@
 /**
- * Host-side tests for the pure PCI helpers (arch/riscv64/include/arch/pci.h):
- * ECAM offset computation with bounds, BAR size decoding (32-bit, I/O and
- * the 64-bit pair) and the MMIO window allocator with alignment and
- * occupancy.
+ * Host-side tests for the pure PCI helpers (kernel/pci.h plus the
+ * riscv64 ECAM addressing in arch/riscv64/include/arch/pci.h): ECAM offset
+ * computation with bounds, BAR size decoding (32-bit, I/O and the 64-bit
+ * pair), the MMIO window allocator with alignment and occupancy, the x86
+ * mechanism-#1 config address encoding, BAR address validation and range
+ * overlap checks.
  *
  * The helpers are header-only inline functions, so this suite compiles the
  * real code with no arch dependencies beyond <stdint.h>.
@@ -205,11 +207,98 @@ static void test_window_alloc(void)
     CHECK(pci_is_power_of_two(0) == 0, "0 is not a power of two");
 }
 
+static void test_config_address(void)
+{
+    printf("x86 mechanism #1 config address\n");
+
+    CHECK(pci_config_address_x86(0, 0, 0, 0) == 0x80000000u,
+          "bus 0 dev 0 fn 0 reg 0 is the enable bit alone");
+    CHECK(pci_config_address_x86(0, 3, 0, 0) == 0x80001800u,
+          "slot 3 sits at bits 15:11");
+    CHECK(pci_config_address_x86(0, 0, 1, 0x10) == 0x80000110u,
+          "function and register compose");
+    CHECK(pci_config_address_x86(0xff, 31, 7, 0xfc) == 0x80fffffcu,
+          "last bus/slot/function/register");
+    CHECK(pci_config_address_x86(256, 0, 0, 0) == 0,
+          "bus 256 rejected");
+    CHECK(pci_config_address_x86(0, 32, 0, 0) == 0,
+          "slot 32 rejected");
+    CHECK(pci_config_address_x86(0, 0, 8, 0) == 0,
+          "function 8 rejected");
+    CHECK(pci_config_address_x86(0, 0, 0, 0x100) == 0,
+          "register past 0xff rejected");
+    CHECK(pci_config_address_x86(0, 0, 0, 2) == 0,
+          "unaligned register rejected");
+}
+
+static void test_bar_addr_ok(void)
+{
+    printf("BAR address validation\n");
+
+    CHECK(pci_bar_addr_ok(0xfe000000u, 0x4000u, 0x100000000ull) == 1,
+          "aligned 32-bit MMIO BAR accepted");
+    CHECK(pci_bar_addr_ok(0, 0x1000u, 0x100000000ull) == 0,
+          "address 0 is unassigned");
+    CHECK(pci_bar_addr_ok(0x1000u, 0, 0x100000000ull) == 0,
+          "zero size rejected");
+    CHECK(pci_bar_addr_ok(0x1008u, 0x1000u, 0x100000000ull) == 0,
+          "misaligned BAR rejected");
+    CHECK(pci_bar_addr_ok(0x1000u, 0x3000u, 0x100000000ull) == 0,
+          "size not a power of two is rejected");
+    CHECK(pci_bar_addr_ok(0x1000u, 0x1000u, 0x1800u) == 0,
+          "BAR past a non-aligned limit rejected");
+    CHECK(pci_bar_addr_ok(0xfffff000u, 0x1000u, 0x100000000ull) == 1,
+          "BAR ending exactly at 4 GiB accepted");
+    CHECK(pci_bar_addr_ok(0xc000u, 0x40u, 0x10000u) == 1,
+          "I/O BAR inside 64 KiB accepted");
+    CHECK(pci_bar_addr_ok(0xffc0u, 0x40u, 0x10000u) == 1,
+          "I/O BAR ending at 0x10000 accepted");
+    CHECK(pci_bar_addr_ok(0xffc0u, 0x80u, 0x10000u) == 0,
+          "I/O BAR past 64 KiB rejected");
+    CHECK(pci_bar_addr_ok(0x800000000ull, 0x1000u, 0x100000000ull) == 0,
+          "64-bit BAR above 4 GiB rejected by a 32-bit limit");
+}
+
+static void test_range_overlaps(void)
+{
+    pci_range_t taken[3];
+
+    printf("range overlap\n");
+
+    taken[0] = (pci_range_t){ .base = 0x1000u, .size = 0x1000u };
+    taken[1] = (pci_range_t){ .base = 0x4000u, .size = 0x2000u };
+
+    CHECK(pci_range_overlaps(taken, 2, 0x1000u, 0x1000u) == 1,
+          "identical range overlaps");
+    CHECK(pci_range_overlaps(taken, 2, 0x1800u, 0x1000u) == 1,
+          "partial overlap at the end");
+    CHECK(pci_range_overlaps(taken, 2, 0x0f00u, 0x200u) == 1,
+          "partial overlap at the start");
+    CHECK(pci_range_overlaps(taken, 2, 0x3000u, 0x1000u) == 0,
+          "range in the gap between taken entries is free");
+    CHECK(pci_range_overlaps(taken, 2, 0x2000u, 0x2000u) == 0,
+          "adjacent range is not an overlap");
+    CHECK(pci_range_overlaps(taken, 2, 0x5000u, 0x1000u) == 1,
+          "inside a taken range");
+    CHECK(pci_range_overlaps(taken, 2, 0x6000u, 0x1000u) == 0,
+          "after every taken range");
+    CHECK(pci_range_overlaps(taken, 2, 0u, 0u) == 0,
+          "zero size never overlaps");
+    CHECK(pci_range_overlaps(NULL, 0, 0x1000u, 0x1000u) == 0,
+          "empty table never overlaps");
+    taken[1].size = 0;
+    CHECK(pci_range_overlaps(taken, 2, 0x4000u, 0x1000u) == 0,
+          "empty taken entry is skipped");
+}
+
 int main(void)
 {
     test_ecam_offset();
     test_bar_sizes();
     test_window_alloc();
+    test_config_address();
+    test_bar_addr_ok();
+    test_range_overlaps();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed != 0;

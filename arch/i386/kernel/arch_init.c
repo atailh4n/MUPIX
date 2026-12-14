@@ -16,6 +16,8 @@
 #include <arch/percpu.h>
 #include <arch/smp.h>
 #include <arch/mmio.h>
+#include <arch/pci.h>
+#include <arch/virtio_net.h>
 #include <kernel/boot.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -24,6 +26,7 @@
 #include <kernel/sched.h>
 #include <kernel/console.h>
 #include <kernel/block.h>
+#include <kernel/net.h>
 #include <kernel/random.h>
 #include <kernel/stack_chk.h>
 #include <string.h>
@@ -149,6 +152,16 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
     ata_init();
 
     /*
+     * PCI enumeration (mechanism #1) and the virtio-net PCI probe.  Both
+     * run after mmio_init(): the device MMIO window's page tables must
+     * exist before virtio_pci_probe() maps the BARs into it.  The network
+     * device itself is brought up after console_init(), when its status
+     * line can be printed and the PMM is long since ready.
+     */
+    pci_init();
+    virtio_net_probe();
+
+    /*
      * Linear framebuffer, if the bootloader set a graphics mode.  Must
      * run after mmio_init() (the device window's page tables exist) and
      * before console_init(), which picks the framebuffer text console
@@ -164,6 +177,19 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
      * still happens at exactly the same point in the boot log.
      */
     console_init();
+
+    /*
+     * Network: virtio-net over virtio-pci, configured with QEMU's
+     * user-mode network defaults (there is no DHCP client and no device
+     * tree to carry the addresses): guest 10.0.2.15/24, gateway
+     * 10.0.2.2, DNS 10.0.2.3.  The scheduler tick is the stack's time
+     * source for ARP/TCP timeouts.  Without a device this prints the
+     * clean "[--] net: no network device" fallback.
+     */
+    net_set_tick_source(sched_get_ticks);
+    dns_set_server(NET_IP4(10, 0, 2, 3));
+    virtio_net_init(NET_IP4(10, 0, 2, 15), NET_IP4(255, 255, 255, 0),
+                    NET_IP4(10, 0, 2, 2));
 
     /*
      * Seed the CSPRNG once the clock (TSC), scheduler and PMM exist.  The

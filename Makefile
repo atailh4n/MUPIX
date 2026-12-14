@@ -116,6 +116,8 @@ ARCH_OBJS = \
 	arch/i386/drivers/vga.o \
 	arch/i386/drivers/keyboard.o \
 	arch/i386/drivers/ata.o \
+	arch/i386/drivers/pci.o \
+	arch/i386/drivers/virtio_net.o \
 	arch/i386/multiboot/multiboot.o
 else ifeq ($(ARCH),riscv64)
 # Minimal bring-up kernel: boot, paging, console, SBI, FDT, timer,
@@ -139,7 +141,6 @@ ARCH_OBJS = \
 	arch/riscv64/drivers/virtio_mmio.o \
 	arch/riscv64/drivers/virtio_blk.o \
 	arch/riscv64/drivers/virtio_input.o \
-	arch/riscv64/drivers/virtio_pci.o \
 	arch/riscv64/drivers/virtio_gpu.o \
 	arch/riscv64/drivers/virtio_net.o \
 	arch/riscv64/drivers/pci.o
@@ -157,6 +158,11 @@ NET_OBJS = \
 	kernel/net/udp.o \
 	kernel/net/tcp.o \
 	kernel/net/dns.o
+
+# Shared virtio-pci transport (kernel/virtio/virtio_pci.c).  It is
+# architecture-independent above the BAR-mapping hooks each arch provides
+# in arch/$(ARCH)/include/arch/virtio_pci.h, so both kernel builds link it.
+VIRTIO_OBJS = kernel/virtio/virtio_pci.o
 
 # Generic kernel objects (source-relative).  The generic kernel is
 # i386-coupled today, so the riscv64 build keeps its own list below.
@@ -204,6 +210,7 @@ KERNEL_OBJS = \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o \
+	$(VIRTIO_OBJS) \
 	$(NET_OBJS)
 else
 # riscv64: generic kernel core plus the object manager, the VFS/fd layer
@@ -248,6 +255,7 @@ KERNEL_OBJS = \
 	arch/riscv64/kernel/elf64.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
+	$(VIRTIO_OBJS) \
 	$(NET_OBJS)
 endif
 

@@ -1,8 +1,9 @@
-#include <arch/virtio_pci.h>
+#include <kernel/virtio_pci.h>
 
 #include <arch/memlayout.h>
-#include <arch/paging.h>
+#include <arch/pci.h>
 #include <arch/spinlock.h>
+#include <arch/virtio_pci.h>
 #include <kernel/console.h>
 #include <kernel/pmm.h>
 
@@ -10,24 +11,31 @@
 #include <string.h>
 
 /*
- * Modern virtio-pci transport (see arch/virtio_pci.h).
+ * Modern virtio-pci transport (see kernel/virtio_pci.h), shared by every
+ * architecture.
  *
- * The device registers are MMIO inside PCI BARs.  pci_init() has assigned
- * the BARs; this file parses the vendor-specific capability list, maps the
- * referenced BARs through paging_map_mmio() (which is only legal before
- * pmm_init()), and then drives the common configuration structure with
- * volatile 8/16/32-bit accesses.
+ * The device registers live in PCI BARs.  The architecture's pci_init()
+ * has assigned the BARs; this file parses the vendor-specific capability
+ * list and asks the architecture hooks (arch/virtio_pci.h) to make the
+ * referenced BARs CPU-accessible:
  *
- * Ordering follows the virtio spec: `fence rw, rw` separates normal memory
- * (the virtqueue rings) from the device at every publish/observe point, and
- * MMIO accesses are volatile.  The BARs are mapped as normal cacheable
- * memory because Sv39 on rv64gc cannot express I/O memory (no Svpbmt);
- * QEMU does not model cacheability and real platforms rely on PMAs - the
- * same documented limitation as the ECAM in drivers/pci.c.
+ *   riscv64  MMIO BARs are mapped into the direct map with
+ *            paging_map_mmio(); there is no port I/O.
+ *   i386     MMIO BARs are mapped uncached into the device MMIO window
+ *            with mmio_map(); I/O BARs are used as port numbers with
+ *            inb/outb.
+ *
+ * Everything above that (capability parsing, feature negotiation, queue
+ * setup, notification, ISR acknowledge, device config reads) is identical
+ * on both architectures and lives here.
+ *
+ * Ordering follows the virtio spec: virtio_fence() separates normal memory
+ * (the virtqueue rings) from the device at every publish/observe point,
+ * and register accesses are volatile.
  *
  * Polling only: the PCI interrupt line is recorded on the device state but
- * the PLIC is not wired for PCIe interrupts in this bring-up.  The ISR byte
- * is read and acknowledged after each completion regardless.
+ * no architecture wires PCI interrupts in this bring-up.  The ISR byte is
+ * read and acknowledged after each completion regardless.
  */
 
 /* One frame per ring: 64 descriptors is plenty for the control queue and
@@ -37,9 +45,66 @@
 /* Bounded reset read-back: a wedged device must not hang the boot. */
 #define VIRTIO_PCI_STATUS_POLL 1000
 
-static inline void fence_full(void)
+/* One parsed vendor-specific capability. */
+typedef struct virtio_pci_cap
 {
-    asm volatile("fence rw, rw" ::: "memory");
+    uint8_t  present;
+    uint8_t  bar;
+    uint32_t offset;     /* inside the BAR */
+    uint32_t length;
+    uint32_t multiplier; /* NOTIFY_CFG only */
+} virtio_pci_cap_t;
+
+/* ------------------------------------------------------------------ */
+/* Region access (arch/virtio_pci.h decides how a BAR is reached)       */
+/* ------------------------------------------------------------------ */
+
+static uint8_t region_read8(const virtio_pci_region_t *r, uint32_t off)
+{
+    if (r->is_io)
+        return virtio_pci_arch_in8((uint16_t)(r->base + off));
+    return *(volatile uint8_t *)(r->base + off);
+}
+
+static uint16_t region_read16(const virtio_pci_region_t *r, uint32_t off)
+{
+    if (r->is_io)
+        return virtio_pci_arch_in16((uint16_t)(r->base + off));
+    return *(volatile uint16_t *)(r->base + off);
+}
+
+static uint32_t region_read32(const virtio_pci_region_t *r, uint32_t off)
+{
+    if (r->is_io)
+        return virtio_pci_arch_in32((uint16_t)(r->base + off));
+    return *(volatile uint32_t *)(r->base + off);
+}
+
+static void region_write8(const virtio_pci_region_t *r, uint32_t off,
+                          uint8_t value)
+{
+    if (r->is_io)
+        virtio_pci_arch_out8((uint16_t)(r->base + off), value);
+    else
+        *(volatile uint8_t *)(r->base + off) = value;
+}
+
+static void region_write16(const virtio_pci_region_t *r, uint32_t off,
+                           uint16_t value)
+{
+    if (r->is_io)
+        virtio_pci_arch_out16((uint16_t)(r->base + off), value);
+    else
+        *(volatile uint16_t *)(r->base + off) = value;
+}
+
+static void region_write32(const virtio_pci_region_t *r, uint32_t off,
+                           uint32_t value)
+{
+    if (r->is_io)
+        virtio_pci_arch_out32((uint16_t)(r->base + off), value);
+    else
+        *(volatile uint32_t *)(r->base + off) = value;
 }
 
 /* ------------------------------------------------------------------ */
@@ -56,22 +121,12 @@ static uint16_t pci_cfg_read16(const virtio_pci_dev_t *dev, uint16_t off)
     return pci_config_read16(dev->pci.bus, dev->pci.slot, dev->pci.func, off);
 }
 
-/* One parsed vendor-specific capability. */
-typedef struct virtio_pci_cap
-{
-    uint8_t  present;
-    uint8_t  bar;
-    uint32_t offset;     /* inside the BAR */
-    uint32_t length;
-    uint32_t multiplier; /* NOTIFY_CFG only */
-} virtio_pci_cap_t;
-
 /*
  * Walk the capability list and collect the virtio capabilities by
  * cfg_type.  The list is a singly linked list of 8-bit offsets into the
  * 4 KiB config space; the walk is bounded and every pointer is validated
  * before it is dereferenced (a broken device must not send us in circles
- * or outside the ECAM-mapped config space).
+ * or outside config space).
  */
 static int parse_caps(virtio_pci_dev_t *dev,
                       virtio_pci_cap_t caps[VIRTIO_PCI_CAP_COUNT])
@@ -129,8 +184,8 @@ static int parse_caps(virtio_pci_dev_t *dev,
     return 0;
 }
 
-/* Is the capability's [offset, offset+length) inside an assigned memory
- * BAR?  Overflow-safe: the subtraction form cannot wrap. */
+/* Is the capability's [offset, offset+length) inside an assigned BAR?
+ * Overflow-safe: the subtraction form cannot wrap. */
 static bool cap_region_ok(const virtio_pci_dev_t *dev,
                           const virtio_pci_cap_t *cap)
 {
@@ -140,7 +195,7 @@ static bool cap_region_ok(const virtio_pci_dev_t *dev,
         return false;
 
     bar = &dev->pci.bar[cap->bar];
-    if (bar->size == 0 || bar->is_io || bar->base == 0)
+    if (bar->size == 0 || bar->base == 0)
         return false;
     if (cap->length == 0)
         return false;
@@ -172,6 +227,7 @@ int virtio_pci_probe(uint16_t virtio_id, virtio_pci_dev_t *out)
 {
     const pci_device_t *found = NULL;
     virtio_pci_cap_t caps[VIRTIO_PCI_CAP_COUNT];
+    virtio_pci_region_t bar_region[6];
     bool bar_used[6] = { false };
 
     if (!out)
@@ -210,22 +266,37 @@ int virtio_pci_probe(uint16_t virtio_id, virtio_pci_dev_t *out)
         bar_used[caps[type].bar] = true;
     }
 
-    /* Map each distinct BAR exactly once: map_page() panics on a page that
-     * is already mapped, and several capabilities share one BAR. */
+    /* Map each distinct BAR exactly once: mapping the same window twice
+     * is an error on both architectures, and several capabilities share
+     * one BAR.  The architecture hook also says whether the BAR is
+     * reached through memory or port I/O. */
+    memset(bar_region, 0, sizeof(bar_region));
     for (uint32_t i = 0; i < 6; i++)
-        if (bar_used[i])
-            paging_map_mmio(out->pci.bar[i].base, out->pci.bar[i].size);
+    {
+        if (!bar_used[i])
+            continue;
+        if (virtio_pci_arch_map_bar(out->pci.bar[i].base,
+                                    out->pci.bar[i].size,
+                                    out->pci.bar[i].is_io,
+                                    &bar_region[i]) != 0)
+            return VIRTIO_PCI_ERR;
+    }
 
-    out->common = (uintptr_t)DIRECT_MAP(out->pci.bar[caps[VIRTIO_PCI_CAP_COMMON_CFG].bar].base +
-                                       caps[VIRTIO_PCI_CAP_COMMON_CFG].offset);
-    out->notify = (uintptr_t)DIRECT_MAP(out->pci.bar[caps[VIRTIO_PCI_CAP_NOTIFY_CFG].bar].base +
-                                       caps[VIRTIO_PCI_CAP_NOTIFY_CFG].offset);
-    out->isr = (uintptr_t)DIRECT_MAP(out->pci.bar[caps[VIRTIO_PCI_CAP_ISR_CFG].bar].base +
-                                    caps[VIRTIO_PCI_CAP_ISR_CFG].offset);
+    out->common = bar_region[caps[VIRTIO_PCI_CAP_COMMON_CFG].bar];
+    out->common.base += caps[VIRTIO_PCI_CAP_COMMON_CFG].offset;
+
+    out->notify = bar_region[caps[VIRTIO_PCI_CAP_NOTIFY_CFG].bar];
+    out->notify.base += caps[VIRTIO_PCI_CAP_NOTIFY_CFG].offset;
+
+    out->isr = bar_region[caps[VIRTIO_PCI_CAP_ISR_CFG].bar];
+    out->isr.base += caps[VIRTIO_PCI_CAP_ISR_CFG].offset;
+
     if (caps[VIRTIO_PCI_CAP_DEVICE_CFG].present)
-        out->device_cfg =
-            (uintptr_t)DIRECT_MAP(out->pci.bar[caps[VIRTIO_PCI_CAP_DEVICE_CFG].bar].base +
-                                  caps[VIRTIO_PCI_CAP_DEVICE_CFG].offset);
+    {
+        out->device_cfg = bar_region[caps[VIRTIO_PCI_CAP_DEVICE_CFG].bar];
+        out->device_cfg.base += caps[VIRTIO_PCI_CAP_DEVICE_CFG].offset;
+    }
+
     out->notify_multiplier = caps[VIRTIO_PCI_CAP_NOTIFY_CFG].multiplier;
 
     return VIRTIO_PCI_OK;
@@ -237,35 +308,35 @@ int virtio_pci_probe(uint16_t virtio_id, virtio_pci_dev_t *out)
 
 static uint8_t common_read8(const virtio_pci_dev_t *dev, uint32_t off)
 {
-    return *(volatile uint8_t *)(dev->common + off);
+    return region_read8(&dev->common, off);
 }
 
 static uint16_t common_read16(const virtio_pci_dev_t *dev, uint32_t off)
 {
-    return *(volatile uint16_t *)(dev->common + off);
+    return region_read16(&dev->common, off);
 }
 
 static uint32_t common_read32(const virtio_pci_dev_t *dev, uint32_t off)
 {
-    return *(volatile uint32_t *)(dev->common + off);
+    return region_read32(&dev->common, off);
 }
 
 static void common_write8(const virtio_pci_dev_t *dev, uint32_t off,
                           uint8_t value)
 {
-    *(volatile uint8_t *)(dev->common + off) = value;
+    region_write8(&dev->common, off, value);
 }
 
 static void common_write16(const virtio_pci_dev_t *dev, uint32_t off,
                            uint16_t value)
 {
-    *(volatile uint16_t *)(dev->common + off) = value;
+    region_write16(&dev->common, off, value);
 }
 
 static void common_write32(const virtio_pci_dev_t *dev, uint32_t off,
                            uint32_t value)
 {
-    *(volatile uint32_t *)(dev->common + off) = value;
+    region_write32(&dev->common, off, value);
 }
 
 static void common_write64(const virtio_pci_dev_t *dev, uint32_t off,
@@ -278,8 +349,8 @@ static void common_write64(const virtio_pci_dev_t *dev, uint32_t off,
 /* Read and clear the ISR status byte (the read is the acknowledge). */
 static void ack_interrupt(const virtio_pci_dev_t *dev)
 {
-    if (dev->isr)
-        (void)*(volatile uint8_t *)dev->isr;
+    if (dev->isr.base)
+        (void)region_read8(&dev->isr, 0);
 }
 
 /* Point the driver's queue state at three already-allocated rings. */
@@ -290,14 +361,14 @@ static void queue_bind(virtio_queue_t *q, uint16_t size, uint64_t desc_pa,
     q->desc_pa = desc_pa;
     q->avail_pa = avail_pa;
     q->used_pa = used_pa;
-    q->desc = (virtio_desc_t *)DIRECT_MAP(desc_pa);
-    q->avail_flags = (volatile uint16_t *)DIRECT_MAP(avail_pa);
-    q->avail_idx = (volatile uint16_t *)((uint8_t *)DIRECT_MAP(avail_pa) + 2);
-    q->avail_ring = (volatile uint16_t *)((uint8_t *)DIRECT_MAP(avail_pa) + 4);
-    q->used_flags = (volatile uint16_t *)DIRECT_MAP(used_pa);
-    q->used_idx = (volatile uint16_t *)((uint8_t *)DIRECT_MAP(used_pa) + 2);
+    q->desc = (virtio_desc_t *)phys_to_virt(desc_pa);
+    q->avail_flags = (volatile uint16_t *)phys_to_virt(avail_pa);
+    q->avail_idx = (volatile uint16_t *)((uint8_t *)phys_to_virt(avail_pa) + 2);
+    q->avail_ring = (volatile uint16_t *)((uint8_t *)phys_to_virt(avail_pa) + 4);
+    q->used_flags = (volatile uint16_t *)phys_to_virt(used_pa);
+    q->used_idx = (volatile uint16_t *)((uint8_t *)phys_to_virt(used_pa) + 2);
     q->used_ring =
-        (volatile virtio_used_elem_t *)((uint8_t *)DIRECT_MAP(used_pa) + 4);
+        (volatile virtio_used_elem_t *)((uint8_t *)phys_to_virt(used_pa) + 4);
     q->last_used = 0;
 }
 
@@ -305,7 +376,7 @@ static void queue_bind(virtio_queue_t *q, uint16_t size, uint64_t desc_pa,
  * Set up one split virtqueue: pick a bounded power-of-two size, allocate
  * one frame per ring (4 KiB frames are 16-byte aligned, which satisfies the
  * descriptor table, available ring and used ring alignments at once) and
- * program the 64-bit guest-physical addresses into the common config.
+ * program the guest-physical addresses into the common config.
  */
 static int queue_setup(virtio_pci_dev_t *dev, uint16_t index,
                        virtio_queue_t *q)
@@ -342,9 +413,9 @@ static int queue_setup(virtio_pci_dev_t *dev, uint16_t index,
         return -1;
     }
 
-    memset(DIRECT_MAP(desc_pa), 0, 4096);
-    memset(DIRECT_MAP(avail_pa), 0, 4096);
-    memset(DIRECT_MAP(used_pa), 0, 4096);
+    memset(phys_to_virt(desc_pa), 0, 4096);
+    memset(phys_to_virt(avail_pa), 0, 4096);
+    memset(phys_to_virt(used_pa), 0, 4096);
     queue_bind(q, (uint16_t)num, desc_pa, avail_pa, used_pa);
     q->index = index;
 
@@ -353,9 +424,9 @@ static int queue_setup(virtio_pci_dev_t *dev, uint16_t index,
     common_write64(dev, VIRTIO_PCI_COMMON_QUEUE_DEVICE, q->used_pa);
 
     /* Publish the ring addresses before the device may use them. */
-    fence_full();
+    virtio_fence();
     common_write16(dev, VIRTIO_PCI_COMMON_QUEUE_ENABLE, 1);
-    fence_full();
+    virtio_fence();
 
     q->notify_off =
         common_read16(dev, VIRTIO_PCI_COMMON_QUEUE_NOTIFY_OFF);
@@ -371,7 +442,7 @@ static uint32_t handshake_start(virtio_pci_dev_t *dev)
     int i;
 
     common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS, 0);
-    fence_full();
+    virtio_fence();
     for (i = 0;
          i < VIRTIO_PCI_STATUS_POLL &&
          common_read8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS);
@@ -382,10 +453,10 @@ static uint32_t handshake_start(virtio_pci_dev_t *dev)
 
     status = VIRTIO_STATUS_ACKNOWLEDGE;
     common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS, (uint8_t)status);
-    fence_full();
+    virtio_fence();
     status |= VIRTIO_STATUS_DRIVER;
     common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS, (uint8_t)status);
-    fence_full();
+    virtio_fence();
     return status;
 }
 
@@ -394,7 +465,7 @@ int virtio_pci_init_begin(virtio_pci_dev_t *dev, uint32_t accept_lo,
 {
     uint32_t dev_lo, dev_hi, status;
 
-    if (!dev || !dev->common || !dev->notify)
+    if (!dev || !dev->common.base || !dev->notify.base)
         return VIRTIO_PCI_ERR;
 
     status = handshake_start(dev);
@@ -432,11 +503,11 @@ int virtio_pci_init_begin(virtio_pci_dev_t *dev, uint32_t accept_lo,
     common_write32(dev, VIRTIO_PCI_COMMON_DRIVER_FEATURE, dev->features_lo);
     common_write32(dev, VIRTIO_PCI_COMMON_DRIVER_FEATURE_SELECT, 1);
     common_write32(dev, VIRTIO_PCI_COMMON_DRIVER_FEATURE, dev->features_hi);
-    fence_full();
+    virtio_fence();
 
     status |= VIRTIO_STATUS_FEATURES_OK;
     common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS, (uint8_t)status);
-    fence_full();
+    virtio_fence();
 
     /* The device clears FEATURES_OK when it rejects the driver's set. */
     if (!(common_read8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS) &
@@ -477,7 +548,7 @@ int virtio_pci_init_complete(virtio_pci_dev_t *dev)
     status = common_read8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS);
     common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS,
                   (uint8_t)(status | VIRTIO_STATUS_DRIVER_OK));
-    fence_full();
+    virtio_fence();
     ack_interrupt(dev);
     return VIRTIO_PCI_OK;
 }
@@ -499,13 +570,10 @@ void virtio_pci_add_avail(virtio_pci_dev_t *dev, uint16_t head)
 
 void virtio_pci_notify_queue(virtio_pci_dev_t *dev, virtio_queue_t *q)
 {
-    volatile uint32_t *notify =
-        (volatile uint32_t *)(dev->notify +
-                              (uintptr_t)q->notify_off *
-                                  dev->notify_multiplier);
-
-    *notify = q->index;
-    fence_full();
+    region_write32(&dev->notify,
+                   (uint32_t)q->notify_off * dev->notify_multiplier,
+                   q->index);
+    virtio_fence();
 }
 
 void virtio_pci_notify(virtio_pci_dev_t *dev)
@@ -520,23 +588,23 @@ void virtio_pci_ack_interrupt(virtio_pci_dev_t *dev)
 
 uint8_t virtio_pci_config_read8(virtio_pci_dev_t *dev, uint32_t off)
 {
-    if (!dev || !dev->device_cfg)
+    if (!dev || !dev->device_cfg.base)
         return 0;
-    return *(volatile uint8_t *)(dev->device_cfg + off);
+    return region_read8(&dev->device_cfg, off);
 }
 
 uint16_t virtio_pci_config_read16(virtio_pci_dev_t *dev, uint32_t off)
 {
-    if (!dev || !dev->device_cfg)
+    if (!dev || !dev->device_cfg.base)
         return 0;
-    return *(volatile uint16_t *)(dev->device_cfg + off);
+    return region_read16(&dev->device_cfg, off);
 }
 
 uint32_t virtio_pci_config_read32(virtio_pci_dev_t *dev, uint32_t off)
 {
-    if (!dev || !dev->device_cfg)
+    if (!dev || !dev->device_cfg.base)
         return 0;
-    return *(volatile uint32_t *)(dev->device_cfg + off);
+    return region_read32(&dev->device_cfg, off);
 }
 
 int virtio_pci_wait_used(virtio_pci_dev_t *dev, uint32_t poll_limit,
@@ -554,4 +622,3 @@ int virtio_pci_wait_used(virtio_pci_dev_t *dev, uint32_t poll_limit,
 
     return -1;
 }
-
