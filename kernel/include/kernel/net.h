@@ -35,6 +35,7 @@
 #define NET_ETH_TYPE_ARP  0x0806
 
 #define NET_IP_PROTO_ICMP 1
+#define NET_IP_PROTO_UDP  17
 
 #define NET_MTU       1500
 #define NET_MAX_FRAME (NET_ETH_HLEN + NET_MTU)
@@ -68,6 +69,10 @@ typedef struct net_stats
     uint32_t arp_replies;
     uint32_t icmp_requests;
     uint32_t icmp_replies;
+    uint32_t udp_rx;
+    uint32_t udp_tx;
+    uint32_t udp_bad_length;
+    uint32_t udp_dropped; /* no registered port for the datagram */
 } net_stats_t;
 
 typedef struct arp_entry
@@ -286,5 +291,96 @@ void icmp_reset(void);
  * installed).  Returns 0 on a reply, -1 on send failure or timeout.
  */
 int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ticks);
+
+/* ------------------------------------------------------------------ */
+/* UDP                                                                 */
+/* ------------------------------------------------------------------ */
+
+#define NET_UDP_HLEN  8
+#define NET_UDP_PORTS 16
+
+/*
+ * A received-datagram handler.  It runs synchronously in the receive path
+ * (inside net_poll()) and @data is only valid for the duration of the
+ * call.  @ctx is whatever udp_bind() stored.
+ */
+typedef void (*udp_handler_t)(uint32_t src_ip, uint16_t src_port,
+                              uint16_t dst_port, const uint8_t *data,
+                              size_t len, void *ctx);
+
+/* Clear every registered port (net_reset / tests). */
+void udp_reset(void);
+
+/* Register @port (1..65535) for @handler.  Returns 0, or -1 when the port
+ * is taken or the table is full. */
+int udp_bind(uint16_t port, udp_handler_t handler, void *ctx);
+
+/* Drop the registration for @port (no-op when it is not bound). */
+void udp_unbind(uint16_t port);
+
+/*
+ * Internet checksum of a UDP datagram: the IPv4 pseudo-header (@src, @dst,
+ * protocol 17, @len) followed by the 8-byte header and the data.  @udp is
+ * the complete datagram.  Returns the value to store in the checksum
+ * field.  RFC 768: a computed zero must be transmitted as 0xFFFF (zero
+ * means "no checksum" in IPv4) and a zero field on input means the sender
+ * did not compute one.
+ */
+uint16_t udp_checksum(uint32_t src, uint32_t dst, const uint8_t *udp,
+                     size_t len);
+
+/* Send a datagram through the first net device.  Returns 0 or a negative
+ * errno (-ENODEV without a device, -EINVAL when it does not fit). */
+int udp_send(uint32_t dst, uint16_t src_port, uint16_t dst_port,
+             const void *data, size_t len);
+
+/* IPv4 payload dispatcher. */
+void udp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
+                 uint32_t dst);
+
+/* ------------------------------------------------------------------ */
+/* DNS resolver                                                        */
+/* ------------------------------------------------------------------ */
+
+#define NET_DNS_PORT          53
+#define NET_DNS_MAX_MSG       512
+#define NET_DNS_MAX_NAME      256
+#define NET_DNS_MAX_JUMPS     16
+#define NET_DNS_RETRIES       2
+#define NET_DNS_TIMEOUT_TICKS 100
+
+/*
+ * Server used by dns_resolve().  QEMU user-mode networking answers on
+ * 10.0.2.3; the riscv64 bootargs can override it with dns=a.b.c.d.
+ * dns_set_server(0) restores the default.
+ */
+void dns_set_server(uint32_t ip);
+uint32_t dns_server(void);
+
+/*
+ * Build a standard recursive query for @name (one question, type A,
+ * class IN) into @buf.  Returns the message length, or -1 for an invalid
+ * name or a buffer that is too small.  Pure: no kernel state.
+ */
+int dns_build_query(const char *name, uint16_t id, uint8_t *buf, size_t cap);
+
+/*
+ * Parse a response for @id/@name.  The id, the QR bit, the question echo
+ * and the A/CNAME answer chain are checked; compression pointers are
+ * followed with a bounded jump count and must always point backwards and
+ * stay inside the message.  On success stores the address in @ip_out and
+ * returns 0.  Errors: -ENOENT (NXDOMAIN or no A record), -EIO (other
+ * RCODE), -EINVAL (malformed or not the reply we asked for).
+ * Pure: no kernel state.
+ */
+int dns_parse_response(const uint8_t *msg, size_t len, uint16_t id,
+                       const char *name, uint32_t *ip_out);
+
+/*
+ * Resolve @name over UDP with a bounded retry (NET_DNS_RETRIES attempts,
+ * NET_DNS_TIMEOUT_TICKS each).  Returns 0, or -ENODEV (no net device),
+ * -EINVAL (bad name), -ENOENT (NXDOMAIN), -ETIMEDOUT (no answer).
+ */
+int dns_resolve(const char *name, uint32_t *ip_out);
 
 #endif /* KERNEL_NET_H */

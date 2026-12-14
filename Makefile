@@ -144,14 +144,17 @@ ARCH_OBJS = \
 	arch/riscv64/drivers/pci.o
 endif
 
-# Generic network stack: Ethernet/ARP/IPv4/ICMP.  Arch-independent, shared
-# by both kernel builds and compiled directly by the host test suite.
+# Generic network stack: Ethernet/ARP/IPv4/ICMP/UDP plus the DNS stub
+# resolver.  Arch-independent, shared by both kernel builds and compiled
+# directly by the host test suite.
 NET_OBJS = \
 	kernel/net/net.o \
 	kernel/net/ethernet.o \
 	kernel/net/arp.o \
 	kernel/net/ipv4.o \
-	kernel/net/icmp.o
+	kernel/net/icmp.o \
+	kernel/net/udp.o \
+	kernel/net/dns.o
 
 # Generic kernel objects (source-relative).  The generic kernel is
 # i386-coupled today, so the riscv64 build keeps its own list below.
@@ -270,13 +273,14 @@ LIBC_USER_OBJS = \
 	libc/src/unistd.o \
 	libc/src/time.o \
 	libc/src/mman.o \
+	libc/src/net.o \
 	libc/src/display.o
 
 # Userspace programs (source-relative).  dispsrv is the display server,
 # term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
 	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term \
-	user/thtest/thtest user/futextest/futextest
+	user/thtest/thtest user/futextest/futextest user/ping/ping
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -321,6 +325,7 @@ endif
 
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
 	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
+	$(BARCH)/user/ping/ping.d \
 	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
 
 # Default target
@@ -435,6 +440,10 @@ $(BARCH)/user/futextest/futextest: $(BARCH)/user/futextest/futextest.o $(BUILD_L
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/ping/ping: $(BARCH)/user/ping/ping.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -531,6 +540,10 @@ $(BARCH)/user/thtest/thtest.o: user/thtest/thtest.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/futextest/futextest.o: user/futextest/futextest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/ping/ping.o: user/ping/ping.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

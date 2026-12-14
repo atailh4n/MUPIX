@@ -63,6 +63,7 @@ void net_reset(void)
     net_count = 0;
     net_tick_source = NULL;
     icmp_reset();
+    udp_reset();
 }
 
 void net_receive(netdev_t *dev, const void *frame, size_t len)

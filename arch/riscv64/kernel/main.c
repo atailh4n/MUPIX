@@ -216,13 +216,16 @@ static uint64_t read_timebase(void)
  * 10.0.2.15/24, the virtual gateway 10.0.2.2 and the DNS server 10.0.2.3.
  * The device tree does not carry them (there is no DHCP client here), so
  * they are the defaults; the bootargs can override them with
- * "ip=a.b.c.d/prefix" and "gw=a.b.c.d" (e.g. -append "ip=10.0.2.16/24").
+ * "ip=a.b.c.d/prefix", "gw=a.b.c.d" and "dns=a.b.c.d"
+ * (e.g. -append "ip=10.0.2.16/24").
  */
 #define NET_DEFAULT_IP      NET_IP4(10, 0, 2, 15)
 #define NET_DEFAULT_MASK    NET_IP4(255, 255, 255, 0)
 #define NET_DEFAULT_GATEWAY NET_IP4(10, 0, 2, 2)
+#define NET_DEFAULT_DNS     NET_IP4(10, 0, 2, 3)
 
-static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw)
+static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw,
+                             uint32_t *dns)
 {
     uint32_t chosen, len = 0;
     const char *args;
@@ -231,6 +234,7 @@ static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw)
     *ip = NET_DEFAULT_IP;
     *mask = NET_DEFAULT_MASK;
     *gw = NET_DEFAULT_GATEWAY;
+    *dns = NET_DEFAULT_DNS;
 
     if (fdt_find_path("/chosen", &chosen) != 0)
         return;
@@ -266,6 +270,13 @@ static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw)
 
             if (net_parse_ipv4(args + start + 3, tlen - 3, &addr, NULL) == 0)
                 *gw = addr;
+        }
+        else if (tlen > 4 && memcmp(args + start, "dns=", 4) == 0)
+        {
+            uint32_t addr;
+
+            if (net_parse_ipv4(args + start + 4, tlen - 4, &addr, NULL) == 0)
+                *dns = addr;
         }
     }
 }
@@ -436,9 +447,10 @@ static void higher_half_main(void)
      * the minimal IPv4 stack.  Addresses: QEMU user-net defaults unless
      * the DTB bootargs override them. */
     {
-        uint32_t net_ip, net_mask, net_gw;
+        uint32_t net_ip, net_mask, net_gw, net_dns;
 
-        parse_net_config(&net_ip, &net_mask, &net_gw);
+        parse_net_config(&net_ip, &net_mask, &net_gw, &net_dns);
+        dns_set_server(net_dns);
         virtio_net_init(net_ip, net_mask, net_gw);
     }
 

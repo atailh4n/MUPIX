@@ -15,6 +15,7 @@
 #include <kernel/futex.h>
 #include <kernel/ipc.h>
 #include <kernel/kmsg.h>
+#include <kernel/net.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -1505,6 +1506,59 @@ static intptr_t sys_clock_nanosleep(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return 0;
 }
 
+/*
+ * Temporary network interface (70..71) until a socket API exists.
+ *
+ *   70 net_resolve(name, ip_out)      DNS A lookup, 4 bytes written
+ *   71 net_ping(ip, seq, rtt_out)     synchronous ICMP echo, ticks
+ *
+ * Both validate every user pointer before doing anything.  A missing net
+ * device is -ENODEV (the ping program reports that clearly); a ping with
+ * no reply is -ETIMEDOUT, the existing bounded-wait result.
+ */
+static intptr_t sys_net_resolve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    char name[NET_DNS_MAX_NAME];
+    uint32_t ip = 0;
+    int rc;
+
+    if (a1 == 0 || !paging_user_range_ok(a1, sizeof(ip), true))
+        return -EFAULT;
+    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
+        return -EFAULT;
+
+    rc = dns_resolve(name, &ip);
+    if (rc < 0)
+        return rc;
+    if (copy_to_user((void *)a1, &ip, sizeof(ip)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+static intptr_t sys_net_ping(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    uint32_t rtt = 0;
+    int rc;
+
+    if (!net_first())
+        return -ENODEV;
+    if (a2 != 0 && !paging_user_range_ok(a2, sizeof(rtt), true))
+        return -EFAULT;
+
+    rc = net_ping((uint32_t)a0, (uint16_t)a1, a2 ? &rtt : NULL);
+    if (rc != 0)
+        return -ETIMEDOUT;
+    if (a2 != 0 && copy_to_user((void *)a2, &rtt, sizeof(rtt)) < 0)
+        return -EFAULT;
+    return 0;
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1576,6 +1630,8 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_gettimeofday,    // 67 - wall clock as timeval
     sys_nanosleep,       // 68 - sleep for a timespec
     sys_clock_nanosleep, // 69 - sleep relative/absolute on a clock
+    sys_net_resolve,     // 70 - DNS A lookup (temporary, no socket API yet)
+    sys_net_ping,        // 71 - synchronous ICMP echo (temporary)
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

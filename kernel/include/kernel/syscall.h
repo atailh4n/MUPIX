@@ -216,6 +216,19 @@
 #define SYS_GETTIMEOFDAY    67
 #define SYS_NANOSLEEP       68
 #define SYS_CLOCK_NANOSLEEP 69
+/*
+ * Temporary network interface (kernel/net/udp.c, kernel/net/dns.c):
+ *   70 net_resolve(const char *name, uint32_t *ip_out)   -> 0 or -errno
+ *   71 net_ping(uint32_t ip, uint32_t seq,
+ *              uint32_t *rtt_ticks_out)                   -> 0 or -errno
+ *
+ * net_resolve is DNS over UDP (A records).  net_ping is the synchronous
+ * ICMP echo of the existing stack: seq is truncated to 16 bits and the RTT
+ * is in 100 Hz kernel ticks.  Both are placeholders until a socket API
+ * exists, so they are EXPERIMENTAL.
+ */
+#define SYS_NET_RESOLVE 70
+#define SYS_NET_PING    71
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

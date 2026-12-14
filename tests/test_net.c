@@ -1,5 +1,5 @@
 /**
- * Host-side tests for the minimal IPv4 stack (kernel/net/*.c).
+ * Host-side tests for the minimal IPv4 stack (kernel/net).
  *
  * The real stack is compiled and driven with synthetic Ethernet frames: a
  * fake netdev captures everything the stack sends and a poll hook injects
@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <kernel/errno.h>
 #include <kernel/net.h>
+#include <kernel/random.h>
 
 static int tests_passed;
 static int tests_failed;
@@ -538,6 +540,511 @@ static void test_registry(void)
     CHECK(net_register(&b) == -1, "duplicate names are rejected");
 }
 
+/* ------------------------------------------------------------------ */
+/* UDP                                                                 */
+/* ------------------------------------------------------------------ */
+
+/* The kernel CSPRNG is not linked here: the DNS code only needs any id. */
+uint32_t random_u32(void)
+{
+    return 0x1234u;
+}
+
+static int udp_hits;
+static uint32_t udp_last_src_ip;
+static uint16_t udp_last_src_port;
+static uint16_t udp_last_dst_port;
+static void *udp_last_ctx;
+static uint8_t udp_last_data[64];
+static size_t udp_last_len;
+
+static void udp_test_handler(uint32_t src_ip, uint16_t src_port,
+                             uint16_t dst_port, const uint8_t *data,
+                             size_t len, void *ctx)
+{
+    udp_hits++;
+    udp_last_src_ip = src_ip;
+    udp_last_src_port = src_port;
+    udp_last_dst_port = dst_port;
+    udp_last_ctx = ctx;
+    udp_last_len = len;
+    if (len <= sizeof(udp_last_data))
+        memcpy(udp_last_data, data, len);
+}
+
+/* An IPv4/UDP frame from @src to @dst; @with_checksum == 0 leaves the
+ * checksum field zero ("not computed", legal in IPv4). */
+static size_t build_udp_frame(uint8_t *frame, uint32_t src, uint32_t dst,
+                              uint16_t sport, uint16_t dport, const void *data,
+                              size_t len, int with_checksum)
+{
+    uint8_t udp[600];
+    const size_t ulen = NET_UDP_HLEN + len;
+    uint16_t csum;
+
+    put_be16(udp, sport);
+    put_be16(udp + 2, dport);
+    put_be16(udp + 4, (uint16_t)ulen);
+    put_be16(udp + 6, 0);
+    if (len)
+        memcpy(udp + NET_UDP_HLEN, data, len);
+
+    csum = udp_checksum(src, dst, udp, ulen);
+    if (with_checksum)
+        put_be16(udp + 6, csum == 0 ? 0xffff : csum);
+
+    return build_ipv4_frame(frame, test_mac, src, dst, NET_IP_PROTO_UDP, udp,
+                            ulen);
+}
+
+static void test_udp_checksum(void)
+{
+    uint8_t udp[NET_UDP_HLEN + 8];
+    const uint32_t src = NET_IP4(10, 0, 2, 15);
+    const uint32_t dst = NET_IP4(10, 0, 2, 3);
+    uint16_t csum;
+
+    memset(udp, 0, sizeof(udp));
+    put_be16(udp, 0x1234);
+    put_be16(udp + 2, NET_DNS_PORT);
+    put_be16(udp + 4, sizeof(udp));
+    memcpy(udp + NET_UDP_HLEN, "mupix", 5);
+
+    csum = udp_checksum(src, dst, udp, sizeof(udp));
+    put_be16(udp + 6, csum == 0 ? 0xffff : csum);
+    CHECK(udp_checksum(src, dst, udp, sizeof(udp)) == 0,
+          "a valid UDP checksum verifies to zero");
+    CHECK(udp_checksum(src, dst, udp, sizeof(udp) - 1) != 0 ||
+              net_checksum(udp, sizeof(udp) - 1) != 0,
+          "a truncated datagram does not verify");
+
+    udp[NET_UDP_HLEN] ^= 0xff;
+    CHECK(udp_checksum(src, dst, udp, sizeof(udp)) != 0,
+          "a corrupted datagram no longer verifies");
+}
+
+static void test_udp_send_zero_checksum(void)
+{
+    uint8_t probe[NET_UDP_HLEN + 2];
+    const uint32_t dst = NET_IP4(10, 0, 2, 3);
+    const uint16_t port = 0xabcd;
+    ipv4_pkt_t pkt;
+    int found = 0;
+
+    setup_dev();
+    arp_cache_insert(&dev.arp, dst, peer_mac, now_ticks);
+
+    /* Find a payload whose computed checksum is exactly zero: it must be
+     * transmitted as 0xFFFF because a zero field means "no checksum". */
+    memset(probe, 0, sizeof(probe));
+    put_be16(probe, port);
+    put_be16(probe + 2, NET_DNS_PORT);
+    put_be16(probe + 4, sizeof(probe));
+    for (uint32_t x = 0; x < 0x10000u && !found; x++)
+    {
+        probe[NET_UDP_HLEN] = (uint8_t)(x >> 8);
+        probe[NET_UDP_HLEN + 1] = (uint8_t)x;
+        if (udp_checksum(dev.ip, dst, probe, sizeof(probe)) == 0)
+            found = 1;
+    }
+    CHECK(found, "found a datagram whose UDP checksum is zero");
+    CHECK(udp_send(dst, port, NET_DNS_PORT, probe + NET_UDP_HLEN, 2) == 0,
+          "udp_send succeeds");
+    CHECK(ipv4_parse(tx_frame, tx_len, &pkt) == 0 &&
+              pkt.proto == NET_IP_PROTO_UDP &&
+              pkt.payload_len == sizeof(probe),
+          "the sent frame is IPv4/UDP with the expected length");
+    CHECK(get_be16(pkt.payload + 6) == 0xffff,
+          "a zero checksum is transmitted as 0xFFFF");
+}
+
+static void test_udp_receive(void)
+{
+    uint8_t frame[256];
+    size_t len;
+    static uint8_t marker;
+    uint32_t before;
+
+    setup_dev();
+    udp_hits = 0;
+    udp_last_len = 0;
+    CHECK(udp_bind(4242, udp_test_handler, &marker) == 0, "bind a UDP port");
+    CHECK(udp_bind(4242, udp_test_handler, &marker) == -1,
+          "a port cannot be bound twice");
+
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 4242,
+                          "hello", 5, 1);
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 1 && udp_last_src_ip == NET_IP4(10, 0, 2, 3) &&
+              udp_last_src_port == 5353 && udp_last_dst_port == 4242 &&
+              udp_last_ctx == &marker && udp_last_len == 5 &&
+              memcmp(udp_last_data, "hello", 5) == 0,
+          "a datagram reaches the bound port with ports and payload");
+    CHECK(dev.stats.udp_rx == 1, "UDP RX counter");
+
+    /* No listener: dropped and counted. */
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 9999,
+                          "x", 1, 1);
+    before = dev.stats.udp_dropped;
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 1 && dev.stats.udp_dropped == before + 1,
+          "a datagram for an unbound port is dropped");
+
+    /* Bad checksum. */
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 4242,
+                          "hello", 5, 1);
+    frame[NET_ETH_HLEN + 20 + NET_UDP_HLEN] ^= 0xff;
+    before = dev.stats.bad_checksum;
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 1 && dev.stats.bad_checksum == before + 1,
+          "a bad UDP checksum is dropped and counted");
+
+    /* UDP length below the header size. */
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 4242,
+                          "hello", 5, 1);
+    put_be16(frame + NET_ETH_HLEN + 20 + 4, 4);
+    before = dev.stats.udp_bad_length;
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 1 && dev.stats.udp_bad_length == before + 1,
+          "a UDP length below 8 is dropped and counted");
+
+    /* UDP length beyond the IPv4 payload. */
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 4242,
+                          "hello", 5, 1);
+    put_be16(frame + NET_ETH_HLEN + 20 + 4, 500);
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 1 && dev.stats.udp_bad_length == before + 2,
+          "a UDP length beyond the IPv4 payload is dropped and counted");
+
+    /* A zero checksum means the sender did not compute one: accepted. */
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), dev.ip, 5353, 4242,
+                          "raw", 3, 0);
+    net_receive(&dev, frame, len);
+    CHECK(udp_hits == 2 && udp_last_len == 3,
+          "a zero checksum is accepted in IPv4");
+
+    udp_unbind(4242);
+    CHECK(udp_bind(4242, udp_test_handler, &marker) == 0,
+          "the port is free again after unbind");
+    udp_unbind(4242);
+}
+
+/* ------------------------------------------------------------------ */
+/* DNS                                                                 */
+/* ------------------------------------------------------------------ */
+
+static size_t t_put16(uint8_t *p, size_t off, uint16_t v)
+{
+    put_be16(p + off, v);
+    return off + 2;
+}
+
+static size_t t_put32(uint8_t *p, size_t off, uint32_t v)
+{
+    p[off] = (uint8_t)(v >> 24);
+    p[off + 1] = (uint8_t)(v >> 16);
+    p[off + 2] = (uint8_t)(v >> 8);
+    p[off + 3] = (uint8_t)v;
+    return off + 4;
+}
+
+static size_t t_put_name(uint8_t *p, size_t off, const char *name)
+{
+    while (*name)
+    {
+        const char *dot = name;
+        size_t n;
+
+        while (*dot && *dot != '.')
+            dot++;
+        n = (size_t)(dot - name);
+        p[off++] = (uint8_t)n;
+        memcpy(p + off, name, n);
+        off += n;
+        name = *dot ? dot + 1 : dot;
+    }
+    p[off++] = 0;
+    return off;
+}
+
+/* Header plus the echoed question; answers are appended by the caller at
+ * the returned offset.  The question always starts at offset 12, so
+ * 0xC00C is a valid compression pointer to it. */
+static size_t dns_begin(uint8_t *msg, uint16_t id, uint16_t flags,
+                        const char *qname, uint16_t ancount)
+{
+    size_t off = 0;
+
+    memset(msg, 0, 512);
+    off = t_put16(msg, off, id);
+    off = t_put16(msg, off, flags);
+    off = t_put16(msg, off, 1);
+    off = t_put16(msg, off, ancount);
+    off = t_put16(msg, off, 0);
+    off = t_put16(msg, off, 0);
+    off = t_put_name(msg, off, qname);
+    off = t_put16(msg, off, 1);
+    off = t_put16(msg, off, 1);
+    return off;
+}
+
+static size_t dns_answer_a(uint8_t *p, size_t off, int compressed,
+                           const char *owner, uint32_t ip)
+{
+    if (compressed)
+    {
+        p[off++] = 0xc0;
+        p[off++] = 0x0c;
+    }
+    else
+    {
+        off = t_put_name(p, off, owner);
+    }
+    off = t_put16(p, off, 1);
+    off = t_put16(p, off, 1);
+    off = t_put32(p, off, 60);
+    off = t_put16(p, off, 4);
+    return t_put32(p, off, ip);
+}
+
+static size_t dns_answer_cname(uint8_t *p, size_t off, int compressed,
+                               const char *owner, const char *target)
+{
+    size_t rdlen_at, rdata;
+
+    if (compressed)
+    {
+        p[off++] = 0xc0;
+        p[off++] = 0x0c;
+    }
+    else
+    {
+        off = t_put_name(p, off, owner);
+    }
+    off = t_put16(p, off, 5);
+    off = t_put16(p, off, 1);
+    off = t_put32(p, off, 60);
+    rdlen_at = off;
+    off = t_put16(p, off, 0);
+    rdata = off;
+    off = t_put_name(p, off, target);
+    put_be16(p + rdlen_at, (uint16_t)(off - rdata));
+    return off;
+}
+
+static size_t dns_answer_aaaa(uint8_t *p, size_t off, const char *owner)
+{
+    off = t_put_name(p, off, owner);
+    off = t_put16(p, off, 28);
+    off = t_put16(p, off, 1);
+    off = t_put32(p, off, 60);
+    off = t_put16(p, off, 16);
+    for (int i = 0; i < 16; i++)
+        p[off++] = (uint8_t)i;
+    return off;
+}
+
+static void test_dns_build_query(void)
+{
+    uint8_t msg[NET_DNS_MAX_MSG];
+    char long_label[65];
+    int n = dns_build_query("example.com", 0xbeef, msg, sizeof(msg));
+
+    CHECK(n == 12 + 13 + 4, "query length: header + name + qtype/qclass");
+    CHECK(get_be16(msg) == 0xbeef && get_be16(msg + 2) == 0x0100 &&
+              get_be16(msg + 4) == 1 && get_be16(msg + 6) == 0,
+          "query header: id, RD set, one question");
+    CHECK(msg[12] == 7 && memcmp(msg + 13, "example", 7) == 0 && msg[20] == 3 &&
+              memcmp(msg + 21, "com", 3) == 0 && msg[24] == 0,
+          "qname is length-prefixed labels plus the root");
+    CHECK(get_be16(msg + 25) == 1 && get_be16(msg + 27) == 1,
+          "qtype A, qclass IN");
+    CHECK(dns_build_query("example.com.", 1, msg, sizeof(msg)) == n,
+          "a trailing dot is accepted");
+
+    CHECK(dns_build_query("", 1, msg, sizeof(msg)) == -1,
+          "an empty name is rejected");
+    CHECK(dns_build_query("a..b", 1, msg, sizeof(msg)) == -1,
+          "an empty label is rejected");
+    CHECK(dns_build_query("example.com", 1, msg, 12) == -1,
+          "a too-small buffer is rejected");
+
+    memset(long_label, 'a', sizeof(long_label) - 1);
+    long_label[sizeof(long_label) - 1] = '\0';
+    CHECK(dns_build_query(long_label, 1, msg, sizeof(msg)) == -1,
+          "a label longer than 63 is rejected");
+}
+
+static void test_dns_parse_a(void)
+{
+    uint8_t msg[512];
+    uint32_t ip = 0;
+    size_t off = dns_begin(msg, 0x1234, 0x8180, "example.com", 1);
+
+    off = dns_answer_a(msg, off, 1, NULL, NET_IP4(93, 184, 216, 34));
+    CHECK(dns_parse_response(msg, off, 0x1234, "example.com", &ip) == 0 &&
+              ip == NET_IP4(93, 184, 216, 34),
+          "parse an A answer with a compressed owner name");
+    CHECK(dns_parse_response(msg, off, 0x1235, "example.com", &ip) == -EINVAL,
+          "a mismatched id is rejected");
+    CHECK(dns_parse_response(msg, off, 0x1234, "other.example", &ip) == -EINVAL,
+          "a mismatched question echo is rejected");
+    CHECK(dns_parse_response(msg, off - 2, 0x1234, "example.com", &ip) ==
+              -EINVAL,
+          "a truncated answer is rejected");
+
+    off = dns_begin(msg, 0x2222, 0x8183, "example.com", 0);
+    CHECK(dns_parse_response(msg, off, 0x2222, "example.com", &ip) == -ENOENT,
+          "NXDOMAIN is -ENOENT");
+
+    off = dns_begin(msg, 0x3333, 0x8182, "example.com", 0);
+    CHECK(dns_parse_response(msg, off, 0x3333, "example.com", &ip) == -EIO,
+          "SERVFAIL is -EIO");
+}
+
+static void test_dns_parse_cname(void)
+{
+    uint8_t msg[512];
+    uint32_t ip = 0;
+    size_t off = dns_begin(msg, 7, 0x8180, "www.example.com", 3);
+
+    off = dns_answer_cname(msg, off, 1, NULL, "example.com");
+    off = dns_answer_aaaa(msg, off, "example.com"); /* must be ignored */
+    off = dns_answer_a(msg, off, 0, "example.com", NET_IP4(1, 2, 3, 4));
+    CHECK(dns_parse_response(msg, off, 7, "www.example.com", &ip) == 0 &&
+              ip == NET_IP4(1, 2, 3, 4),
+          "a CNAME chain is followed and AAAA records are ignored");
+
+    /* An A record that does not belong to the chain is not accepted. */
+    off = dns_begin(msg, 8, 0x8180, "www.example.com", 2);
+    off = dns_answer_cname(msg, off, 1, NULL, "example.com");
+    off = dns_answer_a(msg, off, 0, "unrelated.test", NET_IP4(9, 9, 9, 9));
+    CHECK(dns_parse_response(msg, off, 8, "www.example.com", &ip) == -ENOENT,
+          "an A record outside the CNAME chain is ignored");
+}
+
+static void test_dns_parse_pointer_abuse(void)
+{
+    uint8_t msg[512];
+    uint32_t ip = 0;
+    size_t off, answer;
+
+    /* Owner name is a pointer to itself. */
+    off = dns_begin(msg, 9, 0x8180, "example.com", 1);
+    answer = off;
+    msg[off++] = 0xc0;
+    msg[off++] = (uint8_t)answer;
+    off = t_put16(msg, off, 1);
+    off = t_put16(msg, off, 1);
+    off = t_put32(msg, off, 60);
+    off = t_put16(msg, off, 4);
+    off = t_put32(msg, off, NET_IP4(5, 5, 5, 5));
+    CHECK(dns_parse_response(msg, off, 9, "example.com", &ip) == -EINVAL,
+          "a self-referential compression pointer is rejected");
+
+    /* Owner name points forward (also a loop risk). */
+    off = dns_begin(msg, 10, 0x8180, "example.com", 1);
+    answer = off;
+    msg[off++] = 0xc0;
+    msg[off++] = (uint8_t)(answer + 4);
+    off = t_put16(msg, off, 1);
+    off = t_put16(msg, off, 1);
+    off = t_put32(msg, off, 60);
+    off = t_put16(msg, off, 4);
+    off = t_put32(msg, off, NET_IP4(5, 5, 5, 5));
+    CHECK(dns_parse_response(msg, off, 10, "example.com", &ip) == -EINVAL,
+          "a forward compression pointer is rejected");
+
+    /* A pointer past the end of the message. */
+    off = dns_begin(msg, 11, 0x8180, "example.com", 1);
+    answer = off;
+    msg[off++] = 0xc0;
+    msg[off++] = (uint8_t)(sizeof(msg) - 1);
+    off = t_put16(msg, off, 1);
+    off = t_put16(msg, off, 1);
+    off = t_put32(msg, off, 60);
+    off = t_put16(msg, off, 4);
+    off = t_put32(msg, off, NET_IP4(5, 5, 5, 5));
+    CHECK(dns_parse_response(msg, off, 11, "example.com", &ip) == -EINVAL,
+          "a pointer outside the message is rejected");
+}
+
+/* Live resolver against the fake device: the poll hook answers the DNS
+ * query the stack just sent. */
+static int dns_inject_mode; /* 0 A answer, 1 NXDOMAIN, 2 no answer */
+static int dns_injected;
+
+static int inject_dns_reply(netdev_t *d)
+{
+    ipv4_pkt_t req;
+    uint8_t reply[512];
+    uint8_t frame[512];
+    uint16_t id, sport;
+    size_t off, len;
+
+    if (dns_injected || tx_count == 0)
+        return 0;
+    if (ipv4_parse(tx_frame, tx_len, &req) != 0 ||
+        req.proto != NET_IP_PROTO_UDP || req.payload_len < NET_UDP_HLEN + 12)
+        return 0;
+
+    sport = get_be16(req.payload);
+    if (get_be16(req.payload + 2) != NET_DNS_PORT)
+        return 0;
+    id = get_be16(req.payload + NET_UDP_HLEN);
+
+    dns_injected = 1;
+    if (dns_inject_mode == 2)
+        return 0;
+    if (dns_inject_mode == 1)
+    {
+        off = dns_begin(reply, id, 0x8183, "example.com", 0);
+    }
+    else
+    {
+        off = dns_begin(reply, id, 0x8180, "example.com", 1);
+        off = dns_answer_a(reply, off, 1, NULL, NET_IP4(93, 184, 216, 34));
+    }
+
+    len = build_udp_frame(frame, NET_IP4(10, 0, 2, 3), d->ip, NET_DNS_PORT,
+                          sport, reply, off, 1);
+    net_receive(d, frame, len);
+    return 1;
+}
+
+static void test_dns_resolve_live(void)
+{
+    uint32_t ip = 0;
+
+    setup_dev();
+    arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 3), peer_mac, now_ticks);
+    dns_set_server(NET_IP4(10, 0, 2, 3));
+    dns_inject_mode = 0;
+    dns_injected = 0;
+    poll_hook = inject_dns_reply;
+    CHECK(dns_resolve("example.com", &ip) == 0 &&
+              ip == NET_IP4(93, 184, 216, 34),
+          "dns_resolve obtains the A record over UDP");
+
+    setup_dev();
+    arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 3), peer_mac, now_ticks);
+    dns_inject_mode = 1;
+    dns_injected = 0;
+    poll_hook = inject_dns_reply;
+    CHECK(dns_resolve("example.com", &ip) == -ENOENT,
+          "dns_resolve reports NXDOMAIN");
+
+    setup_dev();
+    arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 3), peer_mac, now_ticks);
+    dns_inject_mode = 2;
+    dns_injected = 0;
+    tick_step = 1; /* the 100-tick deadline passes quickly */
+    poll_hook = inject_dns_reply;
+    CHECK(dns_resolve("example.com", &ip) == -ETIMEDOUT,
+          "dns_resolve times out when no answer arrives");
+    dns_set_server(0);
+}
+
 int main(void)
 {
     printf("net stack tests\n");
@@ -558,6 +1065,14 @@ int main(void)
     test_ipv4_send_oversized();
     test_foreign_frames_ignored();
     test_registry();
+    test_udp_checksum();
+    test_udp_send_zero_checksum();
+    test_udp_receive();
+    test_dns_build_query();
+    test_dns_parse_a();
+    test_dns_parse_cname();
+    test_dns_parse_pointer_abuse();
+    test_dns_resolve_live();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

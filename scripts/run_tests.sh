@@ -135,11 +135,13 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_time.c kernel/t
 
 # Test 24: network stack (compiles the real kernel/net/*.c).
 # Synthetic Ethernet frames through a fake netdev: checksums, header
-# parse/build, ARP cache and replies, IPv4 validation, ICMP echo and ping.
+# parse/build, ARP cache and replies, IPv4 validation, ICMP echo and ping,
+# UDP checksum/header validation and the DNS message code/resolver.
 echo "  Building test_net..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_net.c \
 	kernel/net/net.c kernel/net/ethernet.c kernel/net/arp.c \
-	kernel/net/ipv4.c kernel/net/icmp.c -o "$BUILD_DIR/test_net"
+	kernel/net/ipv4.c kernel/net/icmp.c kernel/net/udp.c \
+	kernel/net/dns.c -o "$BUILD_DIR/test_net"
 
 echo ""
 echo "Running tests..."

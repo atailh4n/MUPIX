@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.11** (see `sdk/VERSION`)
+**ABI version: 0.12** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -280,6 +280,8 @@ libc keeps its `< 0` tests.
 | 67 | `gettimeofday` | `gettimeofday` | `struct mupix_timeval *tv`, `void *tz` | `0` | `-errno` |
 | 68 | `nanosleep` | `nanosleep` | `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
 | 69 | `clock_nanosleep` | `clock_nanosleep` | clockid, flags, `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
+| 70 | `net_resolve` | `net_resolve` | name, `uint32_t *ip_out` | `0` | `-errno` |
+| 71 | `net_ping` | `net_ping` | ip, seq, `uint32_t *rtt_ticks_out` (may be NULL) | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -597,6 +599,27 @@ and `CLOCK_MONOTONIC` only. With `TIMER_ABSTIME` (1) in `flags`, `req` is an
 absolute time on that clock and the call returns immediately when it has
 already passed (the remainder argument is unused); otherwise it behaves
 like `nanosleep`. Flags other than `TIMER_ABSTIME` are `-EINVAL`.
+
+**70 `net_resolve(name, ip_out)`** and **71 `net_ping(ip, seq, rtt_out)`**
+are a **temporary** network interface until a socket API exists
+(EXPERIMENTAL; they will be replaced, not extended).
+
+* `net_resolve` resolves an A record with DNS over UDP and writes the
+  address to the 4-byte writable `ip_out`. The name is copied from
+  userland (at most 255 bytes) and must be non-empty. Errors: `-EFAULT`
+  for a bad pointer/string, `-ENODEV` without a network device, `-EINVAL`
+  for a malformed name, `-ENOENT` when the name does not exist
+  (NXDOMAIN), `-ETIMEDOUT` after two 100-tick attempts with no answer.
+  The resolver is 10.0.2.3 by default (QEMU user networking); the riscv64
+  bootargs can override it with `dns=a.b.c.d`.
+* `net_ping` sends one ICMP echo request to `ip` (host-order, the
+  `NET_IP4` convention) and waits for the matching reply; `seq` is
+  truncated to 16 bits. `rtt_out`, when non-NULL, receives the round trip
+  in 100 Hz kernel ticks. A reply is `0`; no reply (or a send failure) is
+  `-ETIMEDOUT`, and no network device is `-ENODEV`.
+* Addresses are host-order 32-bit values; `libc/include/net.h` adds
+  `net_aton`/`net_ntoa` for text conversion. The interface is per kernel,
+  not per process: there is no descriptor and no port ownership yet.
 
 #### Timekeeping semantics
 
@@ -1234,9 +1257,10 @@ may change at any time.
 
 * Syscall numbers 1..69 and their argument order; number 0 is invalid;
   numbering is append-only.  The thread/futex additions 59..64 (`clone`,
-  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`) and the
-  time additions 65..69 follow the same rule but are EXPERIMENTAL until
-  their ABIs settle.
+  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`), the time
+  additions 65..69 and the temporary network additions 70..71
+  (`net_resolve`, `net_ping`) follow the same rule but are EXPERIMENTAL
+  until their ABIs settle.
 * The 16-byte two-int64 layout of the timespec/timeval arguments (11.4,
   11.5) and the clock id numbers 0/1/4/7.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
@@ -1280,6 +1304,9 @@ may change at any time.
   `FUTEX_WAIT_BITSET` absolute deadlines on the monotonic tick clock.
 * The set of `clone` flags that are accepted-and-ignored
   (`CLONE_SYSVSEM`, `CLONE_DETACHED`).
+* The temporary network syscalls 70/71 (`net_resolve`, `net_ping`), their
+  errno set and the DNS server configuration; they will be replaced by a
+  socket API.
 
 ### 12.3 UNSPECIFIED
 
@@ -1291,7 +1318,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.11`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.12`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
