@@ -99,6 +99,12 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_utsname.c -o "$
 echo "  Building test_fb..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fb.c kernel/drivers/fb.c kernel/drivers/font8x8.c -o "$BUILD_DIR/test_fb"
 
+# Test 19: PCI helpers (header-only pure functions in arch/riscv64/include/
+# arch/pci.h): ECAM offsets with bounds, BAR size decoding and the MMIO
+# window allocator.  No arch code is linked.
+echo "  Building test_pci..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_pci.c -o "$BUILD_DIR/test_pci"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -136,6 +142,7 @@ run_test "pipe ring" "$BUILD_DIR/test_pipe"
 run_test "shell parser" "$BUILD_DIR/test_shell_parse"
 run_test "uname payload" "$BUILD_DIR/test_utsname"
 run_test "framebuffer helpers" "$BUILD_DIR/test_fb"
+run_test "PCI helpers" "$BUILD_DIR/test_pci"
 
 echo ""
 echo "================"

@@ -5,6 +5,7 @@
 #include <arch/initrd.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>
+#include <arch/pci.h>
 #include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <arch/timer.h>
@@ -278,6 +279,14 @@ static void higher_half_main(void)
     uintptr_t sp;
     asm volatile("mv %0, sp" : "=r"(sp));
     this_cpu()->kernel_stack_top = sp;
+
+    /*
+     * PCIe enumeration from the ECAM described by the DTB.  It must run
+     * before build_memmap(): mapping the ECAM extends the boot page-table
+     * arena, and the memmap reserves everything up to the arena end (see
+     * paging_map_mmio()).
+     */
+    pci_init();
 
     build_memmap(boot_dtb_pa, fdt_totalsize());
 

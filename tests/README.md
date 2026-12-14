@@ -33,6 +33,7 @@ change breaks a test:
 | `test_shell_parse` | `tests/test_shell_parse.c` + `user/shell/parse.c` | Real code (expansion callbacks stubbed). |
 | `test_utsname` | `tests/test_utsname.c` + `kernel/include/kernel/utsname.h` | Real code: the uname payload layout helpers. |
 | `test_fb` | `tests/test_fb.c` + `kernel/drivers/fb.c` | Real code: the pure framebuffer helpers (`fb_pixel_offset`, `fb_convert_color`, `fb_valid`); no video memory is touched. |
+| `test_pci` | `tests/test_pci.c` + `arch/riscv64/include/arch/pci.h` | Real code: the header-only pure PCI helpers (ECAM offset with bounds, BAR size decoding, MMIO window allocation). |
 
 ## Adding a suite
 

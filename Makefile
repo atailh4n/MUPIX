@@ -131,7 +131,8 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/trap_entry.o \
 	arch/riscv64/kernel/syscall.o \
 	arch/riscv64/drivers/virtio_mmio.o \
-	arch/riscv64/drivers/virtio_blk.o
+	arch/riscv64/drivers/virtio_blk.o \
+	arch/riscv64/drivers/pci.o
 endif
 
 # Generic kernel objects (source-relative).  The generic kernel is
