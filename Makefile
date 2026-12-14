@@ -149,6 +149,8 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/dag/dag.o \
+	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
@@ -187,6 +189,8 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/dag/dag.o \
+	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \

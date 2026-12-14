@@ -116,6 +116,11 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/displib -idirafter libc/include \
 	tests/test_disp_draw.c user/displib/disp_draw.c libc/src/font8x8.c \
 	-o "$BUILD_DIR/test_disp_draw"
 
+# Test 21: DAG core (compiles the real kernel/dag/dag.c).
+# Pure fixed-size graph bookkeeping: no arch headers, no kernel symbols.
+echo "  Building test_dag..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_dag.c kernel/dag/dag.c -o "$BUILD_DIR/test_dag"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -155,6 +160,7 @@ run_test "uname payload" "$BUILD_DIR/test_utsname"
 run_test "framebuffer helpers" "$BUILD_DIR/test_fb"
 run_test "PCI helpers" "$BUILD_DIR/test_pci"
 run_test "display helpers" "$BUILD_DIR/test_disp_draw"
+run_test "DAG core" "$BUILD_DIR/test_dag"
 
 echo ""
 echo "================"

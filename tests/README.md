@@ -34,6 +34,7 @@ change breaks a test:
 | `test_utsname` | `tests/test_utsname.c` + `kernel/include/kernel/utsname.h` | Real code: the uname payload layout helpers. |
 | `test_fb` | `tests/test_fb.c` + `kernel/drivers/fb.c` | Real code: the pure framebuffer helpers (`fb_pixel_offset`, `fb_convert_color`, `fb_valid`); no video memory is touched. |
 | `test_pci` | `tests/test_pci.c` + `arch/riscv64/include/arch/pci.h` | Real code: the header-only pure PCI helpers (ECAM offset with bounds, BAR size decoding, MMIO window allocation). |
+| `test_dag` | `tests/test_dag.c` + `kernel/dag/dag.c` | Real code: the pure fixed-size DAG core (readiness, pending counts, duplicate/self/cycle rejection, ready bitmask). |
 
 ## Adding a suite
 

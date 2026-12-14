@@ -1,5 +1,6 @@
 #include <kernel/boot.h>
 #include <kernel/console.h>
+#include <kernel/dag_run.h>
 #include <kernel/display.h>
 #include <kernel/fat32.h>
 #include <kernel/fat32_vfs.h>
@@ -93,6 +94,13 @@ void kernel_main(const boot_info_t *info)
     console_puts("MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
     console_puts("See the GNU General Public License for more details.\n");
     console_puts("\n");
+
+    /*
+     * Dependency-aware scheduling demo (kernel/dag/dag_run.c).  It runs
+     * before init exists, on the boot task, and finishes both graphs
+     * before returning; the shell starts afterwards with a clean console.
+     */
+    dag_demo();
 
     /* Architecture-specific: create or exec the first user process. */
     arch_start_init();
