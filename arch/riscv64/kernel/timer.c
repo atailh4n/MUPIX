@@ -2,6 +2,7 @@
 #include <arch/console.h>
 #include <arch/sbi.h>
 #include <arch/timer.h>
+#include <kernel/time.h>
 #include <kernel/sched.h>
 
 /*
@@ -98,6 +99,8 @@ void timer_enable(void)
 void timer_tick(void)
 {
     ticks++;
+    /* Anchor the monotonic clock's sub-tick fraction to this instant. */
+    time_note_tick_counter();
 
     /*
      * Re-arm (and clear the pending S-mode timer bit) BEFORE handing the

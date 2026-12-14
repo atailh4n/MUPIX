@@ -132,6 +132,14 @@ int64_t arch_time_rtc_epoch(void);
 
 /* Free-running counter for sub-tick interpolation, or a frequency of 0. */
 uint64_t arch_time_counter(void);
+
+/*
+ * time_note_tick_counter - anchor the monotonic sub-tick fraction
+ *
+ * Called by the arch timer handler on every tick, exactly where the tick
+ * count advances, so the fraction is measured from the tick boundary.
+ */
+void time_note_tick_counter(void);
 uint64_t arch_time_counter_hz(void);
 
 #endif /* KERNEL_TIME_H */

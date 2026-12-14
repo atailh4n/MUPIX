@@ -5,14 +5,15 @@
 /*
  * Kernel clock state.
  *
- * The monotonic clock is derived from the 100 Hz scheduler tick plus,
- * when the platform provides one, a cheap free-running counter for the
- * fraction of a tick (rdtime on riscv64).  The counter is read AFTER the
- * tick count: if a tick lands in between, the result is at most one tick
- * behind, never ahead, so two calls can never go backwards:
- *
- *   value = ticks * 10 ms + counter_in_tick
- *   tick lands: ticks+1, counter_in_tick ~ 0  ->  value grows
+ * The monotonic clock is the 100 Hz scheduler tick plus, when the
+ * platform provides a free-running counter (rdtime on riscv64), the
+ * fraction of a tick since the LAST tick.  The fraction MUST be measured
+ * from the counter value captured inside the tick handler
+ * (time_note_tick_counter): an unanchored counter % period is free
+ * running, so a tick landing between the tick-count read and the counter
+ * read could make the value step backwards by almost a whole tick (seen
+ * as ping RTTs of ~2^32 ns).  With the anchor and the order
+ * ticks -> anchor -> counter, the value never decreases.
  *
  * The realtime clock is anchored ONCE at boot: the RTC is read, and
  * realtime = rtc + (monotonic - monotonic_at_anchor).  It therefore
@@ -32,6 +33,18 @@ static uint64_t monotonic_anchor_ns;
 static int64_t realtime_anchor_ns;
 static int realtime_from_rtc;
 
+/* Counter value captured at the last tick by time_note_tick_counter(). */
+static volatile uint64_t tick_counter_base;
+
+/*
+ * Anchor the sub-tick fraction.  Called by the arch timer handler on every
+ * tick, right where the tick count advances.
+ */
+void time_note_tick_counter(void)
+{
+    tick_counter_base = arch_time_counter();
+}
+
 /* Sub-tick nanoseconds within the current tick, or 0 without a counter. */
 static uint64_t sub_tick_ns(void)
 {
@@ -45,7 +58,16 @@ static uint64_t sub_tick_ns(void)
     if (!period)
         return 0;
 
-    const uint64_t count = arch_time_counter() % period;
+    /*
+     * Anchor read BEFORE the counter: a tick in between then yields a
+     * fraction clamped below one period while the tick count is still the
+     * old one - behind, never ahead, so the next call cannot go backwards.
+     */
+    const uint64_t base = tick_counter_base;
+    uint64_t count = arch_time_counter() - base;
+
+    if (count >= period)
+        count = period - 1;
 
     /*
      * count < hz/100, so count * 1e9 < hz * 1e7: no overflow for any
