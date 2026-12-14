@@ -1,4 +1,5 @@
 #include <kernel/net.h>
+#include <kernel/time.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -28,7 +29,7 @@ static struct
     uint32_t from;
     uint16_t id;
     uint16_t seq;
-    uint64_t done_tick;
+    uint64_t done_ns;
 } ping;
 
 void icmp_reset(void)
@@ -110,11 +111,11 @@ void icmp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
         if (len < 12 || get_be32(pkt + 8) != PING_MAGIC)
             return;
         ping.state = 2;
-        ping.done_tick = net_ticks();
+        ping.done_ns = time_monotonic_ns();
     }
 }
 
-int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ticks)
+int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ns)
 {
     netdev_t *dev = net_first();
     uint8_t pkt[8 + PING_PAYLOAD];
@@ -134,11 +135,12 @@ int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ticks)
     ping.from = ip;
     ping.id = PING_ID;
     ping.seq = seq;
-    ping.done_tick = 0;
+    ping.done_ns = 0;
     ping.state = 1;
 
-    start = net_ticks();
-    deadline = start + NET_PING_TIMEOUT_TICKS;
+    start = time_monotonic_ns();
+    /* The timeout budget stays in ticks; only the RTT uses the ns clock. */
+    deadline = net_ticks() + NET_PING_TIMEOUT_TICKS;
 
     if (ipv4_send(dev, ip, NET_IP_PROTO_ICMP, pkt, sizeof(pkt)) != 0)
     {
@@ -151,8 +153,8 @@ int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ticks)
         net_poll(dev);
         if (ping.state == 2)
         {
-            if (rtt_ticks)
-                *rtt_ticks = (uint32_t)(ping.done_tick - start);
+            if (rtt_ns)
+                *rtt_ns = (uint32_t)(ping.done_ns - start);
             ping.state = 0;
             return 0;
         }

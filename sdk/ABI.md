@@ -281,7 +281,7 @@ libc keeps its `< 0` tests.
 | 68 | `nanosleep` | `nanosleep` | `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
 | 69 | `clock_nanosleep` | `clock_nanosleep` | clockid, flags, `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
 | 70 | `net_resolve` | `net_resolve` | name, `uint32_t *ip_out` | `0` | `-errno` |
-| 71 | `net_ping` | `net_ping` | ip, seq, `uint32_t *rtt_ticks_out` (may be NULL) | `0` | `-errno` |
+| 71 | `net_ping` | `net_ping` | ip, seq, `uint32_t *rtt_ns_out` (may be NULL) | `0` | `-errno` |
 | 72 | `net_connect` | `net_connect` | ip, port | `0` | `-errno` |
 | 73 | `net_send` | `net_send` | buf, len | bytes sent | `-errno` |
 | 74 | `net_recv` | `net_recv` | buf, max, timeout_ticks | bytes (0 = orderly close) | `-errno` |
@@ -619,7 +619,9 @@ are a **temporary** network interface until a socket API exists
 * `net_ping` sends one ICMP echo request to `ip` (host-order, the
   `NET_IP4` convention) and waits for the matching reply; `seq` is
   truncated to 16 bits. `rtt_out`, when non-NULL, receives the round trip
-  in 100 Hz kernel ticks. A reply is `0`; no reply (or a send failure) is
+  in nanoseconds from the monotonic clock (sub-tick on riscv64 via
+  rdtime; one 10 ms tick of resolution on i386). A reply is `0`; no reply
+  (or a send failure) is
   `-ETIMEDOUT`, and no network device is `-ENODEV`.
 * Addresses are host-order 32-bit values; `libc/include/net.h` adds
   `net_aton`/`net_ntoa` for text conversion. The interface is per kernel,

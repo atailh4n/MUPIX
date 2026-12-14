@@ -30,10 +30,10 @@ int net_resolve(const char *name, uint32_t *ip_out);
 
 /*
  * Send one ICMP echo request to @ip and wait for the reply.  @seq is
- * truncated to 16 bits; @rtt_ticks_out (may be NULL) receives the round
+ * truncated to 16 bits; @rtt_ns_out (may be NULL) receives the round
  * trip in 100 Hz kernel ticks.  Returns 0 or -1.
  */
-int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ticks_out);
+int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ns_out);
 
 /*
  * Experimental TCP client (syscalls 72..75, one kernel-global

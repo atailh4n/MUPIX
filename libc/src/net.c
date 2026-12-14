@@ -80,10 +80,10 @@ int net_resolve(const char *name, uint32_t *ip_out)
     return (int)syscall(70, (uintptr_t)name, (uintptr_t)ip_out, 0);
 }
 
-int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ticks_out)
+int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ns_out)
 {
     return (int)syscall(71, (uintptr_t)ip, (uintptr_t)seq,
-                        (uintptr_t)rtt_ticks_out);
+                        (uintptr_t)rtt_ns_out);
 }
 
 /* Experimental TCP client (syscalls 72..75), see libc/include/net.h. */

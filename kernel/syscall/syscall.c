@@ -1510,7 +1510,7 @@ static intptr_t sys_clock_nanosleep(uintptr_t a0, uintptr_t a1, uintptr_t a2,
  * Temporary network interface (70..71) until a socket API exists.
  *
  *   70 net_resolve(name, ip_out)      DNS A lookup, 4 bytes written
- *   71 net_ping(ip, seq, rtt_out)     synchronous ICMP echo, ticks
+ *   71 net_ping(ip, seq, rtt_out)     synchronous ICMP echo, RTT in ns
  *
  * Both validate every user pointer before doing anything.  A missing net
  * device is -ENODEV (the ping program reports that clearly); a ping with

@@ -292,10 +292,12 @@ void icmp_reset(void);
 
 /*
  * Send an echo request to @ip and wait for the matching reply.
- * @rtt_ticks receives the net_ticks() delta (0 when no tick source is
- * installed).  Returns 0 on a reply, -1 on send failure or timeout.
+ * @rtt_ns (may be NULL) receives the round-trip time in nanoseconds from
+ * the monotonic clock - sub-tick on riscv64 (rdtime), one tick (10 ms) on
+ * i386 where no calibrated sub-tick source exists.
+ * Returns 0 on a reply, -1 on send failure or timeout.
  */
-int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ticks);
+int net_ping(uint32_t ip, uint16_t seq, uint32_t *rtt_ns);
 
 /* ------------------------------------------------------------------ */
 /* UDP                                                                 */

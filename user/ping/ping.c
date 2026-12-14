@@ -99,8 +99,21 @@ int main(int argc, char *argv[])
         sent++;
         if (net_ping(ip, (uint32_t)seq, &rtt) == 0) {
             received++;
-            printf("reply from %s: seq=%d time=%d ticks\n",
-                   net_ntoa(ip, ipbuf), seq, (int)rtt);
+            /*
+             * rtt is nanoseconds; print milliseconds with three
+             * decimals.  Resolution is a tick on i386 (10 ms) and
+             * 100 ns on riscv64, where rdtime gives sub-tick time.
+             * The fraction is printed digit by digit: this libc's
+             * printf has no width or zero-padding specifiers.
+             */
+            {
+                const uint32_t frac = (rtt / 1000u) % 1000u;
+
+                printf("reply from %s: seq=%d time=%d.%d%d%d ms\n",
+                       net_ntoa(ip, ipbuf), seq, (int)(rtt / 1000000u),
+                       (int)(frac / 100u), (int)((frac / 10u) % 10u),
+                       (int)(frac % 10u));
+            }
         } else if (errno == ENODEV) {
             say(2, "ping: no network device\n");
             return 1;

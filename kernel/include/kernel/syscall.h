@@ -220,11 +220,11 @@
  * Temporary network interface (kernel/net/udp.c, kernel/net/dns.c):
  *   70 net_resolve(const char *name, uint32_t *ip_out)   -> 0 or -errno
  *   71 net_ping(uint32_t ip, uint32_t seq,
- *              uint32_t *rtt_ticks_out)                   -> 0 or -errno
+ *              uint32_t *rtt_ns_out)                      -> 0 or -errno
  *
  * net_resolve is DNS over UDP (A records).  net_ping is the synchronous
  * ICMP echo of the existing stack: seq is truncated to 16 bits and the RTT
- * is in 100 Hz kernel ticks.  Both are placeholders until a socket API
+ * is in nanoseconds (sub-tick on riscv64, a 10 ms tick on i386).  Both are placeholders until a socket API
  * exists, so they are EXPERIMENTAL.
  */
 #define SYS_NET_RESOLVE 70
