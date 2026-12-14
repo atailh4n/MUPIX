@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include <sys/utsname.h>
 #include "unistd.h"
+#include "sched.h"
 
 extern uintptr_t syscall(uintptr_t num, uintptr_t a, uintptr_t b, uintptr_t c);
 /* Five-argument form: reply (number plus four words). */
@@ -274,4 +275,35 @@ int getdents64(int fd, void *buf, int len)
 int fcntl(int fd, int cmd, int arg)
 {
     return syscall(49, (uintptr_t)fd, (uintptr_t)cmd, (uintptr_t)arg);
+}
+
+/*
+ * Threads (syscalls 59..62).
+ *
+ * clone() is the raw five-argument entry: the child returns 0 on the new
+ * stack, so only an assembly launcher may use a non-zero @stack (see
+ * libc/include/sched.h).
+ */
+int clone(uint32_t flags, uintptr_t stack, int *ptid, int *ctid,
+          uintptr_t tls)
+{
+    return (int)syscall5(59, (uintptr_t)flags, stack, (uintptr_t)ptid,
+                         (uintptr_t)ctid, tls);
+}
+
+int gettid(void)
+{
+    return (int)syscall(60, 0, 0, 0);
+}
+
+int exit_group(int status)
+{
+    syscall(61, (uintptr_t)status, 0, 0);
+    while (1)
+        ;
+}
+
+int getcpu(void)
+{
+    return (int)syscall(62, 0, 0, 0);
 }

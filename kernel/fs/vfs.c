@@ -171,7 +171,7 @@ int vfs_path_from_cwd(const char *in, char *out, size_t cap)
         return path_normalize(in, comps, &count, out, cap);
 
     task = sched_get_current();
-    cwd = (task && task->cwd[0]) ? task->cwd : "/";
+    cwd = (task && task->proc && task->proc->cwd[0]) ? task->proc->cwd : "/";
     clen = strlen(cwd);
     if (clen >= VFS_PATH_MAX)
         return VFS_ERR_NAME;
@@ -433,8 +433,8 @@ int vfs_permission(vfs_inode_t *inode, uint32_t mask)
         return VFS_ERR_INVALID;
 
     task = sched_get_current();
-    uid = task ? task->uid : 0;
-    gid = task ? task->gid : 0;
+    uid = (task && task->proc) ? task->proc->uid : 0;
+    gid = (task && task->proc) ? task->proc->gid : 0;
 
     /* Root bypasses DAC entirely (documented policy, not a bug). */
     if (uid == 0)

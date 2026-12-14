@@ -27,7 +27,7 @@
  *
  *     pipe lock -> sched_state_lock
  *
- * O_NONBLOCK is a per-descriptor flag (sched_task_t.fd_nonblock, set by
+ * O_NONBLOCK is a per-descriptor flag (process_t.fd_nonblock, set by
  * fcntl or pipe2): a non-blocking empty read or full write returns
  * -EAGAIN instead of blocking.
  *

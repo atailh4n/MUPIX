@@ -6,12 +6,12 @@
 #include <kernel/types.h>
 
 /**
- * Shared-memory objects and their per-task mappings (kernel/mm/shmem.c).
+ * Shared-memory objects and their per-process mappings (kernel/mm/shmem.c).
  *
  * A shm object owns one contiguous physical run of zeroed frames.  User
  * mappings are tracked per task so the frames stay alive while mapped:
  * every mapping holds one object reference, released only by shm_unmap()
- * or by task_release_mappings() at exec/reap.  The frames themselves are
+ * or by process_release_mappings() at exec/reap.  The frames themselves are
  * freed by the object's destroy callback, i.e. when the last handle AND
  * the last mapping are gone.
  *
@@ -21,6 +21,7 @@
  */
 
 struct sched_task;
+struct process;
 
 /* Largest object shm_create() accepts (1 MiB = 256 frames). */
 #define SHM_MAX_SIZE (1024u * 1024u)
@@ -94,13 +95,13 @@ struct object_header;
  * @object: object referenced by a VMA_KIND_SHM node
  *
  * Decrements the object's mapping count (when it is a shm object) and
- * dereferences it.  Used by munmap and by task_release_mappings().
+ * dereferences it.  Used by munmap and by process_release_mappings().
  */
 void shm_mapping_release(struct object_header *object);
 
 /**
- * task_release_mappings - Drop every mapping of @task before its
- *                          address space @dir_phys is destroyed
+ * process_release_mappings - Drop every mapping of @proc before its
+ *                            address space @dir_phys is destroyed
  *
  * Must run BEFORE paging_destroy_dir(): otherwise the directory teardown
  * would pmm_free the shm frames through their still-present user PTEs and
@@ -110,6 +111,6 @@ void shm_mapping_release(struct object_header *object);
  * paging_destroy_dir() frees their frames.  Called from exec (old
  * directory) and from the reaper (zombie directory).
  */
-void task_release_mappings(struct sched_task *task, phys_addr_t dir_phys);
+void process_release_mappings(struct process *proc, phys_addr_t dir_phys);
 
 #endif /* KERNEL_SHMEM_H */

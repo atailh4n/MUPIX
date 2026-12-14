@@ -132,7 +132,7 @@ int pipe_create(int fds[2])
     if (!fds || !current)
         return -EBADF;
 
-    security.owner_id = current->uid;
+    security.owner_id = current->proc->uid;
     security.mode = OBJECT_ACCESS_ALL;
 
     object = object_create(&pipe_type, sizeof(pipe_body_t), &security);

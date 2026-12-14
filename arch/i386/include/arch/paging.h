@@ -158,7 +158,7 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
  *
  * Clears present leaf PTEs (never the page-table frames) and invalidates
  * the TLB for the pages when @dir_phys is the active directory.  Used by
- * shm_unmap() and by task_release_mappings() before a directory is freed.
+ * shm_unmap() and by process_release_mappings() before a directory is freed.
  */
 void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len);
 

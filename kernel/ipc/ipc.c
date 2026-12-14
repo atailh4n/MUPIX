@@ -103,7 +103,7 @@ int ipc_endpoint_create(void)
     if (!current)
         return -1;
 
-    security.owner_id = current->uid;
+    security.owner_id = current->proc->uid;
     security.mode = OBJECT_ACCESS_ALL;
 
     object = object_create(&endpoint_object_type, sizeof(endpoint_body_t),

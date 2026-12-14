@@ -149,6 +149,7 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/process/process.o \
 	kernel/dag/dag.o \
 	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
@@ -189,6 +190,7 @@ KERNEL_OBJS = \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
+	kernel/process/process.o \
 	kernel/dag/dag.o \
 	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
@@ -247,7 +249,8 @@ LIBC_USER_OBJS = \
 # Userspace programs (source-relative).  dispsrv is the display server,
 # term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
-	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term
+	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term \
+	user/thtest/thtest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -398,6 +401,10 @@ $(BARCH)/user/id/id: $(BARCH)/user/id/id.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/thtest/thtest: $(BARCH)/user/thtest/thtest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -486,6 +493,10 @@ $(BARCH)/user/cat/cat.o: user/cat/cat.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/id/id.o: user/id/id.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/thtest/thtest.o: user/thtest/thtest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

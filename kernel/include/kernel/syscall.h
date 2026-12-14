@@ -160,6 +160,25 @@
 #define SYS_DISPLAY_MAP        56
 #define SYS_DISPLAY_FLUSH      57
 #define SYS_DISPLAY_READ_INPUT 58
+/*
+ * Threads (kernel/process/process.c, kernel/mm/sched.c):
+ *   59 clone(flags, stack, ptid, ctid, tls) -> child tid (parent) / 0 (child)
+ *   60 gettid()                              -> caller's thread id
+ *   61 exit_group(status)                   -> terminates the process
+ *
+ * clone with CLONE_THREAD joins the caller's process (same address space,
+ * same descriptor table); without it, it is fork-like and returns a new
+ * process.  @stack is the child's user stack (0 = inherit).  See
+ * kernel/process.h for the flag subset.
+ */
+#define SYS_CLONE      59
+#define SYS_GETTID     60
+#define SYS_EXIT_GROUP 61
+/*
+ * 62 getcpu() -> the index of the CPU executing the caller.  Diagnostic
+ * only: it exists so userland (the thread test) can observe SMP placement.
+ */
+#define SYS_GETCPU     62
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

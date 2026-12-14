@@ -218,7 +218,7 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
  * @dir_phys: Sv39 root, or 0 for the kernel root
  *
  * Clears present leaf PTEs (never the page-table frames) and flushes the
- * TLB.  Used by shm_unmap() and by task_release_mappings() before a
+ * TLB.  Used by shm_unmap() and by process_release_mappings() before a
  * directory is freed.
  */
 void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len);

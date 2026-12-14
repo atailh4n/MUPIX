@@ -21,7 +21,7 @@
  * OBJECT REFERENCES: a node with @object non-NULL (kind VMA_KIND_SHM)
  * owns one reference on that object.  The list routines themselves never
  * take or drop references; the caller that creates the node takes one and
- * the code that destroys the node drops it (task_release_mappings() at
+ * the code that destroys the node drops it (process_release_mappings() at
  * exec/reap, shm_unmap() for a single mapping).
  */
 
@@ -107,7 +107,7 @@ int vma_clone(vma_t *src, vma_t **dst);
  * vma_destroy_all - Free every node of @list
  *
  * Frees the nodes only; object references are the caller's business (see
- * task_release_mappings()).
+ * process_release_mappings()).
  */
 void vma_destroy_all(vma_t *list);
 

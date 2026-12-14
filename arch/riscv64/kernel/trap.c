@@ -314,7 +314,9 @@ static void trap_dispatch(struct trap_frame *f)
              */
             sched_task_t *current = sched_get_current();
             struct trap_frame *saved = NULL;
-            const int published = current && (uint32_t)f->a7 == SYS_FORK;
+            const uint32_t nr = (uint32_t)f->a7;
+            const int published =
+                current && (nr == SYS_FORK || nr == SYS_CLONE);
 
             if (published)
             {
@@ -326,6 +328,14 @@ static void trap_dispatch(struct trap_frame *f)
 
             if (published)
                 current->user_regs = (struct regs *)saved;
+
+            /*
+             * A sibling called exit_group(): this thread was asked to die
+             * at a safe point.  The syscall has returned, so no lock is
+             * held; exit for good.  Never returns.
+             */
+            if (current && current->exit_requested)
+                sched_exit(current->proc->exit_status);
 
             /* ecall is 4 bytes on RV64GC (no compressed ecall encoding). */
             f->sepc += 4;

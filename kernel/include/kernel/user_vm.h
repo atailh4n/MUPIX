@@ -17,6 +17,7 @@
  */
 
 struct sched_task;
+struct process;
 
 /* PROT_* bits (the user ABI values). */
 #define USER_PROT_NONE  0u
@@ -35,7 +36,7 @@ struct sched_task;
 
 /**
  * user_vm_setup - Initialize the regions of a freshly exec'd image
- * @task:        current task (its VMA list must have been released)
+ * @proc:        current process (its VMA list must have been released)
  * @image_end:   highest loaded ELF segment end
  * @stack_base:  first page of the user stack
  * @stack_pages: number of stack pages
@@ -45,7 +46,7 @@ struct sched_task;
  * stack guard), mmap_hint = stack_base, and records the stack itself as a
  * VMA_KIND_STACK node.  The heap VMA appears when brk first grows.
  */
-void user_vm_setup(struct sched_task *task, uintptr_t image_end,
+void user_vm_setup(struct process *proc, uintptr_t image_end,
                    uintptr_t stack_base, uintptr_t stack_pages);
 
 /** user_brk - brk(2): query (addr == 0) or move the program break. */

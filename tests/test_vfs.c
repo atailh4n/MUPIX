@@ -86,10 +86,13 @@ void kfree(void *ptr)
  * provides the same symbol backed by one mutable task, so a test can
  * change credentials with the very helpers the setuid syscall uses.
  */
+static process_t test_proc;
 static sched_task_t test_task;
 
 sched_task_t *sched_get_current(void)
 {
+    /* The shared state (uid/gid, cwd, ...) now lives in the process. */
+    test_task.proc = &test_proc;
     return &test_task;
 }
 
@@ -623,8 +626,8 @@ static void test_begin(void)
     mount_b_root = NULL;
     ram_dynamic_cleanup();
     /* Every test starts as root; permission tests change this. */
-    test_task.uid = 0;
-    test_task.gid = 0;
+    test_proc.uid = 0;
+    test_proc.gid = 0;
 }
 
 static bool same_inode(const char *a, const char *b)
@@ -1163,8 +1166,8 @@ static void test_permissions(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_task.uid = 1000;
-    test_task.gid = 1000;
+    test_proc.uid = 1000;
+    test_proc.gid = 1000;
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "owner may read");
     vfs_close(file);
@@ -1172,21 +1175,21 @@ static void test_permissions(void)
                    "owner may write");
     vfs_close(file);
 
-    test_task.uid = 2000; /* same group, group bits are r-- */
-    test_task.gid = 1000;
+    test_proc.uid = 2000; /* same group, group bits are r-- */
+    test_proc.gid = 1000;
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "group may read");
     vfs_close(file);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_WRONLY, &file), VFS_ERR_ACCESS,
                    "group may not write");
 
-    test_task.uid = 2000; /* neither owner nor group: other bits are --- */
-    test_task.gid = 2000;
+    test_proc.uid = 2000; /* neither owner nor group: other bits are --- */
+    test_proc.gid = 2000;
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
                    "other is denied");
 
-    test_task.uid = 0; /* root bypasses DAC */
-    test_task.gid = 0;
+    test_proc.uid = 0; /* root bypasses DAC */
+    test_proc.gid = 0;
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDWR, &file), VFS_OK,
                    "root bypasses DAC");
     vfs_close(file);
@@ -1206,24 +1209,24 @@ static void test_permission_traversal(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_task.uid = 1000;
-    test_task.gid = 1000;
+    test_proc.uid = 1000;
+    test_proc.gid = 1000;
     TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_OK,
                    "owner traverses a 0700 directory");
     vfs_inode_dereference(inode);
 
-    test_task.uid = 2000;
-    test_task.gid = 2000;
+    test_proc.uid = 2000;
+    test_proc.gid = 2000;
     TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_ERR_ACCESS,
                    "another uid is denied 0700 traversal");
 
-    test_task.uid = 1000;
-    test_task.gid = 1000;
+    test_proc.uid = 1000;
+    test_proc.gid = 1000;
     TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_ERR_ACCESS,
                    "0644 denies traversal (no x) even for read");
 
-    test_task.uid = 0;
-    test_task.gid = 0;
+    test_proc.uid = 0;
+    test_proc.gid = 0;
     TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_OK,
                    "root traverses a 0644 directory");
     vfs_inode_dereference(inode);
@@ -1242,8 +1245,8 @@ static void test_permission_mutation(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_task.uid = 1000;
-    test_task.gid = 1000;
+    test_proc.uid = 1000;
+    test_proc.gid = 1000;
 
     /* d500 is r-x for its owner: write is missing. */
     TEST_ASSERT_EQ(vfs_create("/d500/new", 0666, NULL), VFS_ERR_ACCESS,
@@ -1270,7 +1273,7 @@ static void test_permission_vs_read_only(void)
     mount_a_root = build_tree_a(a);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_ro, NULL), VFS_OK,
                    "mount a read-only filesystem");
-    test_task.uid = 0;
+    test_proc.uid = 0;
     TEST_ASSERT_EQ(vfs_create("/x", 0666, NULL), VFS_ERR_READ_ONLY,
                    "root on a read-only fs gets READ_ONLY");
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
@@ -1279,8 +1282,8 @@ static void test_permission_vs_read_only(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK,
                    "mount a writable filesystem");
-    test_task.uid = 1000;
-    test_task.gid = 1000;
+    test_proc.uid = 1000;
+    test_proc.gid = 1000;
     TEST_ASSERT_EQ(vfs_create("/d500/x", 0666, NULL), VFS_ERR_ACCESS,
                    "a permission failure is ACCESS");
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
@@ -1304,10 +1307,10 @@ static void test_credentials(void)
      */
     TEST_ASSERT_EQ(sched_task_setgid(&test_task, 1000), 0,
                    "root may setgid(1000)");
-    TEST_ASSERT_EQ(test_task.gid, 1000, "gid is now 1000");
+    TEST_ASSERT_EQ(test_proc.gid, 1000, "gid is now 1000");
     TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
                    "root may setuid(1000)");
-    TEST_ASSERT_EQ(test_task.uid, 1000, "uid is now 1000");
+    TEST_ASSERT_EQ(test_proc.uid, 1000, "uid is now 1000");
 
     TEST_ASSERT_EQ(sched_task_setgid(&test_task, 0), -1,
                    "a non-root task cannot regain gid 0");
@@ -1317,7 +1320,7 @@ static void test_credentials(void)
                    "re-setting the own gid is a no-op");
     TEST_ASSERT_EQ(sched_task_setuid(&test_task, 0), -1,
                    "a dropped task cannot regain root");
-    TEST_ASSERT_EQ(test_task.uid, 1000, "uid stays 1000");
+    TEST_ASSERT_EQ(test_proc.uid, 1000, "uid stays 1000");
     TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
                    "re-setting the own uid is a no-op");
 
@@ -1325,8 +1328,8 @@ static void test_credentials(void)
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "uid 1000 may read the 0640 file");
     vfs_close(file);
-    test_task.uid = 2000;
-    test_task.gid = 2000;
+    test_proc.uid = 2000;
+    test_proc.gid = 2000;
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
                    "the same open is denied for uid 2000");
 

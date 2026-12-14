@@ -186,6 +186,8 @@ Thread-local storage is not part of the kernel ABI yet; the two ports differ:
   restores the user value before `sret`. A program may therefore keep TLS
   state in `tp` and it survives traps and preemption (a user-managed
   thread pointer; there is no `__tls_get_addr` support in the kernel).
+  `clone(CLONE_SETTLS, ..., tls)` sets the child thread's `tp` to `tls`,
+  which is how a runtime gives each thread its own TLS block.
   The user linker script (`user/user64.ld`) emits a `PT_TLS` segment for
   `.tdata`/`.tbss` inside the data `PT_LOAD`; the kernel does not
   interpret it, but a libc finds it through `AT_PHDR` and sets `tp`
@@ -267,6 +269,10 @@ libc keeps its `< 0` tests.
 | 56 | `display_map` | `display_map` | fd, vaddr, writable | `0` | `-errno` |
 | 57 | `display_flush` | `display_flush` | fd, x, y, w, h | `0` | `-errno` |
 | 58 | `display_read_input` | `display_read_input` | fd, buf, len | `1` (one byte) | `-errno` |
+| 59 | `clone` | `clone` | flags, stack, ptid, ctid, tls | child tid (parent) / `0` (child) | `-errno` |
+| 60 | `gettid` | `gettid` | — | thread id | — |
+| 61 | `exit_group` | `exit_group` | status | does not return | does not return |
+| 62 | `getcpu` | `getcpu` | — | CPU index | — |
 
 ### 3.1 Per-syscall details
 
@@ -468,6 +474,49 @@ writable), returning `1`. Needs read access on `fd`; returns `-ENODEV`
 when the platform has no input source, `-EINVAL` / `-EFAULT` for bad
 arguments.
 
+**59 `clone(flags, stack, ptid, ctid, tls)`** creates a thread
+(`CLONE_THREAD`) or a process. The child resumes after the syscall with
+`0` as its result and on `stack` as its user stack (`0` inherits the
+parent's); the parent gets the child's tid. The understood flags are
+Linux's: `CLONE_VM` 0x100, `CLONE_FS` 0x200, `CLONE_FILES` 0x400,
+`CLONE_SIGHAND` 0x800, `CLONE_THREAD` 0x10000, `CLONE_SYSVSEM` 0x40000
+(ignored), `CLONE_SETTLS` 0x80000, `CLONE_PARENT_SETTID` 0x100000,
+`CLONE_CHILD_SETTID` 0x200000, `CLONE_CHILD_CLEARTID` 0x2000000, plus
+`SIGCHLD` 0x11 in the low byte.
+
+* `CLONE_THREAD` requires `VM|FS|FILES|SIGHAND` and forbids a termination
+  signal; the child joins the caller's process (shared address space,
+  descriptor table, cwd, credentials) and the two threads have different
+  `gettid()` but the same `getpid()`.
+* Without `CLONE_THREAD` it is fork-like: a new process with a private
+  copy of the address space and a duplicated descriptor table. TH1
+  limitation: `CLONE_VM`/`CLONE_FS`/`CLONE_FILES` without `CLONE_THREAD`
+  do not share across processes, they fall back to the copy.
+* `stack` is the child's user stack pointer; the kernel stack is always
+  allocated fresh, so two threads never share one.
+* `CLONE_SETTLS`: on riscv64 the child's `tp` is set to `tls` (the kernel
+  preserves the user `tp` across traps). i386 has no thread pointer and
+  ignores it.
+* `CLONE_PARENT_SETTID` writes the child tid to `*ptid` in the parent;
+  `CLONE_CHILD_SETTID` writes it to `*ctid` when the child first runs;
+  `CLONE_CHILD_CLEARTID` records `ctid` and zeroes it at thread exit. TH1
+  only stores the zero -- waking a futex waiter needs `futex` (TH2).
+* Every user pointer is validated; an invalid one is `-EFAULT`, an
+  unsupported flag combination `-EINVAL`.
+
+**60 `gettid()`** returns the calling thread's unique id. **7 `getpid()`**
+returns the thread-group id (the leader's tid), which is shared by all
+threads of a process.
+
+**61 `exit_group(status)`** terminates every thread of the process with
+`status`; the process becomes waitable. **5 `exit(status)`** terminates
+only the calling thread -- the process exits when its last thread does,
+with the last exit status unless `exit_group` set one.
+
+**62 `getcpu()`** returns the index of the CPU executing the caller. It
+is diagnostic only (the scheduler may migrate the caller immediately
+after), used by the SMP thread test. **EXPERIMENTAL**.
+
 ---
 
 ## 4. Return values and error convention
@@ -507,7 +556,7 @@ arguments.
 The user-visible descriptor is a **small non-negative integer**:
 
 * fds are indices `0 .. FD_MAX-1` (`FD_MAX` = 64) into the per-process
-  descriptor table `sched_task_t::fd_map[]`;
+  descriptor table `process_t::fd_map[]`;
 * allocation returns the **lowest free** number, so fds start at 0 and are
   reused the POSIX way (a closed fd number is the next one handed out);
 * the value is opaque: use it only as an argument to fd syscalls and compare
@@ -521,9 +570,10 @@ invalid handle.
 
 ### 5.2 Table model
 
-* Each process owns one descriptor table (`sched_task_t::fd_map`) plus the
-  handle table (`sched_task_t::objects`) it indexes. Both are created
-  lazily. Kernel-only tasks may have neither.
+* Each process owns one descriptor table (`process_t::fd_map`) plus the
+  handle table (`process_t::objects`) it indexes. Both are created
+  lazily; the threads of a process share them. Kernel-only tasks may have
+  neither.
 * Handles are only meaningful to the process that owns them; the fd is
   only meaningful to the process that owns the table.
 * The table is kept across `exec` and destroyed at reap; `fd_map` is inline
@@ -531,8 +581,8 @@ invalid handle.
 * `close` is generic: it works for files, endpoints, pipes, shared-memory
   objects, console objects and restricted capabilities alike.
 * Each fd also carries the per-descriptor status bits: `FD_CLOEXEC` and
-  `O_NONBLOCK` live in two 64-bit bitmaps in the task descriptor
-  (`sched_task_t::fd_cloexec`, `fd_nonblock`), indexed by **fd number**.
+  `O_NONBLOCK` live in two 64-bit bitmaps in the process descriptor
+  (`process_t::fd_cloexec`, `fd_nonblock`), indexed by **fd number**.
   `fcntl` manipulates them; they are inherited by `fork` and travel with the
   descriptor through `dup`/`dup2`.
 
@@ -872,19 +922,30 @@ work. The initrd is intrinsically read-only.
   always execs the shell), so that decision lives in the shell; without a
   display, fd 3 is free, the probe fails and the normal shell runs.
 * **fork/exec/wait/exit**: see section 3.1. `wait` reaps a zombie child.
-* **Working directory**: one canonical absolute path per task
-  (`sched_task_t::cwd`, `VFS_PATH_MAX` bytes inline in the descriptor).
+* **Working directory**: one canonical absolute path per process
+  (`process_t::cwd`, `VFS_PATH_MAX` bytes inline in the descriptor, shared
+  by its threads).
   It starts at `/`, `fork` copies it, `exec` keeps it, `chdir` changes it
   and `getcwd` reads it. Relative paths in `open`, `stat`, `unlink` and
   `mkdir` resolve against it (section 10.2). `fchdir` is `-ENOTSUP`
   (section 3.1).
+* **Processes and threads**: `struct process` owns the shared state of an
+  address space (page directory, handle/descriptor tables, cwd,
+  credentials, VMA list, brk/mmap state); `sched_task_t` is one thread
+  that points at it. A thread-group leader's tid is the process pid
+  (`getpid`); every thread has its own tid (`gettid`) and kernel stack.
+  `clone(CLONE_THREAD)` adds a thread, fork-like `clone`/`fork` creates a
+  process. The process refcount is "threads + one identity reference";
+  the identity keeps the zombie leader waitable until the parent reaps
+  it.
 * **PIDs**: allocated monotonically from 1 (`next_pid` starts at 1); the
   idle/boot tasks also consume pids. `getpid` returns 0 only when there is
-  no current task. Each child records its parent's pid.
-* **Address space**: each user task has a private page directory; the
-  kernel half is shared. Per-task regions (image, stack, brk heap,
-  anonymous mmap, shm mappings) are tracked in one VMA list. `exec` builds
-  a new address space and releases the old one.
+  no current task. Each process records its parent's pid.
+* **Address space**: each process has a private page directory; the
+  kernel half is shared. Per-process regions (image, stack, brk heap,
+  anonymous mmap, shm mappings) are tracked in one VMA list. `exec`
+  de-threads (every other thread is retired), builds a new address space
+  and releases the old one.
 * **Stacks**: the user stack is set up by the ELF loader (i386: 4 pages
   just below the user/kernel boundary, with a small random offset;
   riscv64: 16 KiB just below `USER_TOP`), together with the initial
@@ -1031,7 +1092,9 @@ may change at any time.
 ### 12.1 FROZEN (no change without a major ABI bump)
 
 * Syscall numbers 1..58 and their argument order; number 0 is invalid;
-  numbering is append-only.
+  numbering is append-only.  The TH1 additions 59..62 (`clone`, `gettid`,
+  `exit_group`, `getcpu`) follow the same rule but are EXPERIMENTAL until
+  the thread ABI settles.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
 * The negative-errno failure convention of section 4 (a failure result is

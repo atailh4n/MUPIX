@@ -47,7 +47,7 @@ static uintptr_t align_up(uintptr_t v)
     return (v + USER_PAGE_SIZE - 1) & ~(uintptr_t)(USER_PAGE_SIZE - 1);
 }
 
-void user_vm_setup(sched_task_t *task, uintptr_t image_end,
+void user_vm_setup(process_t *task, uintptr_t image_end,
                    uintptr_t stack_base, uintptr_t stack_pages)
 {
     if (!task)
@@ -135,7 +135,7 @@ static int map_anon_range(uintptr_t start, size_t len, uint32_t prot)
 }
 
 /* Keep the single HEAP VMA in sync with the current break. */
-static void heap_vma_sync(sched_task_t *task, uintptr_t end)
+static void heap_vma_sync(process_t *task, uintptr_t end)
 {
     vma_t **pp = &task->vmas;
 
@@ -166,7 +166,7 @@ static void heap_vma_sync(sched_task_t *task, uintptr_t end)
 
 intptr_t user_brk(uintptr_t addr)
 {
-    sched_task_t *task = sched_get_current();
+    process_t *task = current_proc();
 
     if (!task)
         return 0;
@@ -234,7 +234,7 @@ intptr_t user_brk(uintptr_t addr)
 intptr_t user_mmap(void *addr, size_t len, int prot, int flags, int fd,
                    uint32_t offset)
 {
-    sched_task_t *task = sched_get_current();
+    process_t *task = current_proc();
     uintptr_t map_addr;
     size_t map_len;
 
@@ -328,7 +328,7 @@ intptr_t user_mmap(void *addr, size_t len, int prot, int flags, int fd,
 
 intptr_t user_munmap(void *addr, size_t len)
 {
-    sched_task_t *task = sched_get_current();
+    process_t *task = current_proc();
     const uintptr_t start = (uintptr_t)addr;
     size_t map_len;
     vma_t *removed = NULL;
@@ -389,7 +389,7 @@ intptr_t user_munmap(void *addr, size_t len)
 
 intptr_t user_mprotect(void *addr, size_t len, int prot)
 {
-    sched_task_t *task = sched_get_current();
+    process_t *task = current_proc();
     const uintptr_t start = (uintptr_t)addr;
     size_t map_len;
 

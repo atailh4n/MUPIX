@@ -29,7 +29,7 @@
  *
  * MAPPING LIFETIME
  *   shm_map() records the mapping as a VMA node.  shm_unmap() clears the
- *   PTEs, drops the reference and frees the node.  task_release_mappings()
+ *   PTEs, drops the reference and frees the node.  process_release_mappings()
  *   does the same for every shm node and is called at exec and at reap
  *   BEFORE paging_destroy_dir(), because the directory teardown would
  *   otherwise pmm_free the shm frames through their still-present PTEs
@@ -118,7 +118,7 @@ int shm_create(size_t size)
     if (rounded == 0 || rounded > SHM_MAX_SIZE)
         return -1;
 
-    security.owner_id = current->uid;
+    security.owner_id = current->proc->uid;
     security.mode = OBJECT_ACCESS_ALL;
 
     object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
@@ -172,7 +172,7 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
 
 int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
 {
-    sched_task_t *self = sched_get_current();
+    process_t *self = current_proc();
     const int writable = (flags & SHM_MAP_WRITABLE) != 0;
     shm_body_t *shm;
     size_t len;
@@ -273,7 +273,7 @@ object_header_t *shm_adopt(phys_addr_t first_frame, size_t size)
 
 int shm_unmap(uintptr_t vaddr)
 {
-    sched_task_t *self = sched_get_current();
+    process_t *self = current_proc();
     vma_t *node;
     vma_t *removed = NULL;
     shm_body_t *shm;
@@ -320,15 +320,15 @@ void shm_mapping_release(object_header_t *object)
     object_dereference(object);
 }
 
-void task_release_mappings(sched_task_t *task, phys_addr_t dir_phys)
+void process_release_mappings(process_t *proc, phys_addr_t dir_phys)
 {
     vma_t *node;
 
-    if (!task)
+    if (!proc)
         return;
 
-    node = task->vmas;
-    task->vmas = NULL;
+    node = proc->vmas;
+    proc->vmas = NULL;
 
     while (node)
     {

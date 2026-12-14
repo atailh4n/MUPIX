@@ -8,6 +8,7 @@
 #include <kernel/console.h>
 #include <kernel/sched.h>
 #include <kernel/syscall.h>
+#include <kernel/task.h>
 
 /*
  * i386 syscall glue.
@@ -37,25 +38,41 @@ void syscall_handler(struct regs *r)
     };
 
     /*
-     * fork() needs the parent's saved user frame (eip/esp/eflags and the
-     * general registers), which is not part of the six-argument ABI.  The
-     * current task descriptor carries a user_regs slot used by
-     * task_bootstrap when a forked child first runs; publish the frame
-     * there for the duration of the call and restore it afterwards.
-     * Interrupts are disabled in this gate (0xEE), and the slot is
-     * per-task, so no other CPU can observe it.
+     * fork() and clone() need the parent's saved user frame (eip/esp/
+     * eflags and the general registers), which is not part of the
+     * six-argument ABI.  The current task descriptor carries a user_regs
+     * slot used by task_bootstrap when a forked child first runs; publish
+     * the frame there for the duration of those calls and restore it
+     * afterwards.
+     *
+     * Only for fork/clone: a non-returning syscall (exit, execve, a
+     * fault) would leave a pointer into this kernel stack behind in the
+     * field, and the reaper later kfree()s user_regs.  Interrupts are
+     * disabled in this gate (0xEE), and the slot is per-thread, so no
+     * other CPU can observe it.
      */
     sched_task_t *current = sched_get_current();
     struct regs *saved_regs = current ? current->user_regs : NULL;
-    if (current)
+    const int published =
+        current && (r->eax == SYS_FORK || r->eax == SYS_CLONE);
+
+    if (published)
         current->user_regs = r;
 
     const intptr_t result = syscall_dispatch(r->eax, args);
 
-    if (current)
+    if (published)
         current->user_regs = saved_regs;
 
     r->eax = (uint32_t)result;
+
+    /*
+     * A sibling called exit_group(): this thread was asked to die at a
+     * safe point.  The syscall has returned, so no lock is held; exit for
+     * good.  Never returns.
+     */
+    if (current && current->exit_requested)
+        task_exit(current->proc->exit_status);
 }
 
 /* ---- platform hooks ---- */

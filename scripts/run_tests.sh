@@ -121,6 +121,12 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/displib -idirafter libc/include \
 echo "  Building test_dag..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_dag.c kernel/dag/dag.c -o "$BUILD_DIR/test_dag"
 
+# Test 22: clone(2) flag validation (header-only pure function in
+# kernel/process.h).  process.h includes fd.h/vfs.h, whose spinlock header
+# lives in the i386 tree; no arch code is linked.
+echo "  Building test_clone_flags..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_clone_flags.c -o "$BUILD_DIR/test_clone_flags"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -161,6 +167,7 @@ run_test "framebuffer helpers" "$BUILD_DIR/test_fb"
 run_test "PCI helpers" "$BUILD_DIR/test_pci"
 run_test "display helpers" "$BUILD_DIR/test_disp_draw"
 run_test "DAG core" "$BUILD_DIR/test_dag"
+run_test "clone flags" "$BUILD_DIR/test_clone_flags"
 
 echo ""
 echo "================"

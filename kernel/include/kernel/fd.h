@@ -7,7 +7,7 @@
 #include <kernel/object.h>
 #include <kernel/vfs.h>
 
-/* Descriptors are indices 0..FD_MAX-1 into sched_task_t.fd_map. */
+/* Descriptors are indices 0..FD_MAX-1 into process_t.fd_map. */
 #define FD_MAX 64
 
 struct sched_task;
@@ -16,7 +16,7 @@ struct sched_task;
  * File-descriptor layer.
  *
  * A descriptor is a SMALL NON-NEGATIVE INTEGER (0..FD_MAX-1) indexing the
- * per-task descriptor table.  Each entry maps to an object handle
+ * per-process descriptor table.  Each entry maps to an object handle
  * (kernel/object.h) in the same process's handle table; the handle value
  * (with its slot generation) is never exposed to userland again.  Generation
  * protection now lives at the handle layer: a closed descriptor's number is
@@ -24,7 +24,7 @@ struct sched_task;
  *
  * Allocation follows POSIX: the lowest free fd number is returned, so 0, 1
  * and 2 are the standard descriptors and dup2 can install any object onto
- * them.  The table is `sched_task_t.fd_map` (0 = free) plus the
+ * them.  The table is `process_t.fd_map` (0 = free) plus the
  * fd_cloexec/fd_nonblock bitmaps, all indexed by fd NUMBER.
  *
  * Every open descriptor owns exactly one "vfs_file" object whose body holds

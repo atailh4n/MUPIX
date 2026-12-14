@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <kernel/types.h>
 #include <kernel/fd.h>
+#include <kernel/process.h>
 #include <kernel/vfs.h>
 
 /*
@@ -123,17 +124,23 @@ static inline void fpu_state_reset(fpu_state_t *s)
 }
 
 /**
- * sched_task_t - Task Descriptor for the scheduler
+ * sched_task_t - Thread Descriptor for the scheduler
  *
- * Contains the minimal state needed by the scheduler to manage a task.
+ * One executing thread.  The shared state of its address space lives in
+ * struct process (kernel/include/kernel/process.h), reached through
+ * @proc: a thread owns the CPU state only (tid, kernel stack, saved user
+ * registers, FPU area, scheduling links).
  */
 typedef struct sched_task
 {
-    uint32_t pid;
+    uint32_t pid;              /* tid: unique per thread */
     task_state_t state;
     uint8_t priority;
     uint8_t time_slice;
     uint32_t run_time;
+
+    /* The address space and shared resources this thread belongs to. */
+    process_t *proc;
 
     void (*entry)(void); // Task entry point
     /*
@@ -143,10 +150,10 @@ typedef struct sched_task
      */
     struct regs *user_regs;
     /*
-     * Saved floating-point context of this task (see fpu_state_t above).
+     * Saved floating-point context of this thread (see fpu_state_t above).
      * Kernel-only tasks never touch FP, so their area stays invalid.
-     * fork copies the parent's area, exec resets it, reap frees it with
-     * the descriptor.
+     * fork/clone copy the parent's area, exec resets it, reap frees it
+     * with the descriptor.  FPU state is per THREAD, not per process.
      */
     fpu_state_t fpu;
     /*
@@ -161,96 +168,22 @@ typedef struct sched_task
     uintptr_t kernel_stack_top;
 
     /*
-     * Physical address of the task's page directory.  0 means the
-     * kernel address space (kernel-only tasks); user tasks own a
-     * directory whose kernel half is shared.
+     * clone(2) bookkeeping: the user pointer written with the child's tid
+     * on first run (CLONE_CHILD_SETTID) and cleared to 0 at thread exit
+     * (CLONE_CHILD_CLEARTID).  TH1 only stores the zero: waking a futex
+     * waiter needs the futex syscall (TH2).
      */
-    phys_addr_t page_dir;
+    int *set_child_tid;
+    int *clear_child_tid;
 
     /*
-     * Per-process object handle table (file descriptors).  NULL for
-     * kernel-only tasks and the boot task; one table per user task,
-     * duplicated on fork, kept across exec and destroyed at reap.
+     * Set by exit_group() on the other threads: the next trap return or
+     * timer tick makes them exit cooperatively (never in the middle of a
+     * locked kernel section).  @detached marks a thread whose process
+     * reference was already dropped by a forced retirement.
      */
-    struct object_handle_table *objects;
+    uint8_t exit_requested;
 
-    /*
-     * Per-process descriptor table (kernel/include/kernel/fd.h).
-     *
-     * fd_map[fd] is the object handle behind descriptor @fd, or 0 when the
-     * descriptor is free.  Userspace only ever sees the index, never the
-     * handle.  fork copies the array verbatim (the handle table duplicate
-     * keeps the handle values identical), dup/dup2 install a new handle in
-     * another slot, close clears it.
-     */
-    handle_t fd_map[FD_MAX];
-
-    /*
-     * Per-descriptor status bits, indexed by fd NUMBER (bit i is fd i; the
-     * table has FD_MAX = 64 entries, so one uint64_t each holds them all):
-     *
-     *   fd_cloexec  - FD_CLOEXEC: close this descriptor at execve
-     *                 (fd_close_cloexec in kernel/fs/fd.c).
-     *   fd_nonblock - O_NONBLOCK: a pipe read/write returns -EAGAIN
-     *                 instead of blocking.
-     *
-     * They live in the task, next to the descriptor table they describe,
-     * and are inherited by fork.  fcntl (F_GETFD/F_SETFD, F_GETFL/F_SETFL)
-     * is the userspace interface; dup/dup2 clear cloexec, dup3 and
-     * F_DUPFD_CLOEXEC set it.
-     */
-    uint64_t fd_cloexec;
-    uint64_t fd_nonblock;
-
-    /*
-     * Every user mapping of this task (kernel/mm/vma.c): the loaded image,
-     * the stack, the brk heap, anonymous mmap regions and shared-memory
-     * mappings (a node holding an object reference).  One list for all of
-     * them.  It belongs to the task and needs no lock (see vma.h); fork
-     * clones it, exec and reap release it before the directory is
-     * destroyed.
-     */
-    struct vma *vmas;
-
-    /*
-     * brk() heap and mmap() bookkeeping, set up by the exec path
-     * (user_vm_setup): the heap grows from @brk_start up to @brk_limit,
-     * the mmap area grows DOWN from @mmap_hint, and @brk_current is the
-     * current program break.  All zero for kernel-only tasks.
-     */
-    uintptr_t brk_start;
-    uintptr_t brk_current;
-    uintptr_t brk_limit;
-    uintptr_t mmap_hint;
-
-    /*
-     * Effective credentials.  Kernel tasks (the boot task and every
-     * task_create() task) are root, uid 0 / gid 0.  fork copies the
-     * parent's values and exec keeps them; there is no real/effective
-     * split yet and no supplementary group list (exactly one gid).
-     * setuid binaries and a user database are later work.
-     */
-    uint32_t uid;
-    uint32_t gid;
-
-    /*
-     * Per-process working directory (task A2): a canonical, absolute,
-     * normalized path ("/" when unset).  Relative paths in the path-taking
-     * syscalls are resolved against it by vfs_path_from_cwd().
-     *
-     * Inheritance follows POSIX: fork copies it, exec keeps it.  The boot
-     * task and every kernel task start at "/".
-     *
-     * Cost: VFS_PATH_MAX (1024) bytes per task descriptor.  Descriptors
-     * are kmalloc'd, so this is 1 KiB added to every task's allocation
-     * (the idle tasks of every CPU included); it is inline rather than a
-     * separate allocation so there is no failure path on fork.
-     */
-    char cwd[VFS_PATH_MAX];
-
-    uint32_t parent_pid;
-    int      exit_status;
-    int      has_exited;
     uint32_t wake_tick;
 
     struct sched_task *next;      /* run-queue link */
@@ -359,26 +292,26 @@ sched_task_t *sched_get_current(void);
  */
 static inline int sched_task_setuid(sched_task_t *task, uint32_t uid)
 {
-    if (!task)
+    if (!task || !task->proc)
         return -1;
-    if (task->uid == 0)
+    if (task->proc->uid == 0)
     {
-        task->uid = uid;
+        task->proc->uid = uid;
         return 0;
     }
-    return (uid == task->uid) ? 0 : -1;
+    return (uid == task->proc->uid) ? 0 : -1;
 }
 
 static inline int sched_task_setgid(sched_task_t *task, uint32_t gid)
 {
-    if (!task)
+    if (!task || !task->proc)
         return -1;
-    if (task->uid == 0)
+    if (task->proc->uid == 0)
     {
-        task->gid = gid;
+        task->proc->gid = gid;
         return 0;
     }
-    return (gid == task->gid) ? 0 : -1;
+    return (gid == task->proc->gid) ? 0 : -1;
 }
 
 /**
@@ -389,6 +322,25 @@ static inline int sched_task_setgid(sched_task_t *task, uint32_t gid)
  * rotation.
  */
 void sched_exit(int status);
+
+/*
+ * sched_exit_group - Terminate every thread of the current process
+ *
+ * Marks the process for group exit, retires the threads that are not
+ * running and asks the running ones to exit at their next trap return or
+ * timer tick, then exits the caller.  The process's waitable status is
+ * @status.  Never returns.
+ */
+void sched_exit_group(int status);
+
+/*
+ * sched_de_thread - Retire every other thread before exec
+ *
+ * exec() replaces the whole process.  Returns once the other threads are
+ * off their CPUs and marked zombie; the leader zombie (if any) stays as
+ * the process identity until the process is reaped.
+ */
+void sched_de_thread(sched_task_t *cur);
 
 /**
  * sched_alloc_pid - Allocate a new unique PID

@@ -368,7 +368,7 @@ int elf64_load(const void *data, size_t size, const char *path,
     aux_img.entry = eh->e_entry;
     sched_task_t *current = sched_get_current();
     auxv_build(auxv, &aux_img, (uintptr_t)path_va, (uintptr_t)random_va,
-               current ? current->uid : 0, current ? current->gid : 0, 0);
+               current && current->proc ? current->proc->uid : 0, current && current->proc ? current->proc->gid : 0, 0);
 
     sp &= ~(uint64_t)7;
     {

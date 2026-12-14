@@ -30,6 +30,17 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
 task_t *task_get_current(void);
 void task_exit(int status);
 int task_fork(struct regs *parent_regs);
+/*
+ * task_clone - clone(2) core: copy the caller's saved user frame into a
+ * new thread (CLONE_THREAD: same process) or process (fork-like: a new
+ * process with a copied address space).  @stack is the child's user stack
+ * pointer (0 = inherit the parent's), @ptid receives the child tid in the
+ * parent (CLONE_PARENT_SETTID), @ctid is stored for the child
+ * (CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID) and @tls becomes the child's
+ * thread pointer (CLONE_SETTLS, riscv64).  Returns the child tid or -1.
+ */
+int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
+               int *ptid, int *ctid, uintptr_t tls);
 int task_execve(const char *path, char *const argv[], char *const envp[]);
 
 #endif

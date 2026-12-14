@@ -8,6 +8,7 @@
 #include <arch/spinlock.h>
 #include <arch/task.h>
 #include <kernel/console.h>
+#include <kernel/syscall.h>
 #include <string.h>
 
 /**
@@ -107,6 +108,50 @@ static struct cpu *pick_cpu(void)
     }
 
     return &cpus[0];
+}
+
+/*
+ * Remove @t from whichever run queue holds it.  Caller holds
+ * sched_state_lock (the documented order is sched_state_lock ->
+ * queue_lock).  Used when a thread is retired while it sits READY in a
+ * queue: it must not stay linked there, or the scheduler could pop it
+ * after the reaper freed it.
+ */
+static void rq_remove_task(sched_task_t *t)
+{
+    const uint32_t n = cpu_count();
+
+    for (uint32_t i = 0; i < n; i++)
+    {
+        struct cpu *c = &cpus[i];
+        int found = 0;
+
+        if (!c->online)
+            continue;
+
+        spin_lock(&c->queue_lock);
+
+        sched_task_t **pp = &c->run_head;
+        sched_task_t *prev = NULL;
+        while (*pp && *pp != t)
+        {
+            prev = *pp;
+            pp = &(*pp)->next;
+        }
+        if (*pp)
+        {
+            *pp = t->next;
+            if (c->run_tail == t)
+                c->run_tail = prev;
+            t->next = NULL;
+            found = 1;
+        }
+
+        spin_unlock(&c->queue_lock);
+
+        if (found)
+            return;
+    }
 }
 
 /*
@@ -332,13 +377,17 @@ static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
 
     memset(idle, 0, sizeof(*idle));
     idle->pid = sched_alloc_pid();
-    idle->uid = 0;
-    idle->gid = 0;
-    strcpy(idle->cwd, "/");
+    /*
+     * Every thread belongs to a process, kernel-only ones included: the
+     * idle task's process has no address space (page_dir 0 = kernel
+     * directory), no handle table, root credentials and cwd "/".
+     */
+    idle->proc = process_create(idle->pid);
+    if (!idle->proc)
+        panic("SCHED: Failed to allocate idle process");
     idle->state = TASK_RUNNING;
     idle->priority = 1;
     idle->time_slice = 10;
-    idle->page_dir = 0; /* kernel address space */
     idle->kernel_stack_top = stack_top;
     idle->on_cpu = c->index + 1;
 
@@ -396,7 +445,32 @@ void sched_finish_switch(void)
      * queue only now, never while it was still running.  The idle task is
      * never queued. */
     if (done->state == TASK_READY && done != c->idle)
+    {
         enqueue_on(pick_cpu(), done);
+    }
+    else if (done->state == TASK_ZOMBIE && done->proc &&
+             done->pid != done->proc->leader_tid)
+    {
+        /*
+         * A dead non-leader thread: its process reference is already
+         * dropped (sched_exit) and the leader zombie, not this task, is
+         * what wait() reports.  The switch is complete, so its kernel
+         * stack and saved frame are no longer in use on any CPU: unlink
+         * and free them here.  The leader's task is kept until the whole
+         * process is reaped.
+         */
+        sched_task_t **pp = &all_tasks;
+
+        while (*pp && *pp != done)
+            pp = &(*pp)->all_next;
+        if (*pp)
+        {
+            *pp = done->all_next;
+            kfree((void *)(uintptr_t)done->stack_base);
+            kfree(done->user_regs);
+            kfree(done);
+        }
+    }
 
     spin_unlock_irqrestore(&sched_state_lock, flags);
 }
@@ -408,6 +482,10 @@ void sched_schedule(void)
 
     sched_task_t *prev = c->current;
     sched_task_t *next = take_next(c);
+
+    /* A thread retired by exit_group may still sit in a run queue. */
+    while (next && next->state == TASK_ZOMBIE)
+        next = take_next(c);
 
     spin_lock(&c->queue_lock);
 
@@ -445,9 +523,10 @@ void sched_schedule(void)
     /*
      * Every address space maps the kernel half, so CR3 can be switched
      * before the stack switch.  This is per CPU: paging_switch() updates
-     * this CPU's page_dir field and CR3 only.
+     * this CPU's page_dir field and CR3 only.  Threads of one process share
+     * a page directory, so the switch is a no-op between them.
      */
-    paging_switch(next->page_dir);
+    paging_switch(next->proc ? next->proc->page_dir : 0);
 
     /*
      * Floating-point context: save the outgoing task's live state (if it
@@ -547,6 +626,15 @@ void sched_tick(void)
         return;
 
     /*
+     * A thread of a process that called exit_group(): it asked to die at
+     * the next safe point.  A timer interrupt is one -- irqsave sections
+     * run with interrupts off, so no spinlock is held across it -- and the
+     * IRQ controller has already been acknowledged.  Never returns.
+     */
+    if (cur->exit_requested && cur != c->idle)
+        sched_exit(cur->proc->exit_status);
+
+    /*
      * Idle is never preempted, but it must still pick up work another CPU
      * queued (or that the boot flow enqueued): schedule, which returns
      * immediately when the queue is empty.
@@ -574,78 +662,108 @@ int sched_wait_child(int *status)
 {
     struct cpu *c = this_cpu();
     sched_task_t *cur = c->current;
-    if (!cur)
+    process_t *cur_proc = cur ? cur->proc : NULL;
+
+    if (!cur_proc)
         return -1;
 
     int has_child = 0;
 
     for (;;)
     {
-        sched_task_t *victim = NULL;
+        process_t *victim = NULL;
+        sched_task_t *t;
         uint32_t flags;
 
         spin_lock_irqsave(&sched_state_lock, &flags);
 
-        sched_task_t **pp = &all_tasks;
-        while (*pp)
+        has_child = 0;
+
+        /*
+         * wait() is process-oriented: only the thread-group leader's task
+         * represents a child, and it is reportable once the whole process
+         * has exited.  Threads of the caller's own process are not
+         * children (a thread exit is joined, not waited for).
+         */
+        for (t = all_tasks; t; t = t->all_next)
         {
-            sched_task_t *t = *pp;
+            process_t *p = t->proc;
 
-            if (t != cur && t->parent_pid == cur->pid)
+            if (!p || p == cur_proc || p->parent_pid != cur_proc->pid)
+                continue;
+            if (t->pid != p->leader_tid)
+                continue;
+
+            has_child = 1;
+
+            if (!p->has_exited)
+                continue;
+
+            /*
+             * Never destroy an address space or handle table while a
+             * thread still runs on a CPU: on_cpu is cleared only after
+             * its CR3 switch is complete.  (A forced-retired thread may
+             * have been detached before it switched out.)
+             */
+            int busy = 0;
+            for (sched_task_t *u = all_tasks; u; u = u->all_next)
             {
-                has_child = 1;
-
-                if (t->state == TASK_ZOMBIE || t->has_exited)
+                if (u->proc == p && u->on_cpu != 0)
                 {
-                    /*
-                     * Never destroy an address space or handle table
-                     * while the zombie still runs on a CPU: on_cpu is
-                     * cleared only after its CR3 switch is complete.
-                     */
-                    if (t->on_cpu == 0)
-                    {
-                        *pp = t->all_next;
-                        victim = t;
-                        break;
-                    }
+                    busy = 1;
+                    break;
                 }
             }
+            if (busy)
+                continue;
 
-            pp = &t->all_next;
+            victim = p;
+            break;
         }
-
-        spin_unlock_irqrestore(&sched_state_lock, flags);
 
         if (victim)
         {
             const int pid = (int)victim->pid;
+
             if (status)
                 *status = victim->exit_status;
 
             /*
-             * Ordering: on_cpu == 0 (seen under the lock) means the
-             * zombie switched away for good, so its page directory is
-             * not in any CR3 and its kernel stack is unused.  Freeing is
-             * safe here, on any CPU.
-             *
-             * Shared-memory mappings must be released BEFORE the
-             * directory: their PTEs point at frames owned by the shm
-             * object, and destroy_dir would pmm_free those frames.
+             * Free every task of the dead process (the leader included),
+             * then release the process itself outside the lock.  Removing
+             * the leader from all_tasks first is what makes a concurrent
+             * waiter in another thread miss it.
              */
-            task_release_mappings(victim, victim->page_dir);
-            paging_destroy_dir(victim->page_dir);
-            kfree((void *)(uintptr_t)victim->stack_base);
-            kfree(victim->user_regs);
-
-            if (victim->objects)
+            sched_task_t **pp = &all_tasks;
+            while (*pp)
             {
-                object_handle_table_destroy(victim->objects);
-                kfree(victim->objects);
+                sched_task_t *t2 = *pp;
+
+                if (t2->proc == victim)
+                {
+                    *pp = t2->all_next;
+                    kfree((void *)(uintptr_t)t2->stack_base);
+                    kfree(t2->user_regs);
+                    kfree(t2);
+                }
+                else
+                {
+                    pp = &t2->all_next;
+                }
             }
 
-            kfree(victim);
+            spin_unlock_irqrestore(&sched_state_lock, flags);
+
+            /*
+             * Drops the identity reference.  The last thread already
+             * dropped its own, so this frees the address space, handle
+             * table and VMA list -- after every thread switched away.
+             */
+            process_dereference(victim);
             return pid;
         }
+
+        spin_unlock_irqrestore(&sched_state_lock, flags);
 
         if (!has_child)
             return -1;
@@ -684,26 +802,44 @@ sched_task_t *sched_get_current(void)
     return this_cpu()->current;
 }
 
+/*
+ * Task-exit IPC cleanup: a server that owes a reply must never leave its
+ * caller blocked forever.  Shared by the normal exit path and (for
+ * forced retirements) exit_group.
+ */
+static void task_cleanup_ipc(sched_task_t *t)
+{
+    if (t->ipc_reply_to)
+    {
+        sched_wq_abort(t->ipc_reply_to, -1);
+        t->ipc_reply_to = NULL;
+    }
+    if (t->ipc_reply_object)
+    {
+        object_dereference(t->ipc_reply_object);
+        t->ipc_reply_object = NULL;
+    }
+}
+
 void sched_exit(int status)
 {
     struct cpu *c = this_cpu();
     sched_task_t *cur = c->current;
+    process_t *proc = cur->proc;
+
+    task_cleanup_ipc(cur);
 
     /*
-     * Never leave a caller of a pending call blocked forever: this task
-     * was its server.  sched_wq_abort removes it from the reply queue and
-     * wakes it with an error.  The endpoint reference taken when the call
-     * was received is dropped afterwards.
+     * CLONE_CHILD_CLEARTID: clear the tid word the joiner watches.
+     * TH1 does a plain store; waking a futex waiter needs the futex
+     * syscall (TH2).
      */
-    if (cur->ipc_reply_to)
+    if (cur->clear_child_tid)
     {
-        sched_wq_abort(cur->ipc_reply_to, -1);
-        cur->ipc_reply_to = NULL;
-    }
-    if (cur->ipc_reply_object)
-    {
-        object_dereference(cur->ipc_reply_object);
-        cur->ipc_reply_object = NULL;
+        int zero = 0;
+
+        copy_to_user(cur->clear_child_tid, &zero, sizeof(zero));
+        cur->clear_child_tid = NULL;
     }
 
     uint32_t flags;
@@ -711,20 +847,134 @@ void sched_exit(int status)
 
     /*
      * Never leave a dead task linked in a wait queue: a waker would pop
-     * it and wake a zombie.  A task normally exits RUNNING, but this also
-     * covers a task killed while blocked (no kill exists yet).
+     * it and wake a zombie.
      */
     if (cur->wait_queue && cur->state == TASK_BLOCKED)
         wq_remove(cur->wait_queue, cur);
 
-    cur->exit_status = status;
-    cur->has_exited = 1;
+    if (proc)
+    {
+        /*
+         * The process status is the group's when exit_group() set it,
+         * otherwise the last thread to exit decides (POSIX: the process
+         * exits when its last thread does).
+         */
+        if (!proc->group_exit)
+            proc->exit_status = status;
+
+        /* Drops this thread's reference; the last one marks the
+         * process waitable and keeps the leader zombie for the parent. */
+        process_detach_thread(proc);
+    }
+
     cur->state = TASK_ZOMBIE;
+    cur->exit_requested = 0;
     spin_unlock_irqrestore(&sched_state_lock, flags);
 
     sched_schedule();
 
     panic("SCHED: System idle after last task exit");
+}
+
+/*
+ * Retire every thread of @proc except @cur.
+ *
+ * Threads that are not running are marked zombie and detached on the spot:
+ * they are never scheduled again (the scheduler skips zombies) and wait()
+ * skips them.  Threads that are running -- on another CPU -- are flagged
+ * with exit_requested and woken if blocked; the timer tick and the syscall
+ * return path make them exit.  Forcibly freeing a stack that is mid-syscall
+ * could abandon a held lock, so running threads always exit themselves.
+ *
+ * Returns once no other thread of @proc is on a CPU any more.
+ */
+static void retire_other_threads(process_t *proc, sched_task_t *cur)
+{
+    for (;;)
+    {
+        int running = 0;
+        uint32_t flags;
+
+        spin_lock_irqsave(&sched_state_lock, &flags);
+
+        for (sched_task_t *t = all_tasks; t; t = t->all_next)
+        {
+            if (t == cur || t->proc != proc || t->state == TASK_ZOMBIE)
+                continue;
+
+            if (t->on_cpu != 0)
+            {
+                t->exit_requested = 1;
+                if (t->wait_queue && t->state == TASK_BLOCKED)
+                {
+                    wq_remove(t->wait_queue, t);
+                    t->state = TASK_READY;
+                    enqueue_on(pick_cpu(), t);
+                }
+                running++;
+                continue;
+            }
+
+            if (t->wait_queue)
+                wq_remove(t->wait_queue, t);
+            /* It may sit READY in a run queue: unlink before retiring. */
+            rq_remove_task(t);
+            t->state = TASK_ZOMBIE;
+            t->exit_requested = 0;
+            process_detach_thread(proc);
+        }
+
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+
+        if (!running)
+            return;
+
+        /* Let the flagged threads run and die. */
+        sched_schedule();
+    }
+}
+
+/*
+ * exit_group(2): every thread of the process dies.
+ *
+ * The caller sets the group status, retires the other threads and then
+ * exits like a normal thread; when it is the last one the process becomes
+ * waitable with that status.
+ */
+void sched_exit_group(int status)
+{
+    sched_task_t *cur = this_cpu()->current;
+    process_t *proc = cur ? cur->proc : NULL;
+
+    if (!proc)
+    {
+        sched_exit(status);
+        return;
+    }
+
+    proc->group_exit = 1;
+    proc->exit_status = status;
+
+    if (!cur->exit_requested)
+        retire_other_threads(proc, cur);
+
+    sched_exit(status);
+}
+
+/*
+ * exec(2) replaces the whole process: de-thread it first.  The caller
+ * keeps running, every other thread is retired.  If the caller was not
+ * the leader, the leader's zombie task stays behind as the process
+ * identity -- getpid() keeps returning the original thread-group id and
+ * the parent's wait() still finds the process -- until the process
+ * eventually exits and is reaped.
+ */
+void sched_de_thread(sched_task_t *cur)
+{
+    if (!cur || !cur->proc)
+        return;
+
+    retire_other_threads(cur->proc, cur);
 }
 
 uint32_t sched_alloc_pid(void)

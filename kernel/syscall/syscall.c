@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <arch/paging.h>
+#include <arch/percpu.h>
 #include <arch/user.h>
 
 #include <kernel/config.h>
@@ -266,7 +267,8 @@ static intptr_t sys_exit(uintptr_t a0, uintptr_t a1, uintptr_t a2,
      * process (the first user task, init_pid()) is the exception worth
      * reporting, and CONFIG_EXIT_TRACE turns it back on for every task.
      */
-    if (CONFIG_EXIT_TRACE || (current && current->pid == init_pid()))
+    if (CONFIG_EXIT_TRACE ||
+        (current && current->proc && current->proc->pid == init_pid()))
     {
         console_puts("Process exiting with status: ");
         console_put_hex((uintptr_t)status);
@@ -278,14 +280,99 @@ static intptr_t sys_exit(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return -EINVAL; /* unreachable */
 }
 
-/** sys_getpid - Get current process ID */
+/** sys_getpid - Get current process ID (thread-group id) */
 static intptr_t sys_getpid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 
     const task_t *current = task_get_current();
-    return current ? (intptr_t)current->pid : 0; // Kernel task has PID 0
+    return (current && current->proc) ? (intptr_t)current->proc->pid : 0;
+}
+
+/**
+ * sys_gettid - Get the current THREAD's id
+ *
+ * getpid() reports the thread-group id (the leader's tid), gettid() the
+ * unique id of the calling thread.
+ */
+static intptr_t sys_gettid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const task_t *current = task_get_current();
+    return current ? (intptr_t)current->pid : 0;
+}
+
+/**
+ * sys_clone - Create a thread (CLONE_THREAD) or a child process
+ *
+ * Args: a0 = flags, a1 = user stack pointer, a2 = parent tid out,
+ *       a3 = child tid out, a4 = TLS pointer.
+ *
+ * The child resumes after the syscall with 0 as its result (the parent
+ * gets the child's tid), on @a1 when it is non-zero.  Flag validation is
+ * the pure process_clone_flags_ok() rule; every user pointer is checked
+ * before any task is created.
+ */
+static intptr_t sys_clone(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a5;
+
+    const uint32_t flags = (uint32_t)a0;
+    const task_t *current = task_get_current();
+    int ret;
+
+    if (!current || !current->proc)
+        return -ESRCH;
+    if (process_clone_flags_ok(flags) < 0)
+        return -EINVAL;
+
+    /* Validate every user pointer before creating anything. */
+    if ((flags & CLONE_PARENT_SETTID) && a2 != 0 &&
+        !paging_user_range_ok(a2, sizeof(int), true))
+        return -EFAULT;
+    if ((flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)) && a3 != 0 &&
+        !paging_user_range_ok(a3, sizeof(int), true))
+        return -EFAULT;
+
+    /* clone() is fork() with a flag word: the arch glue copies the
+     * parent's saved user frame into the child. */
+    ret = task_clone(current->user_regs, flags, a1, (int *)a2, (int *)a3, a4);
+    if (ret < 0)
+        return -ENOMEM;
+    return ret;
+}
+
+/**
+ * sys_getcpu - Index of the CPU executing the caller
+ *
+ * Diagnostic aid for SMP tests: the scheduler may migrate a task, so the
+ * value is only a snapshot.
+ */
+static intptr_t sys_getcpu(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return (intptr_t)this_cpu()->index;
+}
+
+/**
+ * sys_exit_group - Terminate every thread of the process
+ *
+ * The process is waitable with @a0 as its status once every thread is
+ * gone; the caller never returns.
+ */
+static intptr_t sys_exit_group(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                               uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    sched_exit_group((int)a0);
+    panic("sys_exit_group returned");
+    return -EINVAL; /* unreachable */
 }
 
 /** sys_sleep - Sleep for n ticks (a0 = ticks) */
@@ -706,11 +793,11 @@ static intptr_t sys_chdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     vfs_inode_dereference(inode);
 
     current = task_get_current();
-    if (!current)
+    if (!current || !current->proc)
         return -ESRCH;
-    if (strlen(resolved) + 1 > sizeof(current->cwd))
+    if (strlen(resolved) + 1 > sizeof(current->proc->cwd))
         return -ENAMETOOLONG;
-    strcpy(current->cwd, resolved);
+    strcpy(current->proc->cwd, resolved);
     return 0;
 }
 
@@ -722,7 +809,8 @@ static intptr_t sys_getcwd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char *buf = (char *)a0;
     const size_t size = (size_t)a1;
     const task_t *current = task_get_current();
-    const char *cwd = (current && current->cwd[0]) ? current->cwd : "/";
+    const char *cwd = (current && current->proc && current->proc->cwd[0])
+                          ? current->proc->cwd : "/";
     const size_t len = strlen(cwd) + 1;
 
     if (!buf)
@@ -801,7 +889,7 @@ static intptr_t sys_getuid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 
     const task_t *current = task_get_current();
-    return current ? (intptr_t)current->uid : 0;
+    return (current && current->proc) ? (intptr_t)current->proc->uid : 0;
 }
 
 static intptr_t sys_getgid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -810,7 +898,7 @@ static intptr_t sys_getgid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 
     const task_t *current = task_get_current();
-    return current ? (intptr_t)current->gid : 0;
+    return (current && current->proc) ? (intptr_t)current->proc->gid : 0;
 }
 
 static intptr_t sys_setuid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -1263,6 +1351,10 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_display_map,        // 56 - map the framebuffer frames into the caller
     sys_display_flush,      // 57 - push a damaged rectangle to the display
     sys_display_read_input, // 58 - blocking console input via the display fd
+    sys_clone,      // 59 - create a thread or a child process
+    sys_gettid,     // 60 - current thread id
+    sys_exit_group, // 61 - terminate every thread of the process
+    sys_getcpu,     // 62 - index of the CPU executing the caller
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

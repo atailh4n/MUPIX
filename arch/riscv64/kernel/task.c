@@ -63,14 +63,24 @@ void task_bootstrap(void)
     sched_task_t *curr = sched_get_current();
 
     /*
-     * A forked child starts with a copied trap frame.  Resume U-mode
-     * through it: the frame is placed at the top of this task's kernel
-     * stack and the normal sret path restores it.  The heap copy stays
-     * owned by the task and is freed when it is reaped.
+     * A forked/cloned child starts with a copied trap frame.  Resume
+     * U-mode through it: the frame is placed at the top of this task's
+     * kernel stack and the normal sret path restores it.  The heap copy
+     * stays owned by the task and is freed when it is reaped.
      */
     if (curr && curr->user_regs)
+    {
+        /* CLONE_CHILD_SETTID: publish our tid in our own address space. */
+        if (curr->set_child_tid)
+        {
+            const int tid = (int)curr->pid;
+
+            copy_to_user(curr->set_child_tid, &tid, sizeof(tid));
+            curr->set_child_tid = NULL;
+        }
         arch_resume_user_frame((struct trap_frame *)curr->user_regs,
                                curr->kernel_stack_top);
+    }
 
     if (curr && curr->entry)
         curr->entry();
@@ -87,12 +97,11 @@ void task_create(void (*entry)(void))
 
     memset(task, 0, sizeof(*task));
     task->pid = sched_alloc_pid();
-    task->uid = 0;
-    task->gid = 0;
-    strcpy(task->cwd, "/");
+    task->proc = process_create(task->pid);
+    if (!task->proc)
+        panic("TASK: out of memory for process descriptor");
     task->time_slice = 10;
     task->entry = entry;
-    task->page_dir = 0; /* kernel address space */
     task->stack_base = (uintptr_t)stack;
 
     /*
@@ -124,25 +133,31 @@ task_t *task_get_current(void)
 }
 
 /*
- * fork() on riscv64.
+ * clone(2) on riscv64 (see kernel/include/kernel/task.h).
  *
- * Clones the parent's Sv39 user address space (eager leaf copy, shared
- * kernel half), duplicates the handle table and the credentials, and
- * builds a child kernel task whose first switch runs task_bootstrap.
- * task_bootstrap sees the copied trap frame in child->user_regs and
- * resumes U-mode through arch_resume_user_frame: the child's sret path is
- * exactly the normal trap return path, with a0 = 0 (fork's child value).
+ * CLONE_THREAD: the child joins the caller's process -- same address
+ * space, handle table, cwd, credentials.  Otherwise it is a fork: a new
+ * process whose Sv39 user address space is eagerly copied and whose
+ * handle table is duplicated.
+ *
+ * The child kernel task starts in task_bootstrap, which sees the copied
+ * trap frame in child->user_regs and resumes U-mode through
+ * arch_resume_user_frame: exactly the normal trap return path, with
+ * a0 = 0 (clone returns 0 in the child) and sepc past the ecall.
  */
-int task_fork(struct regs *parent_regs)
+int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
+               int *ptid, int *ctid, uintptr_t tls)
 {
     sched_task_t *parent = sched_get_current();
-    const struct trap_frame *parent_frame = (const struct trap_frame *)parent_regs;
+    const struct trap_frame *parent_frame =
+        (const struct trap_frame *)parent_regs;
     sched_task_t *child;
-    uint8_t *stack;
+    uint8_t *kstack;
     struct trap_frame *child_frame;
-    object_handle_table_t *child_table = NULL;
+    uint32_t tid;
+    const int is_thread = (flags & CLONE_THREAD) != 0;
 
-    if (!parent || !parent_frame)
+    if (!parent || !parent->proc || !parent_frame)
         return -1;
 
     child = (sched_task_t *)kmalloc(sizeof(*child));
@@ -150,102 +165,98 @@ int task_fork(struct regs *parent_regs)
         return -1;
     memset(child, 0, sizeof(*child));
 
-    child->pid = sched_alloc_pid();
-    child->parent_pid = parent->pid;
+    tid = sched_alloc_pid();
+    child->pid = tid;
     child->priority = parent->priority;
     child->time_slice = parent->time_slice;
     child->state = TASK_READY;
     child->entry = NULL; /* user task */
-    child->uid = parent->uid;
-    child->gid = parent->gid;
-    /* The working directory is inherited by fork (exec keeps it too). */
-    strcpy(child->cwd, parent->cwd);
-
-    /* Per-descriptor status bits follow the inherited handle table; the
-     * child's handle values are identical, so fd_map is copied verbatim. */
-    memcpy(child->fd_map, parent->fd_map, sizeof(child->fd_map));
-    child->fd_cloexec = parent->fd_cloexec;
-    child->fd_nonblock = parent->fd_nonblock;
 
     /*
-     * POSIX fork inherits the floating-point environment, so the child
-     * starts with a copy of the parent's saved area (the parent's state
-     * was saved when it trapped into this syscall).  The copy goes
-     * through the aligned pointers, not the raw padding.
+     * Every allocation that can fail happens before the process state is
+     * touched, so no failure path has to undo a half-created process.
      */
-    arch_fpu_sync(parent);
-    fpu_state_copy(&child->fpu, &parent->fpu);
-
-    child->page_dir = paging_clone_dir(parent->page_dir);
-    if (child->page_dir == 0)
+    kstack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
+    if (!kstack)
     {
         kfree(child);
         return -1;
     }
-
-    /* The address space was copied page by page: mirror its VMAs.  Shared
-     * memory nodes are skipped, exactly like the old mapping list. */
-    if (vma_clone(parent->vmas, &child->vmas) < 0)
-    {
-        paging_destroy_dir(child->page_dir);
-        kfree(child);
-        return -1;
-    }
-    child->brk_start = parent->brk_start;
-    child->brk_current = parent->brk_current;
-    child->brk_limit = parent->brk_limit;
-    child->mmap_hint = parent->mmap_hint;
-
-    stack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
-    if (!stack)
-        goto fail_dir;
-    child->stack_base = (uintptr_t)stack;
+    child->stack_base = (uintptr_t)kstack;
     child->kernel_stack_top =
-        ((uintptr_t)stack + TASK_KERNEL_STACK_SIZE) & ~(uintptr_t)15;
+        ((uintptr_t)kstack + TASK_KERNEL_STACK_SIZE) & ~(uintptr_t)15;
 
     child_frame = (struct trap_frame *)kmalloc(sizeof(*child_frame));
     if (!child_frame)
-        goto fail_stack;
+    {
+        kfree(kstack);
+        kfree(child);
+        return -1;
+    }
     memcpy(child_frame, parent_frame, sizeof(*child_frame));
-    child_frame->a0 = 0; /* fork() returns 0 in the child */
+    child_frame->a0 = 0; /* clone/fork return 0 in the child */
     /*
      * The parent frame still points at the ecall instruction: the trap
      * glue advances sepc only after the dispatcher returns.  The child
-     * must resume after it, or it would re-execute fork forever.
+     * must resume after it, or it would re-execute the syscall forever.
      */
     child_frame->sepc += 4;
+    if (stack)
+        child_frame->sp = stack;
+    /*
+     * TLS lives in tp: the kernel uses tp for its per-CPU pointer while in
+     * S-mode but the trap frame saves the user value and restores it on
+     * the way out, so CLONE_SETTLS just writes the child's saved tp.
+     */
+    if (flags & CLONE_SETTLS)
+        child_frame->tp = tls;
     child->user_regs = (struct regs *)child_frame;
 
-    /* Descriptor inheritance: independent slots, shared objects. */
-    if (parent->objects)
+    if (is_thread)
     {
-        child_table = (object_handle_table_t *)kmalloc(sizeof(*child_table));
-        if (!child_table)
-            goto fail_frame;
-        object_handle_table_init(child_table);
-        if (object_handle_table_duplicate(parent->objects, child_table) != OBJ_OK)
-        {
-            object_handle_table_destroy(child_table);
-            kfree(child_table);
-            goto fail_frame;
-        }
-        child->objects = child_table;
+        child->proc = parent->proc;
+        process_attach_thread(child->proc);
     }
+    else
+    {
+        child->proc = process_fork(parent->proc, tid);
+        if (!child->proc)
+        {
+            kfree(child_frame);
+            kfree(kstack);
+            kfree(child);
+            return -1;
+        }
+    }
+
+    /*
+     * A new thread starts with a default FP environment (POSIX); a forked
+     * child inherits the parent's saved context.
+     */
+    arch_fpu_sync(parent);
+    if (is_thread)
+        fpu_state_reset(&child->fpu);
+    else
+        fpu_state_copy(&child->fpu, &parent->fpu);
+
+    if (flags & CLONE_CHILD_SETTID)
+        child->set_child_tid = ctid;
+    if (flags & CLONE_CHILD_CLEARTID)
+        child->clear_child_tid = ctid;
 
     child->esp = prepare_switch_frame(child->kernel_stack_top);
     sched_add_task(child);
 
-    return (int)child->pid;
+    if ((flags & CLONE_PARENT_SETTID) && ptid)
+        copy_to_user(ptid, &tid, sizeof(tid));
 
-fail_frame:
-    kfree(child_frame);
-fail_stack:
-    kfree(stack);
-fail_dir:
-    vma_destroy_all(child->vmas);
-    paging_destroy_dir(child->page_dir);
-    kfree(child);
-    return -1;
+    return (int)tid;
+}
+
+/* fork() is clone(SIGCHLD): a new process, never a thread. */
+int task_fork(struct regs *parent_regs)
+{
+    return task_clone(parent_regs, CLONE_SIGCHLD, 0, NULL, NULL, 0);
 }
 
 /* ------------------------------------------------------------------ */
@@ -389,12 +400,21 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     }
 
     /*
+     * exec replaces the whole process: retire every other thread before
+     * touching the shared address space, handle table or cwd.  This runs
+     * only once the image is known to exist, so a failed lookup leaves
+     * the other threads alone (a documented TH1 deviation from POSIX:
+     * a failure after this point keeps the process single-threaded).
+     */
+    sched_de_thread(current);
+
+    /*
      * Build the new address space and switch to it before loading:
      * elf64_load maps into the active directory.  The old directory is
      * still alive (and active in satp only until the switch) until the
      * new image is fully in place.
      */
-    old_dir = current->page_dir;
+    old_dir = current->proc->page_dir;
     new_dir = paging_create_user_dir();
     if (new_dir == 0)
     {
@@ -402,7 +422,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         return -1;
     }
 
-    current->page_dir = new_dir;
+    current->proc->page_dir = new_dir;
     paging_switch(new_dir);
 
     if (elf64_load(image, size, path, (const char *const *)kargv, argc,
@@ -410,7 +430,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
                    &stack_base, NULL) < 0)
     {
         kfree(image);
-        current->page_dir = old_dir;
+        current->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
         if (CONFIG_EXEC_TRACE)
@@ -424,13 +444,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     kfree(image);
 
     /* The old image is unreachable now (0 = kernel dir: no-op). */
-    task_release_mappings(current, old_dir);
+    process_release_mappings(current->proc, old_dir);
 
     /*
      * Define the new process's regions: brk heap above the image, mmap
      * area below the stack, and the stack VMA itself.
      */
-    user_vm_setup(current, image_end, stack_base, USER_STACK_PAGES);
+    user_vm_setup(current->proc, image_end, stack_base, USER_STACK_PAGES);
 
     paging_destroy_dir(old_dir);
 
@@ -472,14 +492,17 @@ struct object_handle_table *task_handle_table(void)
     if (!current)
         return NULL;
 
-    if (!current->objects)
+    if (!current->proc)
+        return NULL;
+
+    if (!current->proc->objects)
     {
         object_handle_table_t *table = kmalloc(sizeof(*table));
         if (!table)
             return NULL;
         object_handle_table_init(table);
-        current->objects = table;
+        current->proc->objects = table;
     }
 
-    return current->objects;
+    return current->proc->objects;
 }
