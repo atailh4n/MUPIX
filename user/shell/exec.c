@@ -179,6 +179,38 @@ static void err_cmd(const char *cmd, const char *what, const char *path)
     err_str("\n");
 }
 
+/*
+ * Human-readable text for the errno a failed syscall left behind.  The
+ * generic message ("cannot create directory") hides the real reason, so
+ * every namespace mutation reports the filesystem's answer instead.
+ * Unknown or zero errno falls back to @fallback.
+ */
+static const char *errno_text(int err, const char *fallback)
+{
+    switch (err) {
+    case EROFS:
+        return "read-only filesystem";
+    case EACCES:
+        return "permission denied";
+    case ENOENT:
+        return "no such file or directory";
+    case EEXIST:
+        return "file exists";
+    case ENOTDIR:
+        return "not a directory";
+    case EISDIR:
+        return "is a directory";
+    case ENOSPC:
+        return "no space left on device";
+    case ENOTEMPTY:
+        return "directory not empty";
+    case ENAMETOOLONG:
+        return "file name too long";
+    default:
+        return fallback;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Environment                                                        */
 /* ------------------------------------------------------------------ */
@@ -408,18 +440,13 @@ static int b_false(int argc, char **argv)
 
 static int b_mkdir(int argc, char **argv)
 {
-    struct mupix_stat st;
-
     if (argc < 2) {
         err_str("mkdir: missing operand\n");
         return 1;
     }
-    if (stat(argv[1], &st) == 0) {
-        err_cmd("mkdir", "file exists", argv[1]);
-        return 1;
-    }
     if (mkdir(argv[1]) < 0) {
-        err_cmd("mkdir", "cannot create directory", argv[1]);
+        err_cmd("mkdir", errno_text(errno, "cannot create directory"),
+                argv[1]);
         return 1;
     }
     return 0;
@@ -434,7 +461,7 @@ static int b_rm(int argc, char **argv)
         return 1;
     }
     if (stat(argv[1], &st) < 0) {
-        err_cmd("rm", "no such file or directory", argv[1]);
+        err_cmd("rm", errno_text(errno, "cannot stat"), argv[1]);
         return 1;
     }
     if (st.type == MUPIX_S_IFDIR) {
@@ -442,7 +469,7 @@ static int b_rm(int argc, char **argv)
         return 1;
     }
     if (unlink(argv[1]) < 0) {
-        err_cmd("rm", "cannot remove", argv[1]);
+        err_cmd("rm", errno_text(errno, "cannot remove"), argv[1]);
         return 1;
     }
     return 0;
@@ -458,7 +485,7 @@ static int b_touch(int argc, char **argv)
     }
     fd = open(argv[1], O_CREAT | O_WRONLY);
     if (fd < 0) {
-        err_cmd("touch", "cannot create", argv[1]);
+        err_cmd("touch", errno_text(errno, "cannot create"), argv[1]);
         return 1;
     }
     close(fd);
@@ -822,10 +849,20 @@ static void exec_external(char **argv)
                 const int dlen = colon ? (int)(colon - q) : c_strlen(q);
                 int k = 0;
 
+                /*
+                 * Join rule: the entry and the program name are joined
+                 * with exactly one '/' -- a trailing '/' on the entry is
+                 * not doubled, so "/" + "id" is "/id", and "a/b/" +
+                 * "id" is "a/b/id".  An entry with no trailing slash
+                 * still gets one separator ("a/b" + "id" = "a/b/id").
+                 * An empty entry means the current directory, i.e. the
+                 * bare name, handled below.
+                 */
                 if (dlen > 0) {
                     for (int i = 0; i < dlen && k < (int)sizeof(cand) - 2; i++)
                         cand[k++] = q[i];
-                    cand[k++] = '/';
+                    if (cand[k - 1] != '/')
+                        cand[k++] = '/';
                 }
                 for (int i = 0; name[i] && k < (int)sizeof(cand) - 1; i++)
                     cand[k++] = name[i];

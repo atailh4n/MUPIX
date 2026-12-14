@@ -2,6 +2,7 @@
 #include <kernel/sched.h>
 #include <kernel/kmalloc.h>
 #include <kernel/pmm.h>
+#include <kernel/config.h>
 #include <arch/fpu.h>
 #include <arch/task.h>
 #include <arch/gdt.h>
@@ -704,7 +705,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     if (!elf_data)
     {
-        console_puts("Program not found in MUPIXFS"); console_putc('\n');
+        /* Ordinary failure (the shell reports it); see CONFIG_EXEC_TRACE. */
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] not found: ");
+            console_puts(path);
+            console_putc('\n');
+        }
         return -ENOENT;
     }
 
@@ -732,7 +739,12 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     auxv_image_t aux = {0, 0, 0, 0};
     if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
     {
-        console_puts("Failed to load program ELF"); console_putc('\n');
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] invalid ELF image: ");
+            console_puts(path);
+            console_putc('\n');
+        }
         current->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
@@ -769,7 +781,7 @@ void init_wrapper(void)
     const phys_addr_t init_dir = paging_create_user_dir();
     if (init_dir == 0)
     {
-        console_puts("[ERR]: no memory for init address space"); console_putc('\n');
+        console_puts("[ERR]: no memory for init address space\n");
         while (1)
             task_yield();
     }
@@ -780,8 +792,7 @@ void init_wrapper(void)
     void *elf_data = mupixfs_load_file("init", &size);
     if (!elf_data)
     {
-        console_puts("[ERR]: init not found in MUPIXFS"); console_putc('\n');
-        console_put_hex((phys_addr_t)elf_data);
+        console_puts("[ERR]: init not found in MUPIXFS\n");
         while (1)
             task_yield();
     }
@@ -792,7 +803,7 @@ void init_wrapper(void)
 
     if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
     {
-        console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
+        console_puts("[ERR]: failed to load init ELF\n");
         while (1)
             task_yield();
     }
@@ -800,10 +811,20 @@ void init_wrapper(void)
     enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0, &aux);
 }
 
-/* Boot hook called by kernel_main(): spawn init on the i386 kernel. */
+/*
+ * Boot hook called by kernel_main(): spawn init on this kernel.
+ *
+ * The PID the spawn will use is read from the counter FIRST; the task's
+ * own sched_alloc_pid() in task_create() then consumes exactly that
+ * value, so init_pid() is known without task_create() returning a
+ * descriptor (sys_exit() reports only init's exit).
+ */
 void arch_start_init(void)
 {
+    const uint32_t pid = sched_alloc_pid();
+
     task_create(init_wrapper);
+    sched_set_init_pid(pid);
 }
 
 /*

@@ -2,6 +2,8 @@
 # Primary architecture target (can be overridden: make ARCH=i386)
 ARCH ?= i386
 ENABLE_KMSG ?= 1
+ENABLE_EXEC_TRACE ?= 0
+ENABLE_EXIT_TRACE ?= 0
 BUILD_DIR ?= build
 
 include arch/$(ARCH)/make.config
@@ -30,8 +32,10 @@ TARGET  =
 endif
 
 # Kernel compilation flags
+# ENABLE_EXEC_TRACE / ENABLE_EXIT_TRACE (default 0) bring back the kernel
+# exec-failure and process-exit lines for debugging; see kernel/config.h.
 CFLAGS   = $(ARCH_CFLAGS)
-CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
+CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
@@ -228,7 +232,7 @@ LIBC_USER_OBJS = \
 
 # Userspace programs (source-relative)
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
-	user/ls/ls user/cat/cat
+	user/ls/ls user/cat/cat user/id/id
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -374,6 +378,10 @@ $(BARCH)/user/cat/cat: $(BARCH)/user/cat/cat.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/id/id: $(BARCH)/user/id/id.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Assembly compilation (NASM, x86 only)
 $(BARCH)/%.o: %.asm
 	@mkdir -p $(dir $@)
@@ -428,6 +436,10 @@ $(BARCH)/user/ls/ls.o: user/ls/ls.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/cat/cat.o: user/cat/cat.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/id/id.o: user/id/id.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

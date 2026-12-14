@@ -257,8 +257,20 @@ static intptr_t sys_exit(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 
     const int status = (int)a0;
-    console_puts("Process exiting with status: "); console_putc('\n');
-    console_put_hex((uintptr_t)status);
+    const task_t *current = task_get_current();
+
+    /*
+     * Quiet by default: every external command is a fork+exec+exit, so a
+     * per-exit line would interleave with the shell prompt.  The init
+     * process (the first user task, init_pid()) is the exception worth
+     * reporting, and CONFIG_EXIT_TRACE turns it back on for every task.
+     */
+    if (CONFIG_EXIT_TRACE || (current && current->pid == init_pid()))
+    {
+        console_puts("Process exiting with status: ");
+        console_put_hex((uintptr_t)status);
+        console_putc('\n');
+    }
     task_exit(status);
     // task_exit should never return
     panic("sys_exit returned");

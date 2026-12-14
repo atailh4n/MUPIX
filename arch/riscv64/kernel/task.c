@@ -2,6 +2,7 @@
 #include <kernel/task.h>
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
+#include <kernel/config.h>
 #include <kernel/console.h>
 #include <kernel/object.h>
 #include <kernel/pmm.h>
@@ -377,9 +378,13 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     image = load_program(path, &size);
     if (!image)
     {
-        console_puts("[exec] cannot load ");
-        console_puts(path);
-        console_putc('\n');
+        /* Ordinary failure (the shell reports it); see CONFIG_EXEC_TRACE. */
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] not found: ");
+            console_puts(path);
+            console_putc('\n');
+        }
         return -1;
     }
 
@@ -408,7 +413,12 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         current->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
-        console_puts("[exec] invalid ELF64 image\n");
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] invalid ELF64 image: ");
+            console_puts(path);
+            console_putc('\n');
+        }
         return -1;
     }
     kfree(image);

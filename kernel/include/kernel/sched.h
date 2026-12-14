@@ -401,6 +401,16 @@ uint32_t sched_alloc_pid(void);
 void sched_dump(void);
 
 /*
+ * init_pid - PID of the first user process (init).
+ *
+ * arch_start_init() records it (sched_set_init_pid) when it spawns init,
+ * so later code can tell init apart from the shell and the short-lived
+ * children every command forks.  Returns 0 before init exists.
+ */
+uint32_t init_pid(void);
+void sched_set_init_pid(uint32_t pid);
+
+/*
  * Wait-queue / blocking primitives.
  *
  * A caller that owns a condition lock (the endpoint lock in IPC) uses the

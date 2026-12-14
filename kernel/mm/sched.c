@@ -44,6 +44,9 @@ static volatile uint32_t system_ticks;
 static uint32_t next_pid = 1;
 static uint32_t next_cpu_rr;
 
+/* PID of the first user process, recorded when it is created (init_pid). */
+static uint32_t first_user_pid;
+
 /* Assembly function defined in switch.asm / switch.S. */
 extern void switch_to_task(uintptr_t *old_esp, uintptr_t new_esp);
 
@@ -727,6 +730,20 @@ void sched_exit(int status)
 uint32_t sched_alloc_pid(void)
 {
     return __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
+}
+
+/*
+ * Record init's PID.  Called once, by arch_start_init() (kernel/mm/sched.c
+ * owns the PID counter, the arch-specific spawn lives in arch/<arch>).
+ */
+void sched_set_init_pid(uint32_t pid)
+{
+    __atomic_store_n(&first_user_pid, pid, __ATOMIC_RELAXED);
+}
+
+uint32_t init_pid(void)
+{
+    return __atomic_load_n(&first_user_pid, __ATOMIC_RELAXED);
 }
 
 /* ------------------------------------------------------------------ */
