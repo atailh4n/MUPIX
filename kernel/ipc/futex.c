@@ -75,7 +75,14 @@ static uint32_t futex_ticks(const struct futex_timespec *ts)
         return 0x7fffffffu;
 
     ticks = (uint64_t)ts->sec * FUTEX_HZ;
-    ticks += ((uint64_t)ts->nsec * FUTEX_HZ + 999999999ull) / 1000000000ull;
+    /*
+     * Round the sub-second part up, one tick is 1e9/FUTEX_HZ ns.  The
+     * addition is kept in 32 bits on purpose: nsec < 1e9 and the
+     * dividend < 1e9 + 1e7 fits, so no 64-bit division builtin is
+     * needed on i386.
+     */
+    ticks += ((uint32_t)ts->nsec + (1000000000u / FUTEX_HZ) - 1u) /
+             (1000000000u / FUTEX_HZ);
 
     if (ticks > 0x7fffffffu)
         ticks = 0x7fffffffu;

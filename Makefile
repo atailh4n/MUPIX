@@ -172,6 +172,7 @@ KERNEL_OBJS = \
 	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
+	kernel/utility/int64_div.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
 	kernel/acpi/acpi_aml.o \
 	kernel/acpi/acpi_madt.o \
