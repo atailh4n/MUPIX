@@ -281,7 +281,8 @@ LIBC_USER_OBJS = \
 # Userspace programs (source-relative).  dispsrv is the display server,
 # term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
-	user/ls/ls user/cat/cat user/id/id user/ed/ed user/dispsrv/dispsrv user/term/term \
+	user/ls/ls user/cat/cat user/id/id user/ed/ed user/install/install \
+	user/dispsrv/dispsrv user/term/term \
 	user/thtest/thtest user/futextest/futextest user/ping/ping \
 	user/httpget/httpget
 
@@ -439,6 +440,10 @@ $(BARCH)/user/ed/ed: $(BARCH)/user/ed/ed.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/install/install: $(BARCH)/user/install/install.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 $(BARCH)/user/thtest/thtest: $(BARCH)/user/thtest/thtest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
@@ -547,6 +552,10 @@ $(BARCH)/user/id/id.o: user/id/id.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/ed/ed.o: user/ed/ed.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/install/install.o: user/install/install.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
@@ -670,6 +679,17 @@ run-disk: disk
 		-device virtio-blk-device,drive=hd0
 endif
 
+# Bootable USB image: the GRUB ISO is hybrid (it boots from a raw disk as
+# well as from CD-ROM), so the ISO itself is the image to dd.
+USB_IMG = build/mupix-usb.img
+
+usb: iso
+	@mkdir -p $(BUILD_DIR)
+	@cp mupix.iso $(USB_IMG)
+	@echo "Created $(USB_IMG) ($(shell du -h mupix.iso | cut -f1))"
+	@echo "Write it to a USB stick with:"
+	@echo "  dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress && sync"
+
 # Test targets
 test: test-build test-host
 
@@ -731,4 +751,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso test test-build test-host check sdk sdk-examples musl musl-run
+.PHONY: all clean distclean run run-headless run-disk disk iso usb test test-build test-host check sdk sdk-examples musl musl-run
