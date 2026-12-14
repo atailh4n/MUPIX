@@ -266,6 +266,7 @@ LIBC_USER_OBJS = \
 	$(LIBC_CRT0) \
 	libc/src/string.o \
 	libc/src/stdlib.o \
+	libc/src/heap.o \
 	libc/src/stack_chk.o \
 	libc/src/font8x8.o \
 	$(LIBC_SYSCALL) \

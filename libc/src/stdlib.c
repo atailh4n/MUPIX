@@ -22,13 +22,3 @@ void itoa(int n, char* s) {
         s[k] = temp;
     }
 }
-
-// User-mode malloc/free (placeholders for now)
-void *malloc(size_t size) {
-    (void)size;
-    return NULL;
-}
-
-void free(void *ptr) {
-    (void)ptr;
-}
