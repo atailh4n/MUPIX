@@ -783,6 +783,31 @@ bool paging_user_range_ok(uintptr_t addr, size_t len, bool write)
     return true;
 }
 
+bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr)
+{
+    if (!paddr || vaddr >= USER_TOP)
+        return false;
+
+    uint64_t *l2 = this_cpu()->page_dir;
+    if (!l2)
+        return false;
+
+    const uint64_t e2 = l2[L2_INDEX(vaddr)];
+    if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
+        return false;
+
+    const uint64_t e1 = table_at(PTE_PA(e2))[L1_INDEX(vaddr)];
+    if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
+        return false;
+
+    const uint64_t e0 = table_at(PTE_PA(e1))[L0_INDEX(vaddr)];
+    if (!(e0 & PTE_V) || !(e0 & PTE_U) || !(e0 & PTE_R))
+        return false;
+
+    *paddr = (phys_addr_t)(PTE_PA(e0) | (vaddr & 0xFFFu));
+    return true;
+}
+
 bool paging_user_range_free(uintptr_t addr, size_t len)
 {
     if (len == 0)

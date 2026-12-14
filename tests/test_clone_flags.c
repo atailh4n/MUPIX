@@ -43,6 +43,21 @@ int main(void)
     CHECK("CLONE_SYSVSEM is accepted and ignored",
           process_clone_flags_ok(thread_base | CLONE_THREAD |
                                  CLONE_SYSVSEM) == 0);
+    CHECK("CLONE_DETACHED is accepted and ignored",
+          process_clone_flags_ok(thread_base | CLONE_THREAD |
+                                 CLONE_DETACHED) == 0);
+    CHECK("CLONE_CHILD_CLEARTID alone is accepted",
+          process_clone_flags_ok(CLONE_CHILD_CLEARTID) == 0);
+
+    /*
+     * These are Linux's numbers and a libc's flag word must mean the same
+     * here.  An earlier MUPIX release had the two child-tid bits swapped,
+     * which silently turned musl's CLEARTID into SETTID.
+     */
+    CHECK("CLONE_CHILD_CLEARTID is Linux's 0x00200000",
+          CLONE_CHILD_CLEARTID == 0x00200000u);
+    CHECK("CLONE_CHILD_SETTID is Linux's 0x01000000",
+          CLONE_CHILD_SETTID == 0x01000000u);
 
     /* Rejections. */
     CHECK("CLONE_THREAD alone", process_clone_flags_ok(CLONE_THREAD) == -1);

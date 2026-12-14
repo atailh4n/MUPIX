@@ -27,10 +27,13 @@ fork                    4       # MUPIX fork
 execve                  6       # MUPIX execve
 getpid                  7       # MUPIX getpid (thread-group id)
 gettid                  60      # MUPIX gettid (per-thread id)
-set_tid_address         7       # MUPIX getpid; returns a tid, but the
-                                # clear_child_tid pointer is NOT stored
-                                # (CLONE_CHILD_CLEARTID is the TH1 way)
+set_tid_address         64      # MUPIX set_tid_address (stores the
+                                # clear_child_tid word, returns the tid)
 sched_yield             3       # MUPIX yield
+clone                   59      # MUPIX clone; musl's riscv64 clone.s is
+                                # patched to MUPIX's (flags, stack, ptid,
+                                # ctid, tls) order and syscall number
+futex                   63      # MUPIX futex (WAIT/WAKE, PRIVATE flag)
 
 # --- I/O --------------------------------------------------------------
 read                    14      # MUPIX readfd
@@ -92,8 +95,6 @@ clock_getres            STUB
 clock_gettime           STUB    # time(), timers and sleep() fail with ENOSYS
 clock_nanosleep         STUB
 clock_settime           STUB
-clone                   STUB    # TH1 kernel has clone(59); musl pthreads
-                                # still need futex (TH2) before this is mapped
 connect                 STUB
 copy_file_range         STUB
 delete_module           STUB
@@ -127,7 +128,6 @@ fsetxattr               STUB
 fstatfs                 STUB
 fsync                   STUB
 ftruncate               STUB
-futex                   STUB    # never contended in a single-threaded process: __wait spins
 futimesat               STUB
 get_robust_list         STUB
 getcpu                  STUB

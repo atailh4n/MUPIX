@@ -7,6 +7,7 @@
 #include <kernel/object.h>
 #include <kernel/pmm.h>
 #include <kernel/fd.h>
+#include <kernel/futex.h>
 #include <kernel/shmem.h>
 #include <kernel/syscall.h>
 #include <kernel/user_vm.h>
@@ -245,10 +246,17 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
         child->clear_child_tid = ctid;
 
     child->esp = prepare_switch_frame(child->kernel_stack_top);
-    sched_add_task(child);
 
+    /*
+     * Publish the tid BEFORE the child can run: a fast-exiting child
+     * clears *ctid at exit, and a later parent-side store would resurrect
+     * the tid and hang the joiner (CLONE_PARENT_SETTID and
+     * CLONE_CHILD_CLEARTID often share one word, as in musl).
+     */
     if ((flags & CLONE_PARENT_SETTID) && ptid)
         copy_to_user(ptid, &tid, sizeof(tid));
+
+    sched_add_task(child);
 
     return (int)tid;
 }
@@ -420,6 +428,20 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     {
         kfree(image);
         return -1;
+    }
+
+    /*
+     * exec releases the old address space: clear this thread's tid word
+     * and wake its futex waiters first, while the old space is still the
+     * active one (the physical futex key comes from it).  mm_release()
+     * does the same on Linux.
+     */
+    if (current->clear_child_tid)
+    {
+        int *tidptr = current->clear_child_tid;
+
+        current->clear_child_tid = NULL;
+        futex_clear_tid(tidptr);
     }
 
     current->proc->page_dir = new_dir;

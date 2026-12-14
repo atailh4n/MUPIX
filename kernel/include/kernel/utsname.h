@@ -30,8 +30,8 @@ struct mupix_utsname
 /* The values the kernel reports. */
 #define MUPIX_UNAME_SYSNAME   "MUPIX"
 #define MUPIX_UNAME_NODENAME  "mupix"
-#define MUPIX_UNAME_RELEASE   "0.9"
-#define MUPIX_UNAME_VERSION   "MUPIX kernel 0.9"
+#define MUPIX_UNAME_RELEASE   "0.10"
+#define MUPIX_UNAME_VERSION   "MUPIX kernel 0.10"
 #define MUPIX_UNAME_DOMAIN    ""
 
 /* The architecture name, from the compiler's predefined macros. */

@@ -36,7 +36,7 @@ MAP=$ROOT/musl/syscalls.mupix
 
 CC_TARGET="clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
 CFLAGS_TARGET="--target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
-EXAMPLES="hello printf fileio"
+EXAMPLES="hello printf fileio pthreads"
 
 RUN=0
 case "${1:-}" in
@@ -228,8 +228,12 @@ log "musl $MUSL_VERSION for riscv64 built: $BIN/{$(echo $EXAMPLES | tr ' ' ',')}
 
 if [ "$RUN" = 1 ]; then
     log "building a riscv64 kernel with the musl examples in its initrd"
+    INITRD_EXTRAS=
+    for ex in $EXAMPLES; do
+        INITRD_EXTRAS="$INITRD_EXTRAS $BIN/$ex"
+    done
     make -C "$ROOT" ARCH=riscv64 BUILD_DIR=$REL_OUT \
-        R64_EXTRA_INITRD="$BIN/hello $BIN/printf $BIN/fileio" \
+        R64_EXTRA_INITRD="$INITRD_EXTRAS" \
         "$REL_OUT/riscv64/kernel.bin"
 
     log "starting QEMU (Ctrl-A x quits)"

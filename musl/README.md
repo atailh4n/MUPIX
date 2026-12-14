@@ -5,9 +5,9 @@ riscv64 (LP64D) port.  This directory holds **only the port**: the musl
 source itself is fetched into `build/tools/musl` and is never vendored.
 
 Status: a static musl program starts, prints with `printf` (including
-floating point), allocates with `malloc`, uses thread-local storage, and
-does file I/O through the MUPIX VFS.  There are no threads, signals or
-dynamic linking (see "Limits").
+floating point), allocates with `malloc`, uses thread-local storage, does
+file I/O through the MUPIX VFS, and creates real pthreads (clone +
+futex).  There are no signals or dynamic linking (see "Limits").
 
 ## Pinned version and fetch
 
@@ -76,7 +76,8 @@ Mapped (MUPIX number):
 | exit, exit_group | 5 exit | mmap | 39 mmap |
 | fork | 4 fork | munmap | 40 munmap |
 | execve | 6 execve | mprotect | 41 mprotect |
-| getpid, gettid, set_tid_address | 7 getpid | chdir | 50 chdir |
+| getpid, gettid | 7 getpid | set_tid_address | 64 set_tid_address |
+| clone | 59 clone | futex | 63 futex |
 | read | 14 readfd | getcwd | 51 getcwd |
 | write | 15 writefd | fchdir | 52 fchdir |
 | close | 16 closefd | openat | 53 openat |
@@ -90,24 +91,26 @@ Mapped (MUPIX number):
 | pipe2 | 47 pipe2 | unlink | 21 unlink |
 | brk | 38 brk | mkdir | 22 mkdir |
 
-Stubbed with `-ENOSYS` (the full list is in `syscalls.mupix`): futex,
+Stubbed with `-ENOSYS` (the full list is in `syscalls.mupix`):
 rt_sigaction/rt_sigprocmask/rt_sigreturn/..., clock_gettime,
 clock_nanosleep, ioctl, madvise, mremap, statx/newfstatat, poll/ppoll,
-clone, wait4, kill/tkill/tgkill, set_robust_list, prlimit64, umask,
+wait4, kill/tkill/tgkill, set_robust_list, prlimit64, umask,
 getrusage, sched_getaffinity, membarrier, rseq, readv/writev (emulated,
 see below), preadv/pwritev, and the Linux-only misc interfaces (sockets,
 SysV IPC, epoll, inotify, fanotify, ptrace, mount, ...).
 
 Notes on the important ones:
 
-* `set_tid_address` maps to `getpid`: musl stores the returned tid in its
-  pthread struct.  The `clear_child_tid` pointer is not stored (no kernel
-  support), which only matters for threads.
-* `futex` is stubbed: a single-threaded process never blocks on a lock
-  (musl's `__wait` just spins when the futex call fails).
+* `clone`/`futex`/`set_tid_address` are the thread trio.  `clone` creates
+  musl's pthreads, `futex` backs mutexes and condition variables, and
+  `set_tid_address` installs the tid word musl clears at thread exit.
+  `CLONE_CHILD_CLEARTID` zeroes that word and wakes the joiner, which is
+  how `pthread_join` returns.  `set_robust_list` stays stubbed: robust
+  mutexes have no owner-death cleanup.
 * `ioctl` is stubbed: musl's first stdout write probes `TIOCGWINSZ`, gets
-  `-ENOSYS` and falls back to line/unbuffered stdout.  This is the one
-  `[ERROR] Unknown syscall` line a normal run prints.
+  `-ENOSYS` and falls back to line/unbuffered stdout.  Each stubbed call
+  prints one `[ERROR] Unknown syscall: 0` line; a threaded run prints
+  several (signal-mask and membarrier probes in the thread paths).
 
 ## Patches
 
@@ -121,6 +124,7 @@ musl's tree is only touched through `musl/patches/`:
 | `0004-crt-mupix-startup-abi.patch` | MUPIX passes `argc` in `a0` and has no argc word on the stack; `_start_c` wants `p[0] = argc`.  The crt stores argc in a stack slot and passes `p = &argc`. |
 | `0005-tls-ignore-empty-pt-tls.patch` | lld always emits the declared `PT_TLS`, even an empty one (`p_align == 0`), which musl's alignment arithmetic would turn into a bogus TLS offset.  A zero-size `PT_TLS` is treated as absent. |
 | `0006-getcwd-mupix-return-value.patch` | MUPIX `getcwd` returns 0 on success where Linux returns the length, and musl treats 0 as an error. |
+| `0007-riscv64-mupix-syscall-abi.patch` | musl's riscv64 `clone.s`/`__unmapself.s` use Linux's syscall numbers and Linux's clone argument order.  MUPIX keeps the i386-style `clone(flags, stack, ptid, ctid, tls)` order and numbers clone 59, munmap 40, exit 5. |
 
 ## Startup and TLS
 
@@ -142,12 +146,17 @@ musl's tree is only touched through `musl/patches/`:
 | `hello.c` | `write` + `exit`: startup, raw syscall path |
 | `printf.c` | `printf` (integers, strings, floats), `malloc`/`free` (mallocng over `mmap`), thread-local storage, `errno` + `%m` |
 | `fileio.c` | `open`/`read`/`close` through the VFS (`fileio hello.txt`) |
+| `pthreads.c` | 4 pthreads: mutex counter, condvar handshake/broadcast, join, per-thread TLS |
 
 ## Limits
 
 * Static executables only (`--disable-shared`, no dynamic loader).
-* No threads (`clone`/`futex` stubs; pthread_create cannot work), no
-  signals, no `fork`+`wait` (wait4 is stubbed; `fork` itself is mapped).
+* pthreads work (create/join, mutexes, condition variables), but there
+  are no signals (`pthread_kill`, cancellation through signals and
+  `sigwait` cannot work) and no `fork`+`wait` (wait4 is stubbed; `fork`
+  itself is mapped).  Timed waits (`pthread_cond_timedwait`) need
+  `clock_gettime`, which is stubbed.
+* Robust mutexes have no owner-death cleanup (`set_robust_list` stubbed).
 * `stat`/`fstat` only translate the fields MUPIX has; timestamps, uid/gid,
   device numbers are zero.
 * `fileio` and friends can only open paths, not a directory fd:

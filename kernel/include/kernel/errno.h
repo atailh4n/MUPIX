@@ -59,6 +59,8 @@
 
 #define ENOTSUP 95  /* operation not supported */
 
+#define ETIMEDOUT 110 /* connection timed out (futex wait deadline) */
+
 /* POSIX aliases. */
 #define EOPNOTSUPP ENOTSUP
 #define EWOULDBLOCK EAGAIN

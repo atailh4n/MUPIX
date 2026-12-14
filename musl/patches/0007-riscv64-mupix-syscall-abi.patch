@@ -1,0 +1,44 @@
+diff --git a/src/thread/riscv64/__unmapself.s b/src/thread/riscv64/__unmapself.s
+index 2849119..dcd9bec 100644
+--- a/src/thread/riscv64/__unmapself.s
++++ b/src/thread/riscv64/__unmapself.s
+@@ -1,7 +1,7 @@
+ .global __unmapself
+ .type __unmapself, %function
+ __unmapself:
+-	li a7, 215 # SYS_munmap
++	li a7, 40 # SYS_munmap (MUPIX)
+ 	ecall
+-	li a7, 93  # SYS_exit
++	li a7, 5  # SYS_exit (MUPIX)
+ 	ecall
+diff --git a/src/thread/riscv64/clone.s b/src/thread/riscv64/clone.s
+index db90824..2dc4502 100644
+--- a/src/thread/riscv64/clone.s
++++ b/src/thread/riscv64/clone.s
+@@ -12,12 +12,14 @@ __clone:
+ 	sd a0, 0(a1)
+ 	sd a3, 8(a1)
+ 
+-	# Call SYS_clone
++	# Call SYS_clone.  MUPIX keeps the i386-style argument order
++	# (flags, stack, ptid, ctid, tls), not Linux riscv64's
++	# (flags, stack, ptid, tls, ctid).
+ 	mv a0, a2
+ 	mv a2, a4
+-	mv a3, a5
+-	mv a4, a6
+-	li a7, 220 # SYS_clone
++	mv a3, a6
++	mv a4, a5
++	li a7, 59 # SYS_clone (MUPIX)
+ 	ecall
+ 
+ 	beqz a0, 1f
+@@ -30,5 +32,5 @@ __clone:
+ 	jalr a1
+ 
+ 	# Exit
+-	li a7, 93 # SYS_exit
++	li a7, 5 # SYS_exit (MUPIX)
+ 	ecall

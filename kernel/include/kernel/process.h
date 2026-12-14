@@ -128,7 +128,8 @@ process_t *current_proc(void);
  * CLONE_VM/FS/FILES are named (documented deviation: TH1 has one
  * address space per process, so sharing them across processes is not
  * expressible).  CLONE_SYSVSEM is accepted and ignored (there are no
- * SysV semaphores).  The low byte is the termination signal: only
+ * SysV semaphores) and CLONE_DETACHED is accepted and ignored (see its
+ * definition below).  The low byte is the termination signal: only
  * SIGCHLD is accepted (signals are not implemented).
  */
 #define CLONE_VM             0x00000100u
@@ -139,15 +140,22 @@ process_t *current_proc(void);
 #define CLONE_SYSVSEM        0x00040000u
 #define CLONE_SETTLS         0x00080000u
 #define CLONE_PARENT_SETTID  0x00100000u
-#define CLONE_CHILD_SETTID   0x00200000u
-#define CLONE_CHILD_CLEARTID 0x02000000u
+#define CLONE_CHILD_SETTID   0x01000000u
+#define CLONE_CHILD_CLEARTID 0x00200000u
+/*
+ * Accepted and ignored, like Linux does today.  musl's pthread_create
+ * still passes it; the kernel already treats a thread as detached from
+ * the parent's wait() (threads are joined through their tid word, not
+ * waited for), so the flag has nothing left to change.
+ */
+#define CLONE_DETACHED       0x00400000u
 
 #define CLONE_SIGCHLD        0x00000011u
 #define CLONE_SIGNAL_MASK    0x000000FFu
 #define CLONE_SUPPORTED_MASK                                                   \
     (CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |         \
      CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID |                       \
-     CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID)
+     CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID | CLONE_DETACHED)
 
 /*
  * Pure flag validation (shared by the syscall and the host test).

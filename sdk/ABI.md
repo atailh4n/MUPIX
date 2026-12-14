@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.9** (see `sdk/VERSION`)
+**ABI version: 0.10** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -273,6 +273,8 @@ libc keeps its `< 0` tests.
 | 60 | `gettid` | `gettid` | — | thread id | — |
 | 61 | `exit_group` | `exit_group` | status | does not return | does not return |
 | 62 | `getcpu` | `getcpu` | — | CPU index | — |
+| 63 | `futex` | *(no wrapper)* | uaddr, op, val, timeout, uaddr2, val3 | op-specific (0, woken count) | `-errno` |
+| 64 | `set_tid_address` | *(no wrapper)* | `int *tidptr` | thread id | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -444,7 +446,7 @@ which routes `open()` through `openat()`.
 
 **54 `uname(buf)`** fills the caller's `struct mupix_utsname` (section
 11.3) with static values: `sysname` "MUPIX", `nodename` "mupix",
-`release` "0.9", `version` "MUPIX kernel 0.9", `machine` the architecture
+`release` "0.10", `version` "MUPIX kernel 0.10", `machine` the architecture
 name (`i386` or `riscv64`) and an empty `domainname`. The whole 390-byte
 struct is written (padding is zero) and the buffer must be writable;
 otherwise `-EFAULT`. Added for the musl port, whose `uname()` uses it.
@@ -481,8 +483,11 @@ parent's); the parent gets the child's tid. The understood flags are
 Linux's: `CLONE_VM` 0x100, `CLONE_FS` 0x200, `CLONE_FILES` 0x400,
 `CLONE_SIGHAND` 0x800, `CLONE_THREAD` 0x10000, `CLONE_SYSVSEM` 0x40000
 (ignored), `CLONE_SETTLS` 0x80000, `CLONE_PARENT_SETTID` 0x100000,
-`CLONE_CHILD_SETTID` 0x200000, `CLONE_CHILD_CLEARTID` 0x2000000, plus
-`SIGCHLD` 0x11 in the low byte.
+`CLONE_CHILD_CLEARTID` 0x200000, `CLONE_DETACHED` 0x400000 (ignored),
+`CLONE_CHILD_SETTID` 0x1000000, plus `SIGCHLD` 0x11 in the low byte.
+The values are Linux's; the two child-tid bits were swapped in an earlier
+MUPIX release and were corrected in ABI 0.10 so a Linux libc's flag word
+means the same thing here.
 
 * `CLONE_THREAD` requires `VM|FS|FILES|SIGHAND` and forbids a termination
   signal; the child joins the caller's process (shared address space,
@@ -497,10 +502,14 @@ Linux's: `CLONE_VM` 0x100, `CLONE_FS` 0x200, `CLONE_FILES` 0x400,
 * `CLONE_SETTLS`: on riscv64 the child's `tp` is set to `tls` (the kernel
   preserves the user `tp` across traps). i386 has no thread pointer and
   ignores it.
-* `CLONE_PARENT_SETTID` writes the child tid to `*ptid` in the parent;
-  `CLONE_CHILD_SETTID` writes it to `*ctid` when the child first runs;
-  `CLONE_CHILD_CLEARTID` records `ctid` and zeroes it at thread exit. TH1
-  only stores the zero -- waking a futex waiter needs `futex` (TH2).
+* `CLONE_PARENT_SETTID` writes the child tid to `*ptid` in the parent
+  (before the child can run, so a fast-exiting child cannot clear it
+  afterwards); `CLONE_CHILD_SETTID` writes it to `*ctid` when the child
+  first runs; `CLONE_CHILD_CLEARTID` records `ctid` and, at thread exit
+  (or `exec`), zeroes it and wakes futex waiters on that word. That wake
+  is the join protocol: a joiner blocks in `futex(ctid, WAIT, tid)` and is
+  released when the thread exits. `set_tid_address` (64) installs the
+  same pointer for the calling thread.
 * Every user pointer is validated; an invalid one is `-EFAULT`, an
   unsupported flag combination `-EINVAL`.
 
@@ -516,6 +525,44 @@ with the last exit status unless `exit_group` set one.
 **62 `getcpu()`** returns the index of the CPU executing the caller. It
 is diagnostic only (the scheduler may migrate the caller immediately
 after), used by the SMP thread test. **EXPERIMENTAL**.
+
+**63 `futex(uaddr, op, val, timeout, uaddr2, val3)`** is the kernel half of
+user-space locks (implemented in `kernel/ipc/futex.c`). `uaddr` must be a
+4-byte aligned, mapped, readable 32-bit word. Wait queues are keyed by the
+**physical** address of the word (page frame + offset), so threads and
+processes that share a frame -- `CLONE_THREAD`, an shm mapping, a display
+mapping -- meet on the same queue even when their virtual addresses differ.
+The address is translated through the caller's page tables; an unmapped
+word is `-EFAULT`.
+
+Operations (the low 7 bits of `op`):
+
+| op | Name | Behaviour |
+|----|------|-----------|
+| 0 | `FUTEX_WAIT` | If `*uaddr != val` return `-EAGAIN` at once. Else block; return `0` when woken, `-ETIMEDOUT` when the relative timeout expires. |
+| 1 | `FUTEX_WAKE` | Wake at most `val` waiters; return the number woken. |
+| 3 | `FUTEX_REQUEUE` | Wake up to `val` waiters, then move up to the `timeout` argument (Linux `val2`) remaining waiters to `uaddr2`'s queue; return the number woken. An extension used by musl's private condition variables. |
+| 9 | `FUTEX_WAIT_BITSET` | Like WAIT, but the waiter matches only wake operations whose bitset intersects `val3` (non-zero). The timeout is **absolute**. |
+| 10 | `FUTEX_WAKE_BITSET` | Wake at most `val` waiters whose bitset intersects `val3` (non-zero). |
+
+`FUTEX_PRIVATE_FLAG` (128) is accepted and behaves exactly like the shared
+form: the physical key already distinguishes private memory. Other flag
+bits (`FUTEX_CLOCK_REALTIME` 256 included) are `-EINVAL`; any other
+operation (`FUTEX_FD`, `CMP_REQUEUE`, `WAKE_OP`, the PI operations, ...)
+is `-ENOSYS`. Robust lists (`FUTEX_LOCK_PI`, `set_robust_list`) are **not**
+implemented: a process that dies holding a futex lock leaves it locked.
+
+The timeout is `NULL` or a pointer to `struct futex_timespec` (section
+11.4). For `FUTEX_WAIT` it is a relative duration; for `FUTEX_WAIT_BITSET`
+it is an absolute deadline on the monotonic 100 Hz scheduler tick clock
+(`AT_CLKTCK`), not `CLOCK_REALTIME` -- MUPIX has no wall clock. A
+zero-length relative timeout returns `-ETIMEDOUT` immediately.
+
+**64 `set_tid_address(tidptr)`** stores `tidptr` as the calling thread's
+`clear_child_tid` word (NULL clears it) and returns the caller's tid. At
+thread exit or `exec` the kernel writes 0 there and wakes its futex
+waiters, exactly the `CLONE_CHILD_CLEARTID` protocol. An invalid writable
+pointer is `-EFAULT`.
 
 ---
 
@@ -1081,6 +1128,28 @@ Every field is NUL-terminated and the rest of the field is zero. This is
 the layout Linux libcs expect, so a libc's `uname()` needs no translation.
 It is asserted at compile time in `tests/test_utsname.c`.
 
+### 11.4 `struct futex_timespec` (futex timeout argument)
+
+Defined in `kernel/include/kernel/futex.h`:
+
+```c
+struct futex_timespec {
+    int64_t sec;
+    int64_t nsec;
+};
+```
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `sec` | 0 | 8 |
+| `nsec` | 8 | 8 |
+| **total** | | **16** (alignment 4 on i386, 8 on riscv64) |
+
+Both fields are 64-bit on **both** architectures (the LP64 Linux layout,
+not i386 Linux's 32-bit `long` form). `nsec` must be in `[0, 1e9)`;
+sub-tick values are rounded up to one 100 Hz tick. See syscall 63 above
+for relative vs absolute semantics.
+
 Other kernel structures (task descriptors, inodes, object headers) are
 internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and
 may change at any time.
@@ -1091,10 +1160,10 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..58 and their argument order; number 0 is invalid;
-  numbering is append-only.  The TH1 additions 59..62 (`clone`, `gettid`,
-  `exit_group`, `getcpu`) follow the same rule but are EXPERIMENTAL until
-  the thread ABI settles.
+* Syscall numbers 1..64 and their argument order; number 0 is invalid;
+  numbering is append-only.  The thread/futex additions 59..64 (`clone`,
+  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`) follow the
+  same rule but are EXPERIMENTAL until the thread ABI settles.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
 * The negative-errno failure convention of section 4 (a failure result is
@@ -1131,6 +1200,11 @@ may change at any time.
   the practical effect that i386 cannot make a page non-executable.
 * `getdents64`'s `d_type` (always `DT_UNKNOWN`) and `d_off` cookie values,
   and the wakeup order of blocked pipe readers/writers.
+* Futex internals: the bucket count, the FIFO order of waiters, timeout
+  granularity (one 100 Hz tick) and the interpretation of
+  `FUTEX_WAIT_BITSET` absolute deadlines on the monotonic tick clock.
+* The set of `clone` flags that are accepted-and-ignored
+  (`CLONE_SYSVSEM`, `CLONE_DETACHED`).
 
 ### 12.3 UNSPECIFIED
 
@@ -1142,7 +1216,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.9`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.10`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -1240,6 +1314,8 @@ so the staging directory contains exactly those public headers. Arch headers
 | VMAs, brk/mmap | `kernel/include/kernel/vma.h`, `kernel/mm/vma.c`, `kernel/include/kernel/user_vm.h`, `kernel/mm/user_vm.c` |
 | VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |
 | credentials, PIDs, process state | `kernel/include/kernel/sched.h`, `kernel/mm/sched.c` |
+| futexes, timed waits, CLEARTID wake | `kernel/include/kernel/futex.h`, `kernel/ipc/futex.c` |
+| clone flags, process/thread split | `kernel/include/kernel/process.h`, `kernel/process/process.c` |
 | public headers | `libc/include/*.h` |
 | FS ownership policy | `kernel/fs/mupixfs.c`, `kernel/fs/fat32_vfs.c` |
 | mounts | `kernel/main.c` |

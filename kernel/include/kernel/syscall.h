@@ -179,6 +179,20 @@
  * only: it exists so userland (the thread test) can observe SMP placement.
  */
 #define SYS_GETCPU     62
+/*
+ * Futexes and tid words (kernel/ipc/futex.c, kernel/include/kernel/futex.h):
+ *   63 futex(uaddr, op, val, timeout, uaddr2, val3)
+ *        -> 0/-ETIMEDOUT (WAIT), count (WAKE), or -errno
+ *   64 set_tid_address(int *tidptr) -> caller's tid
+ *
+ * futex is the kernel half of user-space locks (musl pthreads, hand-written
+ * mutexes).  The timeout argument is a struct futex_timespec pointer: two
+ * int64 fields, sec then nsec, relative for FUTEX_WAIT and absolute (on the
+ * monotonic tick clock) for FUTEX_WAIT_BITSET.  set_tid_address records the
+ * word to clear and wake at thread exit, exactly like CLONE_CHILD_CLEARTID.
+ */
+#define SYS_FUTEX          63
+#define SYS_SET_TID_ADDRESS 64
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

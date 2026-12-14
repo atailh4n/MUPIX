@@ -170,8 +170,9 @@ typedef struct sched_task
     /*
      * clone(2) bookkeeping: the user pointer written with the child's tid
      * on first run (CLONE_CHILD_SETTID) and cleared to 0 at thread exit
-     * (CLONE_CHILD_CLEARTID).  TH1 only stores the zero: waking a futex
-     * waiter needs the futex syscall (TH2).
+     * or exec (CLONE_CHILD_CLEARTID, set_tid_address).  The clear also
+     * wakes futex waiters on the word (kernel/ipc/futex.c), which is what
+     * makes pthread_join work.
      */
     int *set_child_tid;
     int *clear_child_tid;
@@ -206,6 +207,19 @@ typedef struct sched_task
     uintptr_t ipc_msg[4];           /* staged/delivered message words */
     uint32_t ipc_status;           /* 0 = delivered, negative = error */
     uintptr_t *ipc_user_buf;        /* receiver's user buffer (validated) */
+
+    /*
+     * Futex bookkeeping while blocked on a futex bucket (kernel/ipc/
+     * futex.c): the bitset the waiter matches, and the timeout list link.
+     * @wake_tick is the deadline; it is shared with the sleep list because
+     * a task is never on both at once.  @timeout_armed is cleared as soon
+     * as the task leaves the wait queue, so the tick can never wake it
+     * twice.
+     */
+    uint32_t wait_bitset;
+    uintptr_t wait_key;           /* futex physical key this waiter matches */
+    struct sched_task *timeout_next;
+    uint8_t timeout_armed;
 
     /*
      * Call/reply state (IPC-2).
@@ -379,6 +393,43 @@ void sched_set_init_pid(uint32_t pid);
 void sched_block_prepare(wait_queue_t *wq);
 int sched_block_finish(void);
 int sched_block_on(wait_queue_t *wq);
+
+/*
+ * sched_block_timeout - Block on @wq with a deadline (@ticks from now)
+ *
+ * Same contract as sched_block_prepare(), plus a timeout: the task is
+ * linked into @wq AND into the scheduler's timeout list at once, under
+ * sched_state_lock.  The tick handler wakes it with -ETIMEDOUT when the
+ * deadline passes, removing it from @wq; a normal waker removes it from
+ * the timeout list.  Whoever takes the task off @wq first wins, so it can
+ * never be woken twice.  The caller still calls sched_block_finish().
+ */
+void sched_block_timeout(wait_queue_t *wq, uint32_t ticks);
+
+/*
+ * sched_wq_wake_matching - Wake up to @max tasks matching @key and @bitset
+ *
+ * Walks @wq and wakes the first @max blocked tasks with
+ * (@t->wait_key == @key or @key == 0) and (@t->wait_bitset & @bitset) != 0,
+ * setting each one's wake status to @status.  Matching tasks are removed
+ * from @wq (and from any timeout list).  Returns how many were woken.
+ * Used by the futex wake operations; the caller holds the lock that
+ * serializes @wq (the futex bucket lock).
+ */
+int sched_wq_wake_matching(wait_queue_t *wq, uintptr_t key, uint32_t bitset,
+                          int max, int status);
+
+/*
+ * sched_wq_requeue - Move up to @max waiters from @from to @to
+ *
+ * Moves the tasks whose wait key is @key (0 = any) and re-keys them to
+ * @new_key.  Used by FUTEX_REQUEUE: the tasks stay blocked and, importantly,
+ * keep any armed timeout (the tick's timeout entry follows the task to its
+ * new queue).  Returns how many were moved.  The caller holds the lock(s)
+ * that serialize both queues.
+ */
+int sched_wq_requeue(wait_queue_t *from, wait_queue_t *to, uintptr_t key,
+                     uintptr_t new_key, int max);
 
 /*
  * sched_wq_pop - Remove and return the first task of @wq (NULL if empty)

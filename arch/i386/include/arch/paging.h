@@ -100,6 +100,23 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
 bool paging_user_range_ok(uint32_t addr, size_t len, bool write);
 
 /**
+ * paging_user_page_phys - Translate a user address to its physical address
+ * @vaddr: user virtual address
+ * @paddr: receives the physical address (page frame + page offset)
+ *
+ * Walks the directory currently loaded in this CPU's CR3 and requires a
+ * present, user-accessible leaf PTE (the same rule as
+ * paging_user_range_ok) for the page containing @vaddr.  Used by the
+ * futex layer to key wait queues by physical memory, so that threads and
+ * processes sharing a page meet on the same key regardless of the virtual
+ * address each of them uses.
+ *
+ * Returns true on success, false when @vaddr is in the kernel half, not
+ * mapped, or not user-accessible.
+ */
+bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr);
+
+/**
  * paging_user_range_free - Check that a user range is entirely unmapped
  * @addr: user virtual address (page aligned by the caller)
  * @len: number of bytes

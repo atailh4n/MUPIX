@@ -161,6 +161,7 @@ KERNEL_OBJS = \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
+	kernel/ipc/futex.o \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
@@ -202,6 +203,7 @@ KERNEL_OBJS = \
 	kernel/object/object.o \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
+	kernel/ipc/futex.o \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
@@ -254,7 +256,7 @@ LIBC_USER_OBJS = \
 # term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
 	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term \
-	user/thtest/thtest
+	user/thtest/thtest user/futextest/futextest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -409,6 +411,10 @@ $(BARCH)/user/thtest/thtest: $(BARCH)/user/thtest/thtest.o $(BUILD_LIBC) $(USER_
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/futextest/futextest: $(BARCH)/user/futextest/futextest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -501,6 +507,10 @@ $(BARCH)/user/id/id.o: user/id/id.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/thtest/thtest.o: user/thtest/thtest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/futextest/futextest.o: user/futextest/futextest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

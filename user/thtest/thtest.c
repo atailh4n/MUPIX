@@ -677,7 +677,7 @@ static void test_cleartid(void)
     for (int budget = 0; budget < 200000 && ctid_word != 0; budget++)
         thread_yield();
 
-    /* TH1 stores the zero but cannot wake a futex waiter (TH2). */
+    /* The futex-wake half of the protocol is covered by user/futextest. */
     check("CLONE_CHILD_CLEARTID zeroes the tid at thread exit",
           ctid_word == 0);
 }

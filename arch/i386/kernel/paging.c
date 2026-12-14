@@ -129,6 +129,28 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write)
     return true;
 }
 
+bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr)
+{
+    if (!paddr || vaddr >= KERNEL_VIRT_BASE)
+        return false;
+
+    const uint32_t *dir = paging_current_dir();
+    if (dir == NULL)
+        return false;
+
+    const uint32_t pde = dir[(uint32_t)vaddr >> 22];
+    if (!(pde & PAGING_PAGE_PRESENT) || !(pde & PAGING_PAGE_USER))
+        return false;
+
+    const uint32_t *pt = (const uint32_t *)phys_to_virt(pde & ~0xFFFu);
+    const uint32_t pte = pt[((uint32_t)vaddr >> 12) & 0x3FF];
+    if (!(pte & PAGING_PAGE_PRESENT) || !(pte & PAGING_PAGE_USER))
+        return false;
+
+    *paddr = (phys_addr_t)((pte & ~0xFFFu) | ((uint32_t)vaddr & 0xFFFu));
+    return true;
+}
+
 bool paging_user_range_free(uint32_t addr, size_t len)
 {
     if (len == 0)

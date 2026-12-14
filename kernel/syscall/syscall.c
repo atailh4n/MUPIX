@@ -12,6 +12,7 @@
 #include <kernel/errno.h>
 #include <kernel/errno_map.h>
 #include <kernel/fd.h>
+#include <kernel/futex.h>
 #include <kernel/ipc.h>
 #include <kernel/kmsg.h>
 #include <kernel/object.h>
@@ -357,6 +358,43 @@ static intptr_t sys_getcpu(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     return (intptr_t)this_cpu()->index;
+}
+
+/**
+ * sys_futex - Wait on / wake a user-space lock word
+ *
+ * Args: a0 = word address, a1 = operation, a2 = expected value / wake
+ * count, a3 = timeout (or requeue address), a4 = second address, a5 =
+ * bitset for the *_BITSET operations.  The implementation and the full
+ * ABI notes live in kernel/ipc/futex.c and kernel/include/kernel/futex.h.
+ */
+static intptr_t sys_futex(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    return futex_syscall(a0, a1, a2, a3, a4, a5);
+}
+
+/**
+ * sys_set_tid_address - Record the tid word to clear at thread exit
+ *
+ * Args: a0 = user int pointer (NULL clears).  Returns the caller's tid,
+ * like gettid().  The word is zeroed and its futex waiters woken when the
+ * thread exits or execs, the same protocol as CLONE_CHILD_CLEARTID.
+ */
+static intptr_t sys_set_tid_address(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                    uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+
+    sched_task_t *current = sched_get_current();
+    if (!current)
+        return -ESRCH;
+
+    if (a0 != 0 && !paging_user_range_ok(a0, sizeof(int), true))
+        return -EFAULT;
+
+    current->clear_child_tid = (int *)a0;
+    return (intptr_t)current->pid;
 }
 
 /**
@@ -1355,6 +1393,8 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_gettid,     // 60 - current thread id
     sys_exit_group, // 61 - terminate every thread of the process
     sys_getcpu,     // 62 - index of the CPU executing the caller
+    sys_futex,      // 63 - wait on / wake a user-space lock word
+    sys_set_tid_address, // 64 - record the tid word cleared at thread exit
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

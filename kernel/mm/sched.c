@@ -1,4 +1,6 @@
 #include "kernel/sched.h"
+#include <kernel/errno.h>
+#include <kernel/futex.h>
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
@@ -41,6 +43,14 @@
 static spinlock_t sched_state_lock;
 static sched_task_t *all_tasks;
 static sched_task_t *sleep_head;
+/*
+ * Timed waiters (futex waits with a deadline).  Separate from the sleep
+ * list because their wake is a -ETIMEDOUT on a wait queue, not a plain
+ * READY transition, and they must be unlinked from that wait queue at the
+ * same time.  A task is on at most one of the two lists; both share the
+ * @wake_tick deadline field and are protected by sched_state_lock.
+ */
+static sched_task_t *timeout_head;
 static volatile uint32_t system_ticks;
 static uint32_t next_pid = 1;
 static uint32_t next_cpu_rr;
@@ -205,6 +215,28 @@ static void wq_append(wait_queue_t *wq, sched_task_t *t)
     wq->tail = t;
 }
 
+/*
+ * Unlink @t from the timeout list.  Caller holds sched_state_lock.  Safe on
+ * a task that is not armed; clearing @timeout_armed first makes the tick
+ * and a normal waker mutually exclusive (both run under the same lock).
+ */
+static void timeout_disarm(sched_task_t *t)
+{
+    sched_task_t **pp;
+
+    if (!t->timeout_armed)
+        return;
+
+    pp = &timeout_head;
+    while (*pp && *pp != t)
+        pp = &(*pp)->timeout_next;
+
+    if (*pp)
+        *pp = t->timeout_next;
+    t->timeout_next = NULL;
+    t->timeout_armed = 0;
+}
+
 /* Caller holds sched_state_lock. */
 static void wq_remove(wait_queue_t *wq, sched_task_t *t)
 {
@@ -224,6 +256,9 @@ static void wq_remove(wait_queue_t *wq, sched_task_t *t)
         wq->tail = prev;
     t->wait_next = NULL;
     t->wait_queue = NULL;
+
+    /* A task that leaves a wait queue can no longer time out on it. */
+    timeout_disarm(t);
 }
 
 void sched_block_prepare(wait_queue_t *wq)
@@ -260,6 +295,28 @@ int sched_block_on(wait_queue_t *wq)
     return sched_block_finish();
 }
 
+void sched_block_timeout(wait_queue_t *wq, uint32_t ticks)
+{
+    sched_task_t *cur = this_cpu()->current;
+    uint32_t flags;
+
+    if (!cur || !wq)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    cur->ipc_status = 0;
+    cur->state = TASK_BLOCKED;
+    wq_append(wq, cur);
+
+    cur->wake_tick = (uint32_t)sched_get_ticks() + ticks;
+    cur->timeout_next = timeout_head;
+    timeout_head = cur;
+    cur->timeout_armed = 1;
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
 sched_task_t *sched_wq_pop(wait_queue_t *wq)
 {
     sched_task_t *t;
@@ -268,15 +325,109 @@ sched_task_t *sched_wq_pop(wait_queue_t *wq)
     spin_lock_irqsave(&sched_state_lock, &flags);
     t = wq->head;
     if (t)
-    {
-        wq->head = t->wait_next;
-        if (!wq->head)
-            wq->tail = NULL;
-        t->wait_next = NULL;
-        t->wait_queue = NULL;
-    }
+        wq_remove(wq, t);
     spin_unlock_irqrestore(&sched_state_lock, flags);
     return t;
+}
+
+int sched_wq_requeue(wait_queue_t *from, wait_queue_t *to, uintptr_t key,
+                     uintptr_t new_key, int max)
+{
+    int moved = 0;
+    uint32_t flags;
+
+    if (!from || !to || max <= 0)
+        return 0;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    /*
+     * Same queue (two words in one hash bucket): nothing to move, but the
+     * waiters must still be re-keyed or a later wake on @new_key would not
+     * find them.  Keep their FIFO positions.
+     */
+    if (from == to)
+    {
+        for (sched_task_t *t = from->head; t && moved < max; t = t->wait_next)
+        {
+            if (key == 0 || t->wait_key == key)
+            {
+                t->wait_key = new_key;
+                moved++;
+            }
+        }
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+        return moved;
+    }
+
+    sched_task_t *prev = NULL;
+    sched_task_t *t = from->head;
+    while (t && moved < max)
+    {
+        sched_task_t *next = t->wait_next;
+
+        if (key == 0 || t->wait_key == key)
+        {
+            if (prev)
+                prev->wait_next = next;
+            else
+                from->head = next;
+            if (from->tail == t)
+                from->tail = prev;
+
+            t->wait_next = NULL;
+            t->wait_queue = to;
+            t->wait_key = new_key;
+            if (to->tail)
+                to->tail->wait_next = t;
+            else
+                to->head = t;
+            to->tail = t;
+            moved++;
+        }
+        else
+        {
+            prev = t;
+        }
+        t = next;
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return moved;
+}
+
+int sched_wq_wake_matching(wait_queue_t *wq, uintptr_t key, uint32_t bitset,
+                          int max, int status)
+{
+    int woken = 0;
+    uint32_t flags;
+
+    if (!wq || max <= 0)
+        return 0;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    sched_task_t *t = wq->head;
+    while (t && woken < max)
+    {
+        sched_task_t *next = t->wait_next;
+
+        if ((key == 0 || t->wait_key == key) && (t->wait_bitset & bitset))
+        {
+            wq_remove(wq, t);
+            t->ipc_status = (uint32_t)status;
+            if (t->state == TASK_BLOCKED)
+                t->state = TASK_READY;
+            /* Still on a CPU: its finisher queues it after the switch. */
+            if (t->state == TASK_READY && t->on_cpu == 0)
+                enqueue_on(pick_cpu(), t);
+            woken++;
+        }
+        t = next;
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return woken;
 }
 
 void sched_wq_append(wait_queue_t *wq, sched_task_t *t)
@@ -619,6 +770,40 @@ void sched_tick(void)
         }
     }
 
+    /*
+     * Timed waiters.  An unsorted list is fine: it is bounded by the
+     * number of tasks blocked with a deadline (a handful), the scan is
+     * O(n) per tick, and it needs no ordering across the 32-bit tick
+     * wrap.  Whoever removes the task from its wait queue first wins:
+     * both this loop and a futex waker hold sched_state_lock while they
+     * check @wait_queue, so a task is never woken twice.
+     */
+    sched_task_t **tp = &timeout_head;
+    while (*tp)
+    {
+        sched_task_t *t = *tp;
+
+        if ((int32_t)(now - t->wake_tick) >= 0)
+        {
+            *tp = t->timeout_next;
+            t->timeout_next = NULL;
+            t->timeout_armed = 0;
+
+            if (t->wait_queue && t->state == TASK_BLOCKED)
+            {
+                wq_remove(t->wait_queue, t);
+                t->ipc_status = (uint32_t)(-ETIMEDOUT);
+                t->state = TASK_READY;
+                if (t->on_cpu == 0)
+                    enqueue_on(pick_cpu(), t);
+            }
+        }
+        else
+        {
+            tp = &t->timeout_next;
+        }
+    }
+
     spin_unlock_irqrestore(&sched_state_lock, flags);
 
     sched_task_t *cur = c->current;
@@ -830,16 +1015,17 @@ void sched_exit(int status)
     task_cleanup_ipc(cur);
 
     /*
-     * CLONE_CHILD_CLEARTID: clear the tid word the joiner watches.
-     * TH1 does a plain store; waking a futex waiter needs the futex
-     * syscall (TH2).
+     * CLONE_CHILD_CLEARTID / set_tid_address: clear the tid word the
+     * joiner watches and wake its futex waiters.  This runs before the
+     * process state is torn down, while the address space is still the
+     * active one (the physical futex key is computed from it).
      */
     if (cur->clear_child_tid)
     {
-        int zero = 0;
+        int *tidptr = cur->clear_child_tid;
 
-        copy_to_user(cur->clear_child_tid, &zero, sizeof(zero));
         cur->clear_child_tid = NULL;
+        futex_clear_tid(tidptr);
     }
 
     uint32_t flags;
@@ -851,6 +1037,9 @@ void sched_exit(int status)
      */
     if (cur->wait_queue && cur->state == TASK_BLOCKED)
         wq_remove(cur->wait_queue, cur);
+
+    /* Defensive: never leave a dead task on the timeout list. */
+    timeout_disarm(cur);
 
     if (proc)
     {
