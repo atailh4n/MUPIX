@@ -17,6 +17,20 @@
 #define COMP_MAX 64
 #define COMP_LEN 160
 
+/*
+ * Command history.  The shell is one process, so one ring is enough; the
+ * ring keeps the most recent HIST_MAX non-empty, non-duplicate lines.
+ */
+#define HIST_MAX 16
+#define HIST_LEN 1024
+
+static char g_hist[HIST_MAX][HIST_LEN];
+static int g_hist_count;
+static int g_hist_head;
+
+/* The line being edited when history browsing started. */
+static char g_hist_saved[HIST_LEN];
+
 typedef struct {
     char name[COMP_LEN];
     int is_dir;
@@ -273,9 +287,136 @@ static void erase_one(void)
     out("\b \b", 3);
 }
 
+/* Append @line to the history ring (skipping empty and duplicate lines). */
+static void hist_add(const char *line)
+{
+    int n = c_strlen(line);
+
+    if (n == 0)
+        return;
+    if (g_hist_count > 0) {
+        int last = (g_hist_head + HIST_MAX - 1) % HIST_MAX;
+
+        if (c_strcmp(g_hist[last], line) == 0)
+            return;
+    }
+    if (n >= HIST_LEN)
+        n = HIST_LEN - 1;
+    for (int i = 0; i < n; i++)
+        g_hist[g_hist_head][i] = line[i];
+    g_hist[g_hist_head][n] = '\0';
+    g_hist_head = (g_hist_head + 1) % HIST_MAX;
+    if (g_hist_count < HIST_MAX)
+        g_hist_count++;
+}
+
+/* Entry @back steps into the past (0 = most recent), or NULL. */
+static const char *hist_get(int back)
+{
+    if (back < 0 || back >= g_hist_count)
+        return NULL;
+    return g_hist[(g_hist_head + HIST_MAX - 1 - back) % HIST_MAX];
+}
+
+/*
+ * Redraw prompt + buffer and put the terminal cursor back at @cursor.
+ * @displayed tracks how many buffer bytes are currently on screen so a
+ * shorter line erases the old tail.
+ */
+static void render(const char *prompt, const char *buf, int len, int cursor,
+                   int *displayed)
+{
+    int i;
+
+    out("\r", 1);
+    out_str(prompt);
+    out(buf, len);
+    for (i = len; i < *displayed; i++)
+        out(" ", 1);
+    *displayed = len;
+    for (i = cursor; i < len; i++)
+        out("\b", 1);
+}
+
+/* Copy @src into buf (bounded), returning the new length. */
+static int line_set(char *buf, int cap, const char *src)
+{
+    int n = c_strlen(src);
+
+    if (n > cap - 1)
+        n = cap - 1;
+    for (int i = 0; i < n; i++)
+        buf[i] = src[i];
+    buf[n] = '\0';
+    return n;
+}
+
+/*
+ * Handle one escape sequence (ESC [ X).  Returns 1 when it was consumed.
+ * Arrow keys: A history older, B history newer, C cursor right,
+ * D cursor left.
+ */
+static int handle_escape(char *buf, int cap, int *len, int *cursor,
+                         int *hist_pos, const char *prompt, int *displayed)
+{
+    char c2;
+    char c3;
+
+    if (read_key(&c2) < 0)
+        return 1;
+    if (c2 != '[') {
+        /* Lone ESC or an unknown escape: ignore it. */
+        return 1;
+    }
+    if (read_key(&c3) < 0)
+        return 1;
+
+    if (c3 == 'A') { /* Up: older history entry */
+        if (*hist_pos == -1) {
+            int n = *len;
+
+            if (n >= HIST_LEN)
+                n = HIST_LEN - 1;
+            for (int i = 0; i < n; i++)
+                g_hist_saved[i] = buf[i];
+            g_hist_saved[n] = '\0';
+        }
+        if (*hist_pos + 1 < g_hist_count) {
+            (*hist_pos)++;
+            *len = line_set(buf, cap, hist_get(*hist_pos));
+            *cursor = *len;
+            render(prompt, buf, *len, *cursor, displayed);
+        }
+    } else if (c3 == 'B') { /* Down: newer history entry */
+        if (*hist_pos >= 0) {
+            (*hist_pos)--;
+            if (*hist_pos == -1)
+                *len = line_set(buf, cap, g_hist_saved);
+            else
+                *len = line_set(buf, cap, hist_get(*hist_pos));
+            *cursor = *len;
+            render(prompt, buf, *len, *cursor, displayed);
+        }
+    } else if (c3 == 'C') { /* Right */
+        if (*cursor < *len) {
+            (*cursor)++;
+            out(buf + *cursor - 1, 1);
+        }
+    } else if (c3 == 'D') { /* Left */
+        if (*cursor > 0) {
+            (*cursor)--;
+            out("\b", 1);
+        }
+    }
+    return 1;
+}
+
 int sh_line_read(char *buf, int cap, const char *prompt, const char *path)
 {
     int len = 0;
+    int cursor = 0;
+    int displayed = 0;
+    int hist_pos = -1; /* not browsing history */
 
     (void)path; /* PATH is read from the executor environment. */
     if (cap <= 0)
@@ -291,20 +432,30 @@ int sh_line_read(char *buf, int cap, const char *prompt, const char *path)
         if (c == '\n' || c == '\r') {
             out("\n", 1);
             buf[len] = '\0';
+            hist_add(buf);
             return len;
         }
+        if (c == 0x1b) { /* ESC: arrow keys and friends */
+            handle_escape(buf, cap, &len, &cursor, &hist_pos, prompt,
+                          &displayed);
+            continue;
+        }
         if (c == 0x08 || c == 0x7f) {
-            if (len > 0) {
+            if (cursor > 0) {
+                for (int i = cursor - 1; i < len - 1; i++)
+                    buf[i] = buf[i + 1];
                 len--;
-                erase_one();
+                cursor--;
+                buf[len] = '\0';
+                render(prompt, buf, len, cursor, &displayed);
             }
             continue;
         }
         if (c == 0x15) { /* Ctrl-U */
-            while (len > 0) {
-                len--;
-                erase_one();
-            }
+            len = 0;
+            cursor = 0;
+            buf[0] = '\0';
+            render(prompt, buf, len, cursor, &displayed);
             continue;
         }
         if (c == 0x04) { /* Ctrl-D */
@@ -313,14 +464,22 @@ int sh_line_read(char *buf, int cap, const char *prompt, const char *path)
             continue;
         }
         if (c == '\t') {
-            do_complete(buf, &len, cap, prompt);
+            if (cursor == len) {
+                do_complete(buf, &len, cap, prompt);
+                cursor = len;
+                displayed = len;
+            }
             continue;
         }
         if (c >= 32 && c <= 126) {
             if (len < cap - 1) {
-                buf[len++] = c;
+                for (int i = len; i > cursor; i--)
+                    buf[i] = buf[i - 1];
+                buf[cursor] = c;
+                len++;
+                cursor++;
                 buf[len] = '\0';
-                out(&c, 1);
+                render(prompt, buf, len, cursor, &displayed);
             }
             continue;
         }

@@ -8,9 +8,12 @@
  * Read one line into buf (bounded by cap, NUL-terminated).
  *
  * Handles Enter, backspace (0x08/0x7F), Ctrl-U, Ctrl-D (EOF on an empty
- * line) and printable characters with echo.  TAB completes the first word
- * against the builtins and the executables in `path` (colon-separated),
- * and any other word against the directory part of the prefix.
+ * line), printable characters with echo, and the arrow keys:
+ * Up/Down browse a 16-entry command history, Left/Right move the
+ * insertion cursor (editing happens at the cursor).  TAB completes the
+ * first word against the builtins and the executables in `path`
+ * (colon-separated), and any other word against the directory part of
+ * the prefix; it is only accepted with the cursor at the end of the line.
  *
  * Returns the line length, or -1 on Ctrl-D at an empty line.
  */
