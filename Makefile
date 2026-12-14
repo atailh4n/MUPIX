@@ -132,6 +132,8 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/syscall.o \
 	arch/riscv64/drivers/virtio_mmio.o \
 	arch/riscv64/drivers/virtio_blk.o \
+	arch/riscv64/drivers/virtio_pci.o \
+	arch/riscv64/drivers/virtio_gpu.o \
 	arch/riscv64/drivers/pci.o
 endif
 
@@ -193,6 +195,9 @@ KERNEL_OBJS = \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
+	kernel/console/fb_console.o \
+	kernel/drivers/fb.o \
+	kernel/drivers/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	kernel/fdt/fdt.o \

@@ -2,6 +2,7 @@
 #define ARCH_RISCV64_TASK_H
 
 #include <stdint.h>
+#include <kernel/fb_console.h>
 
 /*
  * Context switch entry point (arch/riscv64/kernel/switch.S).
@@ -45,6 +46,13 @@ static inline void tss_set_stack(uintptr_t stack)
 /* Wait for the next interrupt (used by idle loops). */
 static inline void arch_idle_wait(void)
 {
+    /*
+     * Before sleeping, push any pending partial line to a virtual display
+     * (virtio-gpu): complete lines flush on their own, but a prompt has no
+     * trailing newline.  A no-op when the framebuffer console is inactive
+     * or has no flush hook.
+     */
+    fb_console_flush();
     asm volatile("wfi");
 }
 

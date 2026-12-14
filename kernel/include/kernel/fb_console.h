@@ -39,6 +39,23 @@ void fb_console_putc(char c);
 void fb_console_puts(const char *s);
 void fb_console_clear(void);
 
+/*
+ * Damage callback for virtual displays.
+ *
+ * A real framebuffer needs nothing: drawing changes the displayed memory.
+ * A virtual one (virtio-gpu) only shows what the host is told changed, so
+ * the driver installs a hook that receives the bounding box of the
+ * damaged pixels.  The console calls it on every line break and from
+ * fb_console_flush() (the idle loop calls that, so a pending partial
+ * line still reaches the screen).
+ */
+void fb_console_set_flush_hook(void (*flush)(uint32_t x, uint32_t y,
+                                            uint32_t w, uint32_t h));
+
+/* Hand the accumulated damage to the hook, if any.  Never blocks on a
+ * console lock: it is also called from the idle loop. */
+void fb_console_flush(void);
+
 /* Columns and rows of the current text grid (0 when inactive). */
 uint32_t fb_console_cols(void);
 uint32_t fb_console_rows(void);

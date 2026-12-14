@@ -12,6 +12,7 @@
 #include <arch/trap.h>
 #include <arch/user.h>
 #include <arch/virtio_blk.h>
+#include <arch/virtio_gpu.h>
 #include <kernel/block.h>
 #include <kernel/boot.h>
 #include <kernel/console.h>
@@ -288,6 +289,14 @@ static void higher_half_main(void)
      */
     pci_init();
 
+    /*
+     * Find the virtio-gpu PCI function and map its capability BARs now:
+     * paging_map_mmio() may only extend the boot page-table arena before
+     * the PMM reserves it (see arch/riscv64/include/arch/paging.h).  The
+     * transport and the scanout are brought up after pmm_init().
+     */
+    virtio_gpu_probe();
+
     build_memmap(boot_dtb_pa, fdt_totalsize());
 
     pmm_init(&memmap);
@@ -312,6 +321,15 @@ static void higher_half_main(void)
     console_puts("\n");
 
     kmalloc_init(KMALLOC_DEFAULT_SIZE);
+
+    /*
+     * virtio-gpu: allocate the framebuffer, hand it to the device as a 2D
+     * resource, set scanout 0 and switch the text console to the
+     * framebuffer when all of that worked.  It needs the PMM (framebuffer
+     * and virtqueue rings) and the BARs mapped by virtio_gpu_probe(); a
+     * failure leaves the SBI console as the only output.
+     */
+    virtio_gpu_init();
 
     /*
      * Edge check: a frame from the PMM lies above managed_base and is

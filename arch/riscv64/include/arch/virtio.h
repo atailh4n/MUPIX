@@ -65,6 +65,7 @@
 /* Device ids. */
 #define VIRTIO_ID_NET    1u
 #define VIRTIO_ID_BLOCK  2u
+#define VIRTIO_ID_GPU    16u
 
 /* Descriptor flags. */
 #define VIRTQ_DESC_F_NEXT  1u

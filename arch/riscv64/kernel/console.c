@@ -1,9 +1,15 @@
 #include <arch/console.h>
 #include <arch/sbi.h>
+#include <kernel/fb_console.h>
 
 /*
  * riscv64 console backend.  Newline is translated to CRLF because the
  * SBI console is a raw byte sink.
+ *
+ * The SBI console stays the authoritative log.  Once the virtio-gpu driver
+ * brings up a framebuffer (arch/virtio_gpu.h), every character is also
+ * drawn on the framebuffer text console - the same dual-output arrangement
+ * i386 uses for serial + screen.  Nothing changes before that point.
  */
 
 void arch_console_init(void)
@@ -16,11 +22,16 @@ void arch_console_putc(char c)
     if (c == '\n')
         sbi_console_putc('\r');
     sbi_console_putc(c);
+
+    if (fb_console_active())
+        fb_console_putc(c);
 }
 
 void arch_console_clear(void)
 {
-    /* The SBI console is a raw byte sink: there is nothing to clear. */
+    /* The SBI console is a raw byte sink: only the screen can be cleared. */
+    if (fb_console_active())
+        fb_console_clear();
 }
 
 char arch_console_getc(void)
