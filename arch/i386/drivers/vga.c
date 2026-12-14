@@ -91,13 +91,25 @@ void print_char(const char c, unsigned char color)
         terminal_buffer[offset] = ' '; // Space character
         terminal_buffer[offset + 1] = color;
     }
-    // 2. Newline check
+    // 2. Carriage return: back to column 0 of the same row.  The line
+    //    editor redraws its line with "\r" + prompt + text, so without
+    //    this every redraw would append instead of overwrite.
+    else if (c == '\r')
+    {
+        cursor_x = 0;
+    }
+    // 3. Tab: advance to the next 8-column stop
+    else if (c == '\t')
+    {
+        cursor_x = (cursor_x + 8) & ~7;
+    }
+    // 4. Newline check
     else if (c == '\n')
     {
         cursor_x = 0;
         cursor_y++;
     }
-    // 3. Normal characters
+    // 5. Normal characters
     else
     {
         int offset = (cursor_y * 80 + cursor_x) * 2;
