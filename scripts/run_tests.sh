@@ -141,7 +141,7 @@ echo "  Building test_net..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_net.c \
 	kernel/net/net.c kernel/net/ethernet.c kernel/net/arp.c \
 	kernel/net/ipv4.c kernel/net/icmp.c kernel/net/udp.c \
-	kernel/net/dns.c -o "$BUILD_DIR/test_net"
+	kernel/net/tcp.c kernel/net/dns.c -o "$BUILD_DIR/test_net"
 
 echo ""
 echo "Running tests..."

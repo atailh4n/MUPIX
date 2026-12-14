@@ -730,6 +730,166 @@ static void test_udp_receive(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* TCP                                                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_tcp_header(void)
+{
+    uint8_t seg[64];
+    tcp_hdr_t h;
+    const uint8_t opts[4] = { 2, 4, 0x05, 0xb4 };
+    size_t hlen;
+
+    memset(seg, 0, sizeof(seg));
+    hlen = tcp_build_header(seg, sizeof(seg), 1234, 80, 0x11223344u,
+                            0x55667788u, NET_TCP_SYN, 0x1234, opts,
+                            sizeof(opts));
+    CHECK(hlen == NET_TCP_HLEN + 4,
+          "TCP header with the MSS option is 24 bytes");
+    CHECK(seg[12] == (6 << 4), "data offset counts the option words");
+    CHECK(tcp_parse_header(seg, hlen + 3, &h) == 0 && h.src_port == 1234 &&
+              h.dst_port == 80 && h.seq == 0x11223344u &&
+              h.ack == 0x55667788u && h.flags == NET_TCP_SYN &&
+              h.window == 0x1234 && h.options_len == 4 &&
+              h.options[2] == 0x05 && h.data_len == 3,
+          "parse back ports, sequence numbers, flags, window, options and data");
+
+    CHECK(tcp_parse_header(seg, NET_TCP_HLEN - 1, &h) == -1,
+          "reject a segment shorter than the fixed header");
+    seg[12] = 4 << 4;
+    CHECK(tcp_parse_header(seg, hlen, &h) == -1, "reject data offset < 5");
+    seg[12] = 15 << 4;
+    CHECK(tcp_parse_header(seg, hlen, &h) == -1,
+          "reject a data offset beyond the segment");
+    CHECK(tcp_build_header(seg, 10, 1, 2, 0, 0, 0, 0, NULL, 0) == 0,
+          "refuse to build into a too-small buffer");
+    CHECK(tcp_build_header(seg, sizeof(seg), 1, 2, 0, 0, 0, 0, NULL, 41) == 0,
+          "refuse more than 40 bytes of options");
+}
+
+static void test_tcp_checksum(void)
+{
+    uint8_t seg[NET_TCP_HLEN + 7]; /* odd data length */
+    const uint32_t src = NET_IP4(10, 0, 2, 15);
+    const uint32_t dst = NET_IP4(10, 0, 2, 2);
+    uint16_t csum;
+
+    memset(seg, 0, sizeof(seg));
+    put_be16(seg, 40000);
+    put_be16(seg + 2, 80);
+    seg[4] = 0xde; seg[5] = 0xad; seg[6] = 0xbe; seg[7] = 0xef;
+    seg[8] = 0x12; seg[9] = 0x34; seg[10] = 0x56; seg[11] = 0x78;
+    seg[12] = 5 << 4;
+    seg[13] = NET_TCP_ACK;
+    put_be16(seg + 14, 4096);
+    memcpy(seg + NET_TCP_HLEN, "payload", 7);
+
+    csum = tcp_checksum(src, dst, seg, sizeof(seg));
+    put_be16(seg + 16, csum);
+    CHECK(tcp_checksum(src, dst, seg, sizeof(seg)) == 0,
+          "a valid TCP checksum verifies to zero (odd data length)");
+    seg[NET_TCP_HLEN] ^= 0x01;
+    CHECK(tcp_checksum(src, dst, seg, sizeof(seg)) != 0,
+          "a corrupted TCP segment no longer verifies");
+    CHECK(tcp_checksum(src, dst, seg, NET_TCP_HLEN - 1) == 0,
+          "a segment shorter than the header has no checksum");
+}
+
+static void test_tcp_seq(void)
+{
+    CHECK(tcp_seq_lt(0xfffffffeu, 1u), "0xfffffffe < 1 across the wrap");
+    CHECK(tcp_seq_lt(0xffffffffu, 2u), "0xffffffff < 2 across the wrap");
+    CHECK(!tcp_seq_lt(1u, 0xfffffffeu), "the order is not plain unsigned <");
+    CHECK(tcp_seq_le(7u, 7u) && tcp_seq_lt(7u, 8u) && !tcp_seq_lt(8u, 7u),
+          "plain ordering away from the wrap");
+    CHECK(tcp_seq_le(0xffffffffu, 0u), "0xffffffff <= 0 across the wrap");
+}
+
+static void test_tcp_window(void)
+{
+    CHECK(tcp_segment_len(10000, 1460, 5000) == 1460,
+          "MSS caps the segment");
+    CHECK(tcp_segment_len(1000, 1460, 5000) == 1000,
+          "peer window caps the segment");
+    CHECK(tcp_segment_len(10000, 1460, 100) == 100,
+          "remaining data caps the segment");
+    CHECK(tcp_segment_len(0, 1460, 100) == 0,
+          "a zero window sends nothing");
+    CHECK(tcp_segment_len(0xffffffffu, 0, 100) == 100,
+          "mss 0 means no MSS cap");
+}
+
+/* Answer the client's SYN, data and FIN from the poll hook, so the real
+ * state machine runs on the host: connect, send one byte and close. */
+static int tcp_auto_mode; /* bit 0 SYN-ACK, bit 1 data ACK, bit 2 FIN-ACK */
+static uint32_t tcp_peer_seq;
+
+static int inject_tcp_reply(netdev_t *d)
+{
+    ipv4_pkt_t req;
+    tcp_hdr_t h;
+    uint8_t seg[64];
+    uint8_t frame[128];
+    size_t slen, flen;
+    uint16_t csum;
+
+    if (!tcp_auto_mode || tx_count == 0)
+        return 0;
+    if (ipv4_parse(tx_frame, tx_len, &req) != 0 ||
+        req.proto != NET_IP_PROTO_TCP)
+        return 0;
+    if (tcp_parse_header(req.payload, req.payload_len, &h) != 0)
+        return 0;
+
+    if ((tcp_auto_mode & 1) && (h.flags & NET_TCP_SYN) &&
+        !(h.flags & NET_TCP_ACK)) {
+        tcp_peer_seq = 1000;
+        slen = tcp_build_header(seg, sizeof(seg), h.dst_port, h.src_port,
+                                tcp_peer_seq, h.seq + 1,
+                                NET_TCP_SYN | NET_TCP_ACK, 4096, NULL, 0);
+        tcp_auto_mode &= ~1;
+    } else if ((tcp_auto_mode & 2) && (h.flags & NET_TCP_PSH)) {
+        slen = tcp_build_header(seg, sizeof(seg), h.dst_port, h.src_port,
+                                tcp_peer_seq + 1,
+                                h.seq + (uint32_t)h.data_len, NET_TCP_ACK,
+                                4096, NULL, 0);
+        tcp_auto_mode &= ~2;
+    } else if ((tcp_auto_mode & 4) && (h.flags & NET_TCP_FIN)) {
+        slen = tcp_build_header(seg, sizeof(seg), h.dst_port, h.src_port,
+                                tcp_peer_seq + 1, h.seq + 1,
+                                NET_TCP_FIN | NET_TCP_ACK, 4096, NULL, 0);
+        tcp_auto_mode &= ~4;
+    } else {
+        return 0;
+    }
+
+    csum = tcp_checksum(d->ip, NET_IP4(10, 0, 2, 2), seg, slen);
+    put_be16(seg + 16, csum);
+    flen = build_ipv4_frame(frame, test_mac, NET_IP4(10, 0, 2, 2), d->ip,
+                           NET_IP_PROTO_TCP, seg, slen);
+    net_receive(d, frame, flen);
+    return 1;
+}
+
+static void test_tcp_handshake(void)
+{
+    setup_dev();
+    arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 2), peer_mac, now_ticks);
+    tcp_auto_mode = 1 | 2 | 4;
+    poll_hook = inject_tcp_reply;
+
+    CHECK(tcp_connect(NET_IP4(10, 0, 2, 2), 80, 100) == 0,
+          "connect completes on a SYN-ACK");
+    CHECK(tcp_state() == NET_TCP_ESTABLISHED, "the connection is established");
+    CHECK(tcp_send("x", 1) == 1, "one byte is sent and acknowledged");
+
+    tcp_close();
+    CHECK(tcp_state() == NET_TCP_TIME_WAIT, "close reaches TIME_WAIT");
+    tcp_reset();
+    poll_hook = NULL;
+}
+
+/* ------------------------------------------------------------------ */
 /* DNS                                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -1068,6 +1228,11 @@ int main(void)
     test_udp_checksum();
     test_udp_send_zero_checksum();
     test_udp_receive();
+    test_tcp_header();
+    test_tcp_checksum();
+    test_tcp_seq();
+    test_tcp_window();
+    test_tcp_handshake();
     test_dns_build_query();
     test_dns_parse_a();
     test_dns_parse_cname();

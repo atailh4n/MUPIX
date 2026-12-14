@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.12** (see `sdk/VERSION`)
+**ABI version: 0.13** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -282,6 +282,10 @@ libc keeps its `< 0` tests.
 | 69 | `clock_nanosleep` | `clock_nanosleep` | clockid, flags, `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
 | 70 | `net_resolve` | `net_resolve` | name, `uint32_t *ip_out` | `0` | `-errno` |
 | 71 | `net_ping` | `net_ping` | ip, seq, `uint32_t *rtt_ticks_out` (may be NULL) | `0` | `-errno` |
+| 72 | `net_connect` | `net_connect` | ip, port | `0` | `-errno` |
+| 73 | `net_send` | `net_send` | buf, len | bytes sent | `-errno` |
+| 74 | `net_recv` | `net_recv` | buf, max, timeout_ticks | bytes (0 = orderly close) | `-errno` |
+| 75 | `net_disconnect` | `net_disconnect` | — | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -620,6 +624,41 @@ are a **temporary** network interface until a socket API exists
 * Addresses are host-order 32-bit values; `libc/include/net.h` adds
   `net_aton`/`net_ntoa` for text conversion. The interface is per kernel,
   not per process: there is no descriptor and no port ownership yet.
+
+**72..75 `net_connect`/`net_send`/`net_recv`/`net_disconnect`** are the
+**experimental** TCP client built on the same temporary interface
+(`kernel/net/tcp.c`; EXPERIMENTAL, to be replaced by a socket API).
+
+* There is **one kernel-global connection**, not one per process: a second
+  process calling `net_connect` while another connection is open replaces
+  it. There is no local port ownership and no descriptor.
+* `net_connect(ip, port)` performs an active open with a 3-second timeout
+  and returns `0` when the connection is established. `port` is
+  `1..65535`; `ip` is host-order (`NET_IP4`). Errors: `-ENODEV` without a
+  network device, `-ECONNREFUSED` when the peer answers with a RST,
+  `-ETIMEDOUT` when the SYN gets no answer (three retransmissions), and
+  `-EINVAL` for port 0.
+* `net_send(buf, len)` sends `len` bytes, segmenting at the peer's MSS and
+  respecting its advertised window, and returns the byte count only once
+  every segment is acknowledged. Errors: `-ENOTCONN` without an
+  established connection, `-ECONNRESET` after a RST, `-EPIPE` when the
+  peer has closed and its window is zero, `-ETIMEDOUT` when a segment is
+  not acknowledged after three retransmissions (the connection is then
+  dropped).
+* `net_recv(buf, max, timeout_ticks)` drains the 8 KiB receive buffer and
+  otherwise waits up to `timeout_ticks` (100 Hz ticks) for data. Returns
+  the byte count, `0` on an orderly close (peer FIN), `-ECONNRESET` after
+  a RST, `-ETIMEDOUT`, `-ENOTCONN` without a connection. Only in-order
+  data is accepted: out-of-order segments are dropped and re-ACKed, there
+  is no reassembly in this first version.
+* `net_disconnect()` closes the connection: FIN, a bounded wait for the
+  peer's ACK/FIN (one ACK and up to three FIN retransmissions), and
+  `TIME_WAIT` until the next connect. It always returns `0`.
+* The calls are synchronous and only make progress while they run: they
+  poll the network device in a bounded loop, and the retransmission timer
+  is checked inside that loop. There is no background TCP timer.
+* A peer FIN in `ESTABLISHED` is a half-close: buffered data stays
+  readable and `net_send` still works until `net_disconnect`.
 
 #### Timekeeping semantics
 
@@ -1258,8 +1297,9 @@ may change at any time.
 * Syscall numbers 1..69 and their argument order; number 0 is invalid;
   numbering is append-only.  The thread/futex additions 59..64 (`clone`,
   `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`), the time
-  additions 65..69 and the temporary network additions 70..71
-  (`net_resolve`, `net_ping`) follow the same rule but are EXPERIMENTAL
+  additions 65..69 and the temporary network additions 70..75
+  (`net_resolve`, `net_ping`, `net_connect`, `net_send`, `net_recv`,
+  `net_disconnect`) follow the same rule but are EXPERIMENTAL
   until their ABIs settle.
 * The 16-byte two-int64 layout of the timespec/timeval arguments (11.4,
   11.5) and the clock id numbers 0/1/4/7.
@@ -1304,8 +1344,11 @@ may change at any time.
   `FUTEX_WAIT_BITSET` absolute deadlines on the monotonic tick clock.
 * The set of `clone` flags that are accepted-and-ignored
   (`CLONE_SYSVSEM`, `CLONE_DETACHED`).
-* The temporary network syscalls 70/71 (`net_resolve`, `net_ping`), their
-  errno set and the DNS server configuration; they will be replaced by a
+* The temporary network syscalls 70..75 (`net_resolve`, `net_ping`,
+  `net_connect`, `net_send`, `net_recv`, `net_disconnect`), their errno
+  set, the single kernel-global TCP connection, the DNS server
+  configuration and the TCP implementation limits (no reassembly, no
+  window scaling, no TIME_WAIT linger); they will be replaced by a
   socket API.
 
 ### 12.3 UNSPECIFIED
@@ -1423,3 +1466,4 @@ so the staging directory contains exactly those public headers. Arch headers
 | FS ownership policy | `kernel/fs/mupixfs.c`, `kernel/fs/fat32_vfs.c` |
 | mounts | `kernel/main.c` |
 | platform flags | `arch/i386/make.config`, `arch/riscv64/make.config` |
+| network stack (Ethernet/ARP/IPv4/ICMP/UDP/TCP/DNS) | `kernel/include/kernel/net.h`, `kernel/net/*.c` |

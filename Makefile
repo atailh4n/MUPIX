@@ -154,6 +154,7 @@ NET_OBJS = \
 	kernel/net/ipv4.o \
 	kernel/net/icmp.o \
 	kernel/net/udp.o \
+	kernel/net/tcp.o \
 	kernel/net/dns.o
 
 # Generic kernel objects (source-relative).  The generic kernel is
@@ -280,7 +281,8 @@ LIBC_USER_OBJS = \
 # term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
 	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term \
-	user/thtest/thtest user/futextest/futextest user/ping/ping
+	user/thtest/thtest user/futextest/futextest user/ping/ping \
+	user/httpget/httpget
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -444,6 +446,10 @@ $(BARCH)/user/ping/ping: $(BARCH)/user/ping/ping.o $(BUILD_LIBC) $(USER_LDSCRIPT
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/httpget/httpget: $(BARCH)/user/httpget/httpget.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -544,6 +550,10 @@ $(BARCH)/user/futextest/futextest.o: user/futextest/futextest.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/ping/ping.o: user/ping/ping.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/httpget/httpget.o: user/httpget/httpget.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

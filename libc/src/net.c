@@ -85,3 +85,25 @@ int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ticks_out)
     return (int)syscall(71, (uintptr_t)ip, (uintptr_t)seq,
                         (uintptr_t)rtt_ticks_out);
 }
+
+/* Experimental TCP client (syscalls 72..75), see libc/include/net.h. */
+int net_connect(uint32_t ip, uint32_t port)
+{
+    return (int)syscall(72, (uintptr_t)ip, (uintptr_t)port, 0);
+}
+
+int net_send(const void *buf, uint32_t len)
+{
+    return (int)syscall(73, (uintptr_t)buf, (uintptr_t)len, 0);
+}
+
+int net_recv(void *buf, uint32_t max, uint32_t timeout_ticks)
+{
+    return (int)syscall(74, (uintptr_t)buf, (uintptr_t)max,
+                        (uintptr_t)timeout_ticks);
+}
+
+int net_disconnect(void)
+{
+    return (int)syscall(75, 0, 0, 0);
+}

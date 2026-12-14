@@ -1559,6 +1559,102 @@ static intptr_t sys_net_ping(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return 0;
 }
 
+/*
+ * Experimental TCP client (72..75), the same temporary interface as
+ * 70/71 until a socket API exists.  There is one kernel-global
+ * connection; every user buffer is validated before it is touched and
+ * copied through a small kernel bounce buffer.
+ *
+ *   72 net_connect(ip, port)           -> 0 or -errno
+ *   73 net_send(buf, len)              -> bytes or -errno
+ *   74 net_recv(buf, max, timeout)     -> bytes or -errno
+ *   75 net_disconnect()                -> 0
+ */
+#define NET_IO_CHUNK 512
+
+static intptr_t sys_net_connect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    if (!net_first())
+        return -ENODEV;
+    return tcp_connect((uint32_t)a0, (uint16_t)a1,
+                       NET_TCP_CONNECT_TIMEOUT_TICKS);
+}
+
+static intptr_t sys_net_send(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const uint8_t *ubuf = (const uint8_t *)a0;
+    uint32_t len = (uint32_t)a1;
+    uint8_t kbuf[NET_IO_CHUNK];
+    uint32_t done = 0;
+
+    if (len == 0)
+        return 0;
+    if (!ubuf)
+        return -EFAULT;
+    if (!paging_user_range_ok(a0, len, false))
+        return -EFAULT;
+
+    while (done < len)
+    {
+        uint32_t n = len - done;
+        int rc;
+
+        if (n > sizeof(kbuf))
+            n = sizeof(kbuf);
+        if (copy_from_user(kbuf, ubuf + done, n) < 0)
+            return done ? (intptr_t)done : -EFAULT;
+
+        rc = tcp_send(kbuf, n);
+        if (rc < 0)
+            return done ? (intptr_t)done : rc;
+        if ((uint32_t)rc != n)
+            return done ? (intptr_t)done : -EIO;
+        done += n;
+    }
+    return (intptr_t)done;
+}
+
+static intptr_t sys_net_recv(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+
+    uint8_t *ubuf = (uint8_t *)a0;
+    uint32_t max = (uint32_t)a1;
+    uint8_t kbuf[NET_IO_CHUNK];
+    int n;
+
+    if (max == 0)
+        return 0;
+    if (!ubuf)
+        return -EFAULT;
+    if (max > sizeof(kbuf))
+        max = sizeof(kbuf);
+    if (!paging_user_range_ok(a0, max, true))
+        return -EFAULT;
+
+    n = tcp_recv(kbuf, max, (uint32_t)a2);
+    if (n <= 0)
+        return n;
+    if (copy_to_user(ubuf, kbuf, (size_t)n) < 0)
+        return -EFAULT;
+    return n;
+}
+
+static intptr_t sys_net_disconnect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                   uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    tcp_close();
+    return 0;
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1632,6 +1728,10 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_clock_nanosleep, // 69 - sleep relative/absolute on a clock
     sys_net_resolve,     // 70 - DNS A lookup (temporary, no socket API yet)
     sys_net_ping,        // 71 - synchronous ICMP echo (temporary)
+    sys_net_connect,     // 72 - TCP connect (experimental)
+    sys_net_send,        // 73 - TCP send (experimental)
+    sys_net_recv,        // 74 - TCP receive (experimental)
+    sys_net_disconnect,  // 75 - TCP close (experimental)
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

@@ -59,7 +59,10 @@
 
 #define ENOTSUP 95  /* operation not supported */
 
+#define ECONNRESET 104 /* connection reset by peer (TCP RST) */
+#define ENOTCONN 107 /* transport endpoint is not connected */
 #define ETIMEDOUT 110 /* connection timed out (futex wait deadline) */
+#define ECONNREFUSED 111 /* connection refused (TCP RST) */
 
 /* POSIX aliases. */
 #define EOPNOTSUPP ENOTSUP

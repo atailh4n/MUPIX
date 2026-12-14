@@ -229,6 +229,22 @@
  */
 #define SYS_NET_RESOLVE 70
 #define SYS_NET_PING    71
+/*
+ * Experimental TCP client (kernel/net/tcp.c).  Temporary, like 70/71:
+ * these are not a socket API and there is one kernel-global connection.
+ *   72 net_connect(uint32 ip, uint32 port)             -> 0 or -errno
+ *   73 net_send(const void *buf, uint32 len)            -> bytes or -errno
+ *   74 net_recv(void *buf, uint32 max, uint32 timeout)  -> bytes or -errno
+ *   75 net_disconnect()                                -> 0
+ *
+ * ip is host order (NET_IP4), port 1..65535, timeout in 100 Hz ticks.
+ * net_recv returns 0 on an orderly close and -ECONNRESET after a RST.
+ * See sdk/ABI.md section 3.1.
+ */
+#define SYS_NET_CONNECT    72
+#define SYS_NET_SEND       73
+#define SYS_NET_RECV       74
+#define SYS_NET_DISCONNECT 75
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

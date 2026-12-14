@@ -35,6 +35,7 @@
 #define NET_ETH_TYPE_ARP  0x0806
 
 #define NET_IP_PROTO_ICMP 1
+#define NET_IP_PROTO_TCP  6
 #define NET_IP_PROTO_UDP  17
 
 #define NET_MTU       1500
@@ -73,6 +74,10 @@ typedef struct net_stats
     uint32_t udp_tx;
     uint32_t udp_bad_length;
     uint32_t udp_dropped; /* no registered port for the datagram */
+    uint32_t tcp_rx;
+    uint32_t tcp_tx;
+    uint32_t tcp_retransmits;
+    uint32_t tcp_dropped; /* no connection, bad header or out of order */
 } net_stats_t;
 
 typedef struct arp_entry
@@ -336,6 +341,119 @@ int udp_send(uint32_t dst, uint16_t src_port, uint16_t dst_port,
 
 /* IPv4 payload dispatcher. */
 void udp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
+                 uint32_t dst);
+
+/* ------------------------------------------------------------------ */
+/* TCP                                                                 */
+/* ------------------------------------------------------------------ */
+
+#define NET_TCP_HLEN 20
+
+/* Flag bits (byte 13 of the header). */
+#define NET_TCP_FIN 0x01
+#define NET_TCP_SYN 0x02
+#define NET_TCP_RST 0x04
+#define NET_TCP_PSH 0x08
+#define NET_TCP_ACK 0x10
+#define NET_TCP_URG 0x20
+
+/* Default peer MSS when the SYN-ACK carries no MSS option (RFC 1122). */
+#define NET_TCP_MSS_DEFAULT 536
+/* Largest segment we can send: 1500 MTU - 20 IPv4 - 20 TCP. */
+#define NET_TCP_MSS_LOCAL 1460
+/* Receive ring the API drains; also the largest window we advertise. */
+#define NET_TCP_RX_SIZE 8192
+/* Retransmission timeout and the retry budget (100 Hz ticks). */
+#define NET_TCP_RTO_TICKS 100
+#define NET_TCP_MAX_RETRIES 3
+/* Default connect timeout used by the syscall wrapper. */
+#define NET_TCP_CONNECT_TIMEOUT_TICKS 300
+/* How long close() waits for the FIN handshake to finish. */
+#define NET_TCP_CLOSE_TIMEOUT_TICKS 300
+/* How long send() waits on a zero window before giving up. */
+#define NET_TCP_ZERO_WINDOW_TIMEOUT_TICKS 1000
+
+/* Connection states; the API reports them through tcp_state(). */
+#define NET_TCP_CLOSED      0
+#define NET_TCP_SYN_SENT    1
+#define NET_TCP_ESTABLISHED 2
+#define NET_TCP_FIN_WAIT_1  3
+#define NET_TCP_FIN_WAIT_2  4
+#define NET_TCP_TIME_WAIT   5
+
+typedef struct tcp_hdr
+{
+    uint16_t src_port;
+    uint16_t dst_port;
+    uint32_t seq;
+    uint32_t ack;
+    uint8_t flags;
+    uint16_t window;
+    uint16_t checksum;
+    uint16_t urgent;
+    const uint8_t *options;
+    size_t options_len;
+    const uint8_t *data;
+    size_t data_len;
+} tcp_hdr_t;
+
+/*
+ * Pure header helpers (host-tested: tests/test_net.c).
+ *
+ * tcp_build_header writes a header (with an optional options area padded to
+ * a 4-byte boundary) and returns its length, or 0 when it does not fit.
+ * tcp_parse_header validates the data offset against the real segment
+ * length and splits out options and data.  tcp_checksum is the internet
+ * checksum over the IPv4 pseudo-header (protocol 6) plus the segment.
+ * tcp_seq_lt/tcp_seq_le compare sequence numbers with signed-difference
+ * arithmetic, so they stay correct across the 32-bit wrap.
+ * tcp_segment_len is the amount of data one segment may carry: the
+ * smallest of the peer window, the MSS and the remaining data.
+ */
+size_t tcp_build_header(uint8_t *buf, size_t cap, uint16_t src_port,
+                        uint16_t dst_port, uint32_t seq, uint32_t ack,
+                        uint8_t flags, uint16_t window,
+                        const uint8_t *options, size_t options_len);
+int tcp_parse_header(const uint8_t *pkt, size_t len, tcp_hdr_t *out);
+uint16_t tcp_checksum(uint32_t src, uint32_t dst, const uint8_t *tcp,
+                      size_t len);
+int tcp_seq_lt(uint32_t a, uint32_t b);
+int tcp_seq_le(uint32_t a, uint32_t b);
+uint32_t tcp_segment_len(uint32_t peer_window, uint32_t mss,
+                         uint32_t remaining);
+
+/*
+ * Minimal TCP client, one connection at a time (a kernel-global
+ * connection, no sockets yet).
+ *
+ *   tcp_connect(ip, port, timeout_ticks)  active open; 0 or -errno
+ *                                        (-ETIMEDOUT, -ECONNREFUSED,
+ *                                         -ENODEV)
+ *   tcp_send(buf, len)                   send all bytes; len or -errno
+ *   tcp_recv(buf, max, timeout_ticks)     bytes, 0 on an orderly close,
+ *                                        -ECONNRESET after a RST,
+ *                                        -ETIMEDOUT
+ *   tcp_close()                          FIN handshake (bounded)
+ *   tcp_state()                          NET_TCP_* for diagnostics
+ *   tcp_reset()                          drop the connection (net_reset)
+ *
+ * The calls are synchronous: they pump net_poll() in a bounded loop, so a
+ * reply is only seen while one of them runs.  There are no threads and no
+ * background timer; the retransmission timeout is checked inside those
+ * loops.  Incoming data is buffered in an 8 KiB ring (no reassembly: an
+ * out-of-order segment is dropped and re-ACKed).  A peer FIN in
+ * ESTABLISHED is a half-close: buffered data stays readable and
+ * tcp_close() later completes the handshake.
+ */
+int tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks);
+int tcp_send(const void *buf, size_t len);
+int tcp_recv(void *buf, size_t max, uint32_t timeout_ticks);
+void tcp_close(void);
+int tcp_state(void);
+void tcp_reset(void);
+
+/* IPv4 payload dispatcher. */
+void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
                  uint32_t dst);
 
 /* ------------------------------------------------------------------ */

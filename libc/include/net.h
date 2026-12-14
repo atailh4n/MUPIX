@@ -35,4 +35,22 @@ int net_resolve(const char *name, uint32_t *ip_out);
  */
 int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ticks_out);
 
+/*
+ * Experimental TCP client (syscalls 72..75, one kernel-global
+ * connection).  Temporary until a socket API exists, like net_resolve/
+ * net_ping.  All return -1 with errno set on failure:
+ *
+ *   net_connect(ip, port)          0; ECONNREFUSED, ETIMEDOUT, ENODEV
+ *   net_send(buf, len)             bytes sent; ECONNRESET, ENOTCONN, EPIPE
+ *   net_recv(buf, max, timeout)     bytes, 0 on an orderly close;
+ *                                  ECONNRESET, ETIMEDOUT, ENOTCONN
+ *   net_disconnect()               0
+ *
+ * @port is 1..65535 and @timeout is in 100 Hz ticks.
+ */
+int net_connect(uint32_t ip, uint32_t port);
+int net_send(const void *buf, uint32_t len);
+int net_recv(void *buf, uint32_t max, uint32_t timeout_ticks);
+int net_disconnect(void);
+
 #endif /* LIBC_NET_H */

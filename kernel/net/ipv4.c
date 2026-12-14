@@ -188,6 +188,9 @@ void ipv4_receive(netdev_t *dev, const uint8_t *frame, size_t len)
     case NET_IP_PROTO_UDP:
         udp_receive(dev, pkt.payload, pkt.payload_len, pkt.src, pkt.dst);
         break;
+    case NET_IP_PROTO_TCP:
+        tcp_receive(dev, pkt.payload, pkt.payload_len, pkt.src, pkt.dst);
+        break;
     default:
         dev->stats.rx_dropped++;
         break;
