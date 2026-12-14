@@ -66,6 +66,7 @@
 #define VIRTIO_ID_NET    1u
 #define VIRTIO_ID_BLOCK  2u
 #define VIRTIO_ID_GPU    16u
+#define VIRTIO_ID_INPUT  18u
 
 /* Descriptor flags. */
 #define VIRTQ_DESC_F_NEXT  1u
@@ -255,6 +256,9 @@ int virtio_mmio_wait_used(virtio_mmio_t *dev, uint32_t poll_limit,
 
 /* 32-bit read at byte offset @off inside the device config space. */
 uint32_t virtio_mmio_config_read32(virtio_mmio_t *dev, uint32_t off);
+
+/* 32-bit write at byte offset @off inside the device config space. */
+void virtio_mmio_config_write32(virtio_mmio_t *dev, uint32_t off, uint32_t value);
 
 /* ConfigGeneration, for a stable multi-word config read. */
 uint32_t virtio_mmio_config_generation(virtio_mmio_t *dev);

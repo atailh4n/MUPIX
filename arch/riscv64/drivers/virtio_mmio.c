@@ -400,6 +400,11 @@ uint32_t virtio_mmio_config_read32(virtio_mmio_t *dev, uint32_t off)
     return mmio_read(dev, VIRTIO_MMIO_CONFIG + off);
 }
 
+void virtio_mmio_config_write32(virtio_mmio_t *dev, uint32_t off, uint32_t value)
+{
+    mmio_write(dev, VIRTIO_MMIO_CONFIG + off, value);
+}
+
 uint32_t virtio_mmio_config_generation(virtio_mmio_t *dev)
 {
     return mmio_read(dev, VIRTIO_MMIO_CONFIG_GENERATION);

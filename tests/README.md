@@ -36,6 +36,7 @@ change breaks a test:
 | `test_pci` | `tests/test_pci.c` + `arch/riscv64/include/arch/pci.h` | Real code: the header-only pure PCI helpers (ECAM offset with bounds, BAR size decoding, MMIO window allocation). |
 | `test_dag` | `tests/test_dag.c` + `kernel/dag/dag.c` | Real code: the pure fixed-size DAG core (readiness, pending counts, duplicate/self/cycle rejection, ready bitmask). |
 | `test_net` | `tests/test_net.c` + `kernel/net/*.c` | Real code: the IPv4 stack driven by a fake netdev with synthetic frames (checksums, header validation, ARP cache/replies, ICMP echo, ping RTT/timeout). |
+| `test_input` | `tests/test_input.c` + `kernel/input/keymap.c` | Real code: the pure evdev keycode -> console byte mapping (US layout, control keys, multi-byte arrow sequences, ignored releases). |
 
 ## Adding a suite
 

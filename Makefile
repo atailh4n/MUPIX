@@ -138,6 +138,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/syscall.o \
 	arch/riscv64/drivers/virtio_mmio.o \
 	arch/riscv64/drivers/virtio_blk.o \
+	arch/riscv64/drivers/virtio_input.o \
 	arch/riscv64/drivers/virtio_pci.o \
 	arch/riscv64/drivers/virtio_gpu.o \
 	arch/riscv64/drivers/virtio_net.o \
@@ -236,6 +237,7 @@ KERNEL_OBJS = \
 	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
+	kernel/input/keymap.o \
 	kernel/fdt/fdt.o \
 	kernel/fs/mupixfs.o \
 	kernel/fs/fat32.o \

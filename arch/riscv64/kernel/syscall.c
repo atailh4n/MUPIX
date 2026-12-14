@@ -2,6 +2,7 @@
 
 #include <arch/sbi.h>
 
+#include <kernel/console.h>
 #include <kernel/syscall.h>
 
 /*
@@ -43,13 +44,11 @@ void arch_syscall_shutdown(void)
 int arch_syscall_getchar(void)
 {
     /*
-     * Console input comes from the SBI legacy console extension (there is
-     * no modern DBCN read function).  OpenSBI's getchar is non-blocking
-     * and returns -1 when the UART has nothing pending; the generic
-     * contract is 0 for "nothing yet", so the read syscall yields and
-     * retries instead of treating it as an error.
+     * One byte from the console input path, which polls every source:
+     * virtio-input first (when the driver is up), then the SBI legacy
+     * console.  OpenSBI's getchar is non-blocking and returns -1 when the
+     * UART has nothing pending; arch_console_getc() maps that to 0, the
+     * generic "nothing yet" the read syscall yields and retries on.
      */
-    int c = sbi_console_getchar();
-
-    return c < 0 ? 0 : c;
+    return (int)(unsigned char)console_getc();
 }

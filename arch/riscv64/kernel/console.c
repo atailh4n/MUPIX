@@ -1,5 +1,6 @@
 #include <arch/console.h>
 #include <arch/sbi.h>
+#include <arch/virtio_input.h>
 #include <kernel/fb_console.h>
 
 /*
@@ -36,9 +37,18 @@ void arch_console_clear(void)
 
 char arch_console_getc(void)
 {
-    /* No input driver in the bring-up kernel; SBI has no legacy getchar
-     * under the modern DBCN extension either. */
-    return '\0';
+    /*
+     * Keyboard input first: a virtio-input device (when one was found)
+     * has real key events.  The SBI legacy console is the fallback: on
+     * QEMU it is the UART, non-blocking (-1 when nothing is pending).
+     * '\0' means "nothing yet" to the generic read loop, which yields.
+     */
+    int c = virtio_input_getc();
+
+    if (c >= 0)
+        return (char)c;
+    c = sbi_console_getchar();
+    return c < 0 ? '\0' : (char)c;
 }
 
 void console_puthex(uint64_t value)

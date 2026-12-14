@@ -13,6 +13,7 @@
 #include <arch/user.h>
 #include <arch/virtio_blk.h>
 #include <arch/virtio_gpu.h>
+#include <arch/virtio_input.h>
 #include <arch/virtio_net.h>
 #include <kernel/block.h>
 #include <kernel/boot.h>
@@ -442,6 +443,10 @@ static void higher_half_main(void)
 
     /* virtio-mmio block devices (polled, no interrupts). */
     virtio_blk_init();
+
+    /* virtio-mmio keyboard: feeds the console input path.  The console
+     * falls back to the SBI legacy console when no device is present. */
+    virtio_input_init();
 
     /* virtio-net (PCI if the early probe found one, else virtio-mmio) and
      * the minimal IPv4 stack.  Addresses: QEMU user-net defaults unless

@@ -143,6 +143,11 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_net.c \
 	kernel/net/ipv4.c kernel/net/icmp.c kernel/net/udp.c \
 	kernel/net/tcp.c kernel/net/dns.c -o "$BUILD_DIR/test_net"
 
+# Test 25: evdev keycode -> console byte mapping (compiles the real
+# kernel/input/keymap.c).  Pure function: no arch headers, no kernel symbols.
+echo "  Building test_input..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_input.c kernel/input/keymap.c -o "$BUILD_DIR/test_input"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -186,6 +191,7 @@ run_test "DAG core" "$BUILD_DIR/test_dag"
 run_test "clone flags" "$BUILD_DIR/test_clone_flags"
 run_test "time helpers" "$BUILD_DIR/test_time"
 run_test "network stack" "$BUILD_DIR/test_net"
+run_test "input keymap" "$BUILD_DIR/test_input"
 
 echo ""
 echo "================"
