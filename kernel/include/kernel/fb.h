@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+#include <kernel/types.h>
+
 /**
  * Linear framebuffer driver (generic kernel side).
  *
@@ -30,6 +32,12 @@
 struct fb_info {
     /* Virtual address of pixel (0, 0); NULL when there is no framebuffer. */
     uintptr_t addr;
+    /*
+     * Physical address of pixel (0, 0).  Set by the architecture that maps
+     * the framebuffer; the display object adopts these frames into a shm
+     * object so userland can map them.  0 means "not mappable".
+     */
+    phys_addr_t phys;
     uint32_t width;     /* pixels per line */
     uint32_t height;    /* lines */
     uint32_t pitch;     /* bytes per line (>= width * bytes_per_pixel) */
@@ -113,5 +121,15 @@ void fb_draw_text(uint32_t x, uint32_t y, const char *s, uint32_t rgb);
  * honouring pitch.
  */
 void fb_scroll(uint32_t rgb_background);
+
+/*
+ * arch_fb_flush - Push a damaged rectangle to the display, if it needs it
+ *
+ * A real linear framebuffer is the display: drawing is enough and the hook
+ * is a no-op (i386).  A virtual display (virtio-gpu on riscv64) only shows
+ * what the host is told changed, so the hook forwards the rectangle to the
+ * driver.  Coordinates are already clamped by the caller.
+ */
+void arch_fb_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 
 #endif /* KERNEL_FB_H */

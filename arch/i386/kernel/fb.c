@@ -123,6 +123,7 @@ bool arch_fb_init(const struct multiboot_info *mb_info)
     bool trust_color_info = true;
 
     fb.addr = 0;
+    fb.phys = (phys_addr_t)mb_info->framebuffer_addr;
     fb.width = mb_info->framebuffer_width;
     fb.height = mb_info->framebuffer_height;
     fb.pitch = mb_info->framebuffer_pitch;
@@ -205,4 +206,16 @@ bool arch_fb_init(const struct multiboot_info *mb_info)
     console_puts(trust_color_info ? ")\n" : ", colour info ignored)\n");
 
     return true;
+}
+
+/*
+ * i386 framebuffers are directly visible memory: once userland writes the
+ * pixels, the display already shows them.  No flush is needed.
+ */
+void arch_fb_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
 }

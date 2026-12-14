@@ -2,6 +2,7 @@
 #include <arch/keyboard.h>
 #include <arch/serial.h>
 #include <arch/vga.h>
+#include <kernel/fb.h>
 #include <kernel/fb_console.h>
 
 /*
@@ -31,15 +32,19 @@ void arch_console_putc(char c)
 
     if (fb_console_active())
         fb_console_putc(c);
-    else
+    else if (!fb_active())
         print_char(c, VGA_WHITE);
+    /*
+     * A framebuffer that the display server owns stays untouched: the VGA
+     * text buffer is not displayed in a graphics mode anyway.
+     */
 }
 
 void arch_console_clear(void)
 {
     if (fb_console_active())
         fb_console_clear();
-    else
+    else if (!fb_active())
         vga_clear_screen();
 }
 

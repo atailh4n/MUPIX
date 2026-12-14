@@ -61,9 +61,9 @@ int main(void)
     TEST_ASSERT(field_ok(u.nodename, MUPIX_UTSNAME_LEN, MUPIX_UNAME_NODENAME),
                 "nodename == mupix");
     TEST_ASSERT(field_ok(u.release, MUPIX_UTSNAME_LEN, MUPIX_UNAME_RELEASE),
-                "release == 0.8");
+                "release == 0.9");
     TEST_ASSERT(field_ok(u.version, MUPIX_UTSNAME_LEN, MUPIX_UNAME_VERSION),
-                "version == MUPIX kernel 0.8");
+                "version == MUPIX kernel 0.9");
     TEST_ASSERT(field_ok(u.machine, MUPIX_UTSNAME_LEN, MUPIX_UNAME_MACHINE),
                 "machine == the architecture name");
     TEST_ASSERT(field_ok(u.domainname, MUPIX_UTSNAME_LEN, MUPIX_UNAME_DOMAIN),

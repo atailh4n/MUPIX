@@ -253,13 +253,16 @@ int fd_install_object(object_header_t *object, uint32_t granted_access);
 int fd_restrict(int fd, uint32_t mask);
 
 /**
- * fd_capability_transfer - Move @cap_fd from this task to @receiver
+ * fd_capability_transfer - Move @cap_fd from @sender to @receiver
  *
- * @cap_fd is -1 for "no capability".  On success *out_fd receives the
+ * @cap_fd is a descriptor in @sender's table, or -1 for "no capability".
+ * The sender is explicit because the transfer can run in the receiver's
+ * context (a staged message taken by recv), where the current task is not
+ * the one that named the capability.  On success *out_fd receives the
  * receiver's new fd (or -1).  Used by IPC send/recv.
  */
-int fd_capability_transfer(int cap_fd, struct sched_task *receiver,
-                           int *out_fd);
+int fd_capability_transfer(struct sched_task *sender, int cap_fd,
+                           struct sched_task *receiver, int *out_fd);
 
 /**
  * fd_install_console_std - Ensure fds 0/1/2 are console objects

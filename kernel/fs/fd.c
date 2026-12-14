@@ -1001,9 +1001,9 @@ int fd_restrict(int fd, uint32_t mask)
     return newfd;
 }
 
-int fd_capability_transfer(int cap_fd, struct sched_task *receiver, int *out_fd)
+int fd_capability_transfer(struct sched_task *sender, int cap_fd,
+                           struct sched_task *receiver, int *out_fd)
 {
-    task_t *self = task_get_current();
     object_header_t *object;
     uint32_t granted;
     handle_t new_handle;
@@ -1020,14 +1020,20 @@ int fd_capability_transfer(int cap_fd, struct sched_task *receiver, int *out_fd)
         return 0;
     }
 
-    if (!self || !receiver || !self->objects || !receiver->objects)
+    if (!sender || !receiver || !sender->objects || !receiver->objects)
         return -1;
     if (!fd_in_range(cap_fd) ||
-        self->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
+        sender->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
         return -1;
 
-    rc = object_handle_lookup(self->objects, self->fd_map[cap_fd], &object,
-                              &granted);
+    /*
+     * The capability is named by the SENDER's descriptor, even when the
+     * transfer runs in the receiver's context (ipc_recv takes a staged
+     * message): resolve it in the sender's table, never in the current
+     * task's.
+     */
+    rc = object_handle_lookup(sender->objects, sender->fd_map[cap_fd],
+                              &object, &granted);
     if (rc != OBJ_OK)
         return -1;
 

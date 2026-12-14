@@ -1,4 +1,4 @@
-#include <kernel/font8x8.h>
+#include <font8x8.h>
 
 /*
  * 8x8 bitmap font, code points U+0000..U+007F (ASCII).
@@ -10,9 +10,11 @@
  * row byte is the leftmost pixel (the same bit order as the VGA font ROM,
  * read MSB-last).  The table is embedded verbatim: one byte per row.
  *
- * Only the kernel's framebuffer text console uses it; a non-printable
- * code point renders as blank.  The declaration and licence note are in
- * kernel/include/kernel/font8x8.h.
+ * The table is shared: the kernel's framebuffer text console
+ * (kernel/drivers/fb.c) and the user-space display server both draw with
+ * it, so this file is linked into the kernel and into the user libc.  A
+ * non-printable code point renders as blank.  The declaration and licence
+ * note are in libc/include/font8x8.h.
  */
 
 const uint8_t fb_font8x8[128][8] = {

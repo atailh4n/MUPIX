@@ -180,7 +180,8 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     if (receiver)
     {
         /* Capability first: a failed transfer must not deliver anything. */
-        if (fd_capability_transfer((int)cap, receiver, &cap_handle) < 0)
+        if (fd_capability_transfer(self, (int)cap, receiver,
+                                   &cap_handle) < 0)
         {
             /*
              * Nothing was delivered: put the receiver back so it keeps
@@ -257,7 +258,7 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
             break;
 
         /* Transfer the capability before committing the message. */
-        if (fd_capability_transfer((int)sender->ipc_cap, self,
+        if (fd_capability_transfer(sender, (int)sender->ipc_cap, self,
                                    &cap_handle) < 0)
         {
             sched_wake(sender, -1);

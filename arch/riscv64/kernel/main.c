@@ -16,6 +16,8 @@
 #include <kernel/block.h>
 #include <kernel/boot.h>
 #include <kernel/console.h>
+#include <kernel/display.h>
+#include <kernel/fd.h>
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -216,6 +218,14 @@ static uint64_t read_timebase(void)
  */
 static void init_task(void)
 {
+    /*
+     * Give init its standard descriptors first, then the display
+     * capability (fd 3): the exec below keeps both, and every later exec
+     * (init -> shell -> display server) inherits them.
+     */
+    fd_install_console_std();
+    display_install_fd_current();
+
     if (task_execve("/init", NULL, NULL) < 0)
     {
         console_puts("[ERR] cannot exec /init\n");

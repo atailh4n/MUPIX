@@ -50,6 +50,17 @@ struct object_type *console_object_type(void);
 /* Type operations used by the fd layer's read/write dispatch. */
 int console_object_read(struct object_header *object, void *buf, size_t len,
                         size_t *done);
+
+/*
+ * console_input_read - Read console input into @buf (the read body)
+ *
+ * Shared by the console object's read and by display_read_input (the
+ * display capability's input path).  Blocks by yielding until a character
+ * arrives, writes exactly one byte to @buf (bracketed for riscv64's SUM)
+ * and returns 0 with *done == 1, or a negative errno (-ENODEV when the
+ * platform has no input source).
+ */
+int console_input_read(void *buf, size_t len, size_t *done);
 int console_object_write(struct object_header *object, const void *buf,
                          size_t len, size_t *done);
 

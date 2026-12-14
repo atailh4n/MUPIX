@@ -1,5 +1,6 @@
 #include <kernel/boot.h>
 #include <kernel/console.h>
+#include <kernel/display.h>
 #include <kernel/fat32.h>
 #include <kernel/fat32_vfs.h>
 #include <kernel/fs.h>
@@ -62,6 +63,13 @@ void kernel_main(const boot_info_t *info)
     {
         console_puts("[OK] object manager init"); console_putc('\n');
     }
+
+    /*
+     * The display object wraps the framebuffer, which the architecture has
+     * already brought up (virtio-gpu on riscv64, Multiboot fb on i386) or
+     * reported as absent.  init gets the capability right before it runs.
+     */
+    display_init();
 
     /* The image is immutable after boot; the VFS adapter reads it directly. */
     if (info->initrd)

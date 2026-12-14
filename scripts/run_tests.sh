@@ -97,13 +97,24 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_utsname.c -o "$
 # fb_convert_color() decide geometry and colour without touching video
 # memory, and the font table is linked because fb.c references it.
 echo "  Building test_fb..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_fb.c kernel/drivers/fb.c kernel/drivers/font8x8.c -o "$BUILD_DIR/test_fb"
+# The font header is public (libc/include), so add it after the host dirs
+# (-idirafter) to keep the host's stdio/string.
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -idirafter libc/include \
+	tests/test_fb.c kernel/drivers/fb.c libc/src/font8x8.c -o "$BUILD_DIR/test_fb"
 
 # Test 19: PCI helpers (header-only pure functions in arch/riscv64/include/
 # arch/pci.h): ECAM offsets with bounds, BAR size decoding and the MMIO
 # window allocator.  No arch code is linked.
 echo "  Building test_pci..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Iarch/riscv64/include tests/test_pci.c -o "$BUILD_DIR/test_pci"
+
+# Test 20: display protocol packing and the pure user drawing helpers.
+# -idirafter keeps the host's stdio/string while making the public font
+# header reachable.
+echo "  Building test_disp_draw..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Iuser/displib -idirafter libc/include \
+	tests/test_disp_draw.c user/displib/disp_draw.c libc/src/font8x8.c \
+	-o "$BUILD_DIR/test_disp_draw"
 
 echo ""
 echo "Running tests..."
@@ -143,6 +154,7 @@ run_test "shell parser" "$BUILD_DIR/test_shell_parse"
 run_test "uname payload" "$BUILD_DIR/test_utsname"
 run_test "framebuffer helpers" "$BUILD_DIR/test_fb"
 run_test "PCI helpers" "$BUILD_DIR/test_pci"
+run_test "display helpers" "$BUILD_DIR/test_disp_draw"
 
 echo ""
 echo "================"

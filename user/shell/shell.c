@@ -9,6 +9,7 @@
  *
  * The prompt shows the current directory: "mupix:/disk$ ".
  */
+#include <display.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -59,6 +60,21 @@ int main(int argc, char *argv[])
 
     (void)argc;
     (void)argv;
+
+    /*
+     * Display boot: init inherited the display capability from the kernel
+     * and exec'd this shell, so fd 3 is a display object.  Hand the session
+     * to the display server; a normal boot has no such descriptor and stays
+     * in the shell.  (user/init/init.c is deliberately unchanged: the
+     * decision lives here because init always execs the shell.)
+     */
+    struct mupix_display_info dinfo;
+    if (display_info(MUPIX_DISPLAY_FD, &dinfo) == 0) {
+        char *args[] = { "dispsrv", NULL };
+
+        execve("dispsrv", args, NULL);
+        write_str("shell: cannot exec dispsrv, continuing\n");
+    }
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

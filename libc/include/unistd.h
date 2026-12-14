@@ -176,4 +176,9 @@ int cap_restrict(int fd, unsigned int mask);
  * bytes written (len is capped at 4096) or -1 on a bad buffer.
  */
 int getrandom(void *buf, size_t len);
+
+/*
+ * The display capability wrappers (syscalls 55..58) are in display.h:
+ * display_info, display_map, display_flush and display_read_input.
+ */
 #endif

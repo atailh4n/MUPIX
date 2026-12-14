@@ -104,6 +104,13 @@ bool fb_console_active(void)
     return active;
 }
 
+void fb_console_detach(void)
+{
+    active = false;
+    dirty = false;
+    flush_hook = NULL;
+}
+
 uint32_t fb_console_cols(void)
 {
     return cols;

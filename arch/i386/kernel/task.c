@@ -19,6 +19,7 @@
 #include <arch/vga.h>
 #include <stdlib.h>
 #include <kernel/console.h>
+#include <kernel/display.h>
 #include <kernel/panic.h>
 #include <kernel/errno.h>
 #include <kernel/syscall.h>
@@ -807,6 +808,15 @@ void init_wrapper(void)
         while (1)
             task_yield();
     }
+
+    /*
+     * Standard descriptors first, then the display capability (fd 3).
+     * enter_user_mode() keeps existing descriptors and re-creates only
+     * missing ones, so the display fd survives init's exec of its first
+     * program and is inherited by the display server.
+     */
+    fd_install_console_std();
+    display_install_fd_current();
 
     enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0, &aux);
 }

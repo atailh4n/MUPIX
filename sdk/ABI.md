@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.8** (see `sdk/VERSION`)
+**ABI version: 0.9** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -263,6 +263,10 @@ libc keeps its `< 0` tests.
 | 52 | `fchdir` | `fchdir` | fd | — | `-ENOTSUP` |
 | 53 | `openat` | `openat` | dirfd, path, flags, mode | fd | `-errno` |
 | 54 | `uname` | `uname` | `struct mupix_utsname *` | `0` | `-errno` |
+| 55 | `display_info` | `display_info` | fd, `struct mupix_display_info *` | `0` | `-errno` |
+| 56 | `display_map` | `display_map` | fd, vaddr, writable | `0` | `-errno` |
+| 57 | `display_flush` | `display_flush` | fd, x, y, w, h | `0` | `-errno` |
+| 58 | `display_read_input` | `display_read_input` | fd, buf, len | `1` (one byte) | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -434,10 +438,35 @@ which routes `open()` through `openat()`.
 
 **54 `uname(buf)`** fills the caller's `struct mupix_utsname` (section
 11.3) with static values: `sysname` "MUPIX", `nodename` "mupix",
-`release` "0.8", `version` "MUPIX kernel 0.8", `machine` the architecture
+`release` "0.9", `version` "MUPIX kernel 0.9", `machine` the architecture
 name (`i386` or `riscv64`) and an empty `domainname`. The whole 390-byte
 struct is written (padding is zero) and the buffer must be writable;
 otherwise `-EFAULT`. Added for the musl port, whose `uname()` uses it.
+
+**55 `display_info(fd, info)`** fills `struct mupix_display_info`
+(section 7.2) from the display capability `fd` and returns `0`. The fd
+must be a display descriptor with read access and `info` a writable
+buffer; anything else is `-EINVAL` / `-EFAULT`.
+
+**56 `display_map(fd, vaddr, writable)`** maps the framebuffer frames into
+the caller at `vaddr` (page-aligned, free, below the user limit). The
+mapping is a shared-memory VMA holding a reference on the adopted shm
+object, so `shm_unmap` and process teardown handle it. `writable` is a
+boolean; a writable mapping needs write access on the fd. The first
+successful mapping detaches the kernel font console. Returns `0` or
+`-EINVAL`.
+
+**57 `display_flush(fd, x, y, w, h)`** clamps the rectangle to the screen
+and pushes it to the display: a no-op on i386 (directly visible memory),
+a virtio-gpu transfer+flush on riscv64. Needs write access on `fd`.
+Returns `0` or `-EINVAL`.
+
+**58 `display_read_input(fd, buf, len)`** is the blocking console input
+path through the display capability: it yields until one character is
+available and writes it to the first byte of `buf` (`len >= 1`, that byte
+writable), returning `1`. Needs read access on `fd`; returns `-ENODEV`
+when the platform has no input source, `-EINVAL` / `-EFAULT` for bad
+arguments.
 
 ---
 
@@ -749,6 +778,39 @@ address space, so the child sees the parent's heap, mmap and stack regions
 they are not inherited, exactly as before. `exec` replaces the whole list,
 and reap releases it.
 
+### 7.2 Display capability
+
+Implemented in `kernel/display/display.c`; syscalls 55..58. A **display
+object** is the user-space face of the active linear framebuffer. Its body
+wraps the framebuffer frames in an **adopted** shm object (`shm_adopt`):
+mappings work exactly like shared memory, but the frames belong to the
+display driver / device and are never returned to the PMM when the object
+dies. It also carries the geometry and a lock.
+
+At boot, after the framebuffer is up, the kernel creates one display
+object and installs a `READ|WRITE` descriptor in init, on fd **3** (after
+the standard descriptors). `exec` keeps it, so init, the shell and the
+display server all inherit it. `libc/include/display.h` defines
+`MUPIX_DISPLAY_FD` (3). When there is no framebuffer, no object and no fd
+exist.
+
+`struct mupix_display_info` (4 x `uint32_t`, 16 bytes, both arches):
+
+| Field | Offset | Meaning |
+|-------|--------|---------|
+| `width` | 0 | pixels per line |
+| `height` | 4 | lines |
+| `pitch` | 8 | bytes per line |
+| `bpp` | 12 | bits per pixel (16, 24 or 32) |
+
+The display server (`user/dispsrv`) maps the framebuffer writable with
+`display_map`, renders its terminal and composites client windows into it,
+and calls `display_flush` for the damaged rectangles. Its clients get
+shared-memory surfaces over IPC capability transfer; the protocol is
+`user/displib/disp_protocol.h`. The first `display_map` detaches the kernel
+font console: after that the kernel log is serial-only on riscv64 and
+serial-only (never VGA text) on i386 when a framebuffer exists.
+
 ---
 
 ## 8. Credentials and permissions
@@ -803,7 +865,12 @@ work. The initrd is intrinsically read-only.
 * **init**: the first user process is created by the kernel
   (`task_create(init_wrapper)` on i386, `task_create(init_task)` on
   riscv64), ELF-loads `init` from the initial filesystem, enters user mode,
-  and the init program execs the shell.
+  and the init program execs the shell. When a framebuffer exists, init
+  also inherits the display capability on fd 3 (section 7.2); the shell
+  probes it with `display_info(3)` and execs the display server instead of
+  starting its prompt. `user/init/init.c` is deliberately unchanged (it
+  always execs the shell), so that decision lives in the shell; without a
+  display, fd 3 is free, the probe fails and the normal shell runs.
 * **fork/exec/wait/exit**: see section 3.1. `wait` reaps a zombie child.
 * **Working directory**: one canonical absolute path per task
   (`sched_task_t::cwd`, `VFS_PATH_MAX` bytes inline in the descriptor).
@@ -963,7 +1030,7 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..54 and their argument order; number 0 is invalid;
+* Syscall numbers 1..58 and their argument order; number 0 is invalid;
   numbering is append-only.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
@@ -1012,7 +1079,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.8`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.9`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -1087,7 +1154,7 @@ ones.
 
 Only `libc/include/*.h` are needed to build a program: they depend on the
 compiler's predefined types (`__SIZE_TYPE__`, ...), not on any arch header,
-so the staging directory contains exactly those nine headers. Arch headers
+so the staging directory contains exactly those public headers. Arch headers
 (`arch/<arch>/include`) are kernel-internal and are not part of the SDK.
 
 ---
@@ -1105,6 +1172,8 @@ so the staging directory contains exactly those nine headers. Arch headers
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
 | pipes | `kernel/include/kernel/pipe.h`, `kernel/ipc/pipe.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
+| display object, syscalls 55..58 | `kernel/include/kernel/display.h`, `kernel/display/display.c` |
+| display server and protocol | `user/dispsrv/`, `user/displib/` |
 | VMAs, brk/mmap | `kernel/include/kernel/vma.h`, `kernel/mm/vma.c`, `kernel/include/kernel/user_vm.h`, `kernel/mm/user_vm.c` |
 | VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |
 | credentials, PIDs, process state | `kernel/include/kernel/sched.h`, `kernel/mm/sched.c` |

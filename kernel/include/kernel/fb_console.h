@@ -35,6 +35,16 @@ bool fb_console_init(void);
 /* True when the framebuffer console is drawing. */
 bool fb_console_active(void);
 
+/*
+ * fb_console_detach - Stop drawing the kernel console on the framebuffer
+ *
+ * Called when userland (the display server) maps the framebuffer and takes
+ * ownership of the pixels.  Pending damage is dropped and the flush hook is
+ * cleared; the kernel log continues on serial (and VGA text on i386 when
+ * there is no framebuffer at all).
+ */
+void fb_console_detach(void);
+
 void fb_console_putc(char c);
 void fb_console_puts(const char *s);
 void fb_console_clear(void);

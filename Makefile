@@ -155,12 +155,13 @@ KERNEL_OBJS = \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
 	kernel/mm/shmem.o \
+	kernel/display/display.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \
 	kernel/drivers/fb.o \
-	kernel/drivers/font8x8.o \
+	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
@@ -192,12 +193,13 @@ KERNEL_OBJS = \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
 	kernel/mm/shmem.o \
+	kernel/display/display.o \
 	kernel/block/block.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \
 	kernel/drivers/fb.o \
-	kernel/drivers/font8x8.o \
+	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
 	kernel/fdt/fdt.o \
@@ -230,15 +232,18 @@ LIBC_USER_OBJS = \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/stack_chk.o \
+	libc/src/font8x8.o \
 	$(LIBC_SYSCALL) \
 	libc/src/errno.o \
 	libc/src/stdio.o \
 	libc/src/unistd.o \
-	libc/src/mman.o
+	libc/src/mman.o \
+	libc/src/display.o
 
-# Userspace programs (source-relative)
+# Userspace programs (source-relative).  dispsrv is the display server,
+# term its demo client; both link the shared displib objects below.
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
-	user/ls/ls user/cat/cat user/id/id
+	user/ls/ls user/cat/cat user/id/id user/dispsrv/dispsrv user/term/term
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -282,7 +287,8 @@ BUILD_OBJS += $(R64_INITRD_OBJ)
 endif
 
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
-	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d
+	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
+	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
 
 # Default target
 ifeq ($(ARCH),riscv64)
@@ -387,6 +393,36 @@ $(BARCH)/user/cat/cat: $(BARCH)/user/cat/cat.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 $(BARCH)/user/id/id: $(BARCH)/user/id/id.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+# Display library: shared by the display server and its clients.  The
+# headers live next to the sources, so the user include path adds
+# -Iuser/displib for these objects and programs.
+DISPLIB_OBJS = $(BARCH)/user/displib/displib.o \
+	$(BARCH)/user/displib/disp_draw.o
+
+$(BARCH)/user/displib/displib.o: user/displib/displib.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/displib/disp_draw.o: user/displib/disp_draw.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/dispsrv/dispsrv.o: user/dispsrv/dispsrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/term/term.o: user/term/term.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/dispsrv/dispsrv: $(BARCH)/user/dispsrv/dispsrv.o $(DISPLIB_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(DISPLIB_OBJS) $<
+
+$(BARCH)/user/term/term: $(BARCH)/user/term/term.o $(DISPLIB_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(DISPLIB_OBJS) $<
 
 # Assembly compilation (NASM, x86 only)
 $(BARCH)/%.o: %.asm

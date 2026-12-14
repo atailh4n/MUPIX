@@ -48,6 +48,13 @@ typedef struct shm_body
     phys_addr_t first_frame;
     size_t size;
     uint32_t mappings;
+    /*
+     * 1 for a normal shm_create() object (the frames came from the PMM and
+     * are freed at destroy), 0 for an adopted run (the display object wraps
+     * the framebuffer: those frames belong to the driver for the life of
+     * the machine and must never be returned to the PMM).
+     */
+    uint8_t owns_frames;
 } shm_body_t;
 
 static void shm_destroy(object_header_t *object);
@@ -66,12 +73,17 @@ static void shm_destroy(object_header_t *object)
     if (!shm || shm->first_frame == 0)
         return;
 
-    for (uint32_t i = 0; i < shm->pages; i++)
-        pmm_free(shm->first_frame + (phys_addr_t)i * SHM_PAGE_SIZE);
+    /* Adopted frames (the framebuffer) are the driver's, not ours. */
+    if (shm->owns_frames)
+    {
+        for (uint32_t i = 0; i < shm->pages; i++)
+            pmm_free(shm->first_frame + (phys_addr_t)i * SHM_PAGE_SIZE);
+    }
 
     shm->first_frame = 0;
     shm->pages = 0;
     shm->size = 0;
+    shm->owns_frames = 0;
 }
 
 /* Resolve @fd to a shm object, requiring @access on the handle. */
@@ -118,6 +130,7 @@ int shm_create(size_t size)
     shm->size = rounded;
     shm->mappings = 0;
     shm->first_frame = 0;
+    shm->owns_frames = 1;
 
     if (!pmm_alloc_contiguous(shm->pages, &first_frame))
     {
@@ -143,24 +156,31 @@ int shm_create(size_t size)
 
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
 {
-    sched_task_t *self = sched_get_current();
     const int writable = (flags & SHM_MAP_WRITABLE) != 0;
     uint32_t access = OBJECT_ACCESS_READ;
     object_header_t *object;
-    shm_body_t *shm;
-    size_t len;
-
-    if (!self)
-        return -1;
-
-    if (vaddr & (SHM_PAGE_SIZE - 1))
-        return -1;
 
     if (writable)
         access |= OBJECT_ACCESS_WRITE;
 
     object = shm_from_fd(fd, access);
     if (!object)
+        return -1;
+
+    return shm_map_object(object, vaddr, flags);
+}
+
+int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
+{
+    sched_task_t *self = sched_get_current();
+    const int writable = (flags & SHM_MAP_WRITABLE) != 0;
+    shm_body_t *shm;
+    size_t len;
+
+    if (!self || !object || object->type != &shm_object_type)
+        return -1;
+
+    if (vaddr & (SHM_PAGE_SIZE - 1))
         return -1;
 
     shm = object_body(object);
@@ -187,10 +207,17 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
         const phys_addr_t pa = shm->first_frame + (phys_addr_t)i * SHM_PAGE_SIZE;
 
 #if defined(__i386__)
-        map_page((uint32_t)va, (uint32_t)pa,
-                 PAGING_PAGE_PRESENT | PAGING_PAGE_USER |
-                     (writable ? PAGING_PAGE_RW : 0));
+        uint32_t pte_flags = PAGING_PAGE_PRESENT | PAGING_PAGE_USER |
+                             (writable ? PAGING_PAGE_RW : 0);
+
+        /* Framebuffer memory must not be cached differently from the
+         * kernel's uncached MMIO mapping of the same range. */
+        if (flags & SHM_MAP_UNCACHED)
+            pte_flags |= PAGING_PAGE_PCD | PAGING_PAGE_PWT;
+
+        map_page((uint32_t)va, (uint32_t)pa, pte_flags);
 #else
+        (void)flags; /* caching is not expressible in the current PTEs */
         map_user_page((uint64_t)va, (uint64_t)pa,
                       PAGING_PAGE_R | (writable ? PAGING_PAGE_W : 0));
 #endif
@@ -208,6 +235,40 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
 
     __atomic_add_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
     return 0;
+}
+
+object_header_t *shm_adopt(phys_addr_t first_frame, size_t size)
+{
+    object_security_t security;
+    object_header_t *object;
+    shm_body_t *shm;
+    size_t rounded;
+
+    if (first_frame == 0 || size == 0)
+        return NULL;
+    if (first_frame & (SHM_PAGE_SIZE - 1))
+        return NULL;
+
+    rounded = (size + (SHM_PAGE_SIZE - 1)) & ~(size_t)(SHM_PAGE_SIZE - 1);
+    if (rounded == 0)
+        return NULL;
+
+    /* Kernel-internal object: owned by the kernel identity. */
+    security.owner_id = 0;
+    security.mode = OBJECT_ACCESS_ALL;
+
+    object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
+    if (!object)
+        return NULL;
+
+    shm = object_body(object);
+    shm->pages = (uint32_t)(rounded / SHM_PAGE_SIZE);
+    shm->size = rounded;
+    shm->mappings = 0;
+    shm->first_frame = first_frame;
+    shm->owns_frames = 0; /* the framebuffer is never returned to the PMM */
+
+    return object;
 }
 
 int shm_unmap(uintptr_t vaddr)

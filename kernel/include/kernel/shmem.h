@@ -27,6 +27,13 @@ struct sched_task;
 
 /* shm_map() flags: bit 0 makes the mapping writable. */
 #define SHM_MAP_WRITABLE 1u
+/*
+ * Map the frames uncached.  Honoured on i386 (PCD|PWT); a no-op on
+ * riscv64, which has no way to express it through the current PTE flags.
+ * Used by the display object for framebuffer memory that the kernel also
+ * maps as device memory.
+ */
+#define SHM_MAP_UNCACHED 2u
 
 /**
  * shm_create - Allocate a shared-memory object and install a descriptor
@@ -46,6 +53,29 @@ int shm_create(size_t size);
  * Returns 0 or -1.
  */
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags);
+
+/**
+ * shm_adopt - Wrap an existing physical run in a shm object (internal)
+ * @first_frame: page-aligned physical address of the first frame
+ * @size:        bytes, rounded up to a page; no SHM_MAX_SIZE cap
+ *
+ * The returned object references frames it does not own: its destroy
+ * callback never pmm_free()s them.  Used by the display object to expose
+ * the framebuffer through the ordinary shm mapping machinery.
+ * Returns a referenced object, or NULL on a bad argument or OOM.
+ */
+struct object_header *shm_adopt(phys_addr_t first_frame, size_t size);
+
+/**
+ * shm_map_object - Map @object's frames at @vaddr (the shm_map core)
+ *
+ * Same validation, page-table work and VMA bookkeeping as shm_map(), but
+ * for an object the caller already resolved (e.g. the adopted framebuffer
+ * behind a display capability).  @object must be a shm object.
+ * Returns 0 or -1.
+ */
+int shm_map_object(struct object_header *object, uintptr_t vaddr,
+                   uint32_t flags);
 
 /**
  * shm_unmap - Remove this task's mapping at @vaddr

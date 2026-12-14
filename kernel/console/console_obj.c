@@ -37,11 +37,8 @@ struct object_type *console_object_type(void)
     return &console_object_type_desc;
 }
 
-int console_object_read(struct object_header *object, void *buf, size_t len,
-                        size_t *done)
+int console_input_read(void *buf, size_t len, size_t *done)
 {
-    (void)object;
-
     if (!buf || !done)
         return -EINVAL;
 
@@ -71,6 +68,14 @@ int console_object_read(struct object_header *object, void *buf, size_t len,
         }
         task_yield();
     }
+}
+
+int console_object_read(struct object_header *object, void *buf, size_t len,
+                        size_t *done)
+{
+    (void)object;
+
+    return console_input_read(buf, len, done);
 }
 
 int console_object_write(struct object_header *object, const void *buf,

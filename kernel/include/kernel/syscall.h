@@ -143,6 +143,23 @@
  */
 #define SYS_OPENAT          53
 #define SYS_UNAME           54
+/*
+ * Display object (task D3, kernel/display/display.c):
+ *   55 display_info(fd, struct mupix_display_info *)  -> 0 or -errno
+ *   56 display_map(fd, vaddr, writable)                -> 0 or -errno
+ *   57 display_flush(fd, x, y, w, h)                   -> 0 or -errno
+ *   58 display_read_input(fd, buf, len)                -> 1 (one byte) or -errno
+ *
+ * The fd is a display capability (READ|WRITE).  display_map maps the
+ * framebuffer frames as a shared-memory VMA at a page-aligned, free user
+ * address; the first mapping detaches the kernel font console.  flush
+ * clamps the rectangle and pushes it to a virtual display.  read_input is
+ * the blocking console read path through the capability.
+ */
+#define SYS_DISPLAY_INFO       55
+#define SYS_DISPLAY_MAP        56
+#define SYS_DISPLAY_FLUSH      57
+#define SYS_DISPLAY_READ_INPUT 58
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

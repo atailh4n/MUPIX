@@ -7,6 +7,7 @@
 
 #include <kernel/config.h>
 #include <kernel/console.h>
+#include <kernel/display.h>
 #include <kernel/errno.h>
 #include <kernel/errno_map.h>
 #include <kernel/fd.h>
@@ -1164,6 +1165,44 @@ static intptr_t sys_fcntl(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return fd_fcntl((int)a0, (int)a1, (int)a2);
 }
 
+/*
+ * Display object (task D3).  The capability is an ordinary fd; the display
+ * layer validates it and every user pointer.
+ *
+ *   55 display_info(fd, out)          struct mupix_display_info { w,h,pitch,bpp }
+ *   56 display_map(fd, vaddr, write)  map the fb frames as a shm VMA
+ *   57 display_flush(fd, x, y, w, h)  clamp and push to the display
+ *   58 display_read_input(fd, buf, n) blocking console input, one byte
+ */
+static intptr_t sys_display_info(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                 uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return display_info((int)a0, (struct mupix_display_info *)a1);
+}
+
+static intptr_t sys_display_map(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return display_map((int)a0, a1, (int)a2);
+}
+
+static intptr_t sys_display_flush(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                  uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a5;
+    return display_flush((int)a0, (int)a1, (int)a2, (int)a3, (int)a4);
+}
+
+static intptr_t sys_display_read_input(uintptr_t a0, uintptr_t a1,
+                                       uintptr_t a2, uintptr_t a3,
+                                       uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return display_read_input((int)a0, (char *)a1, (int)a2);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1220,6 +1259,10 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_fchdir,     // 52 - change working directory from an fd (unsupported)
     sys_openat,     // 53 - open with an explicit directory fd (AT_FDCWD)
     sys_uname,      // 54 - system identification
+    sys_display_info,       // 55 - framebuffer geometry behind a display fd
+    sys_display_map,        // 56 - map the framebuffer frames into the caller
+    sys_display_flush,      // 57 - push a damaged rectangle to the display
+    sys_display_read_input, // 58 - blocking console input via the display fd
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

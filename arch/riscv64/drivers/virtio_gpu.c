@@ -485,6 +485,7 @@ int virtio_gpu_init(void)
     }
 
     fb.addr = (uintptr_t)DIRECT_MAP(fb_pa);
+    fb.phys = (phys_addr_t)fb_pa;
     fb.width = gpu.width;
     fb.height = gpu.height;
     fb.pitch = gpu.pitch;
@@ -544,4 +545,16 @@ void virtio_gpu_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         gpu_resource_flush(GPU_RESOURCE_ID, x, y, w, h) != 0)
         gpu.flush_broken = true; /* don't burn the poll limit on every line */
     spin_unlock_irqrestore(&gpu.lock, flags);
+}
+
+/*
+ * Generic framebuffer flush hook (kernel/fb.h).  The display server calls
+ * it through the display_flush syscall after compositing; the kernel text
+ * console used the same virtio_gpu_flush through its own hook before the
+ * display server took the pixels over.
+ */
+void arch_fb_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    if (gpu.active)
+        virtio_gpu_flush(x, y, w, h);
 }
