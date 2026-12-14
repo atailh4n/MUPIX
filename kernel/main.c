@@ -96,11 +96,13 @@ void kernel_main(const boot_info_t *info)
     console_puts("\n");
 
     /*
-     * Dependency-aware scheduling demo (kernel/dag/dag_run.c).  It runs
-     * before init exists, on the boot task, and finishes both graphs
-     * before returning; the shell starts afterwards with a clean console.
+     * Dependency-aware scheduling demo (kernel/dag/dag_run.c).  It is a
+     * development demonstration, not a boot step, so it is off by
+     * default: `make ENABLE_DAG_DEMO=1`.
      */
+#if CONFIG_DAG_DEMO
     dag_demo();
+#endif
 
     /* Architecture-specific: create or exec the first user process. */
     arch_start_init();

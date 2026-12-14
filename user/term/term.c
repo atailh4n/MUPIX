@@ -58,7 +58,6 @@ int main(int argc, char *argv[])
         return 1;
     }
     srv_fd = parse_dec(argv[1]);
-    printf("term: pid %d, server endpoint fd %d\n", getpid(), srv_fd);
 
     if (disp_connect(srv_fd, &surface_fd) < 0)
     {

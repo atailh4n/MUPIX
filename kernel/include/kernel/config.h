@@ -24,4 +24,19 @@
 #define CONFIG_EXIT_TRACE 0
 #endif
 
+/*
+ * Boot demos.  The DAG scheduler demo and the display-server session are
+ * development demonstrations, not boot steps: they print a lot and the
+ * display demo takes over the session (and powers the machine off at the
+ * end).  Off by default; `make ENABLE_DAG_DEMO=1` or
+ * `make ENABLE_DISPLAY_DEMO=1` brings them back.
+ */
+#ifndef CONFIG_DAG_DEMO
+#define CONFIG_DAG_DEMO 0
+#endif
+
+#ifndef CONFIG_DISPLAY_DEMO
+#define CONFIG_DISPLAY_DEMO 0
+#endif
+
 #endif

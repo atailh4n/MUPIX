@@ -68,6 +68,12 @@ int main(int argc, char *argv[])
      * in the shell.  (user/init/init.c is deliberately unchanged: the
      * decision lives here because init always execs the shell.)
      */
+#if CONFIG_DISPLAY_DEMO
+    /*
+     * The display session is a demo: it takes over the shell and powers
+     * the machine off when its client exits.  Off by default;
+     * `make ENABLE_DISPLAY_DEMO=1` enables it.
+     */
     struct mupix_display_info dinfo;
     if (display_info(MUPIX_DISPLAY_FD, &dinfo) == 0) {
         char *args[] = { "dispsrv", NULL };
@@ -75,6 +81,9 @@ int main(int argc, char *argv[])
         execve("dispsrv", args, NULL);
         write_str("shell: cannot exec dispsrv, continuing\n");
     }
+#else
+    (void)0;
+#endif
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

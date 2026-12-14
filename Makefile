@@ -4,6 +4,8 @@ ARCH ?= i386
 ENABLE_KMSG ?= 1
 ENABLE_EXEC_TRACE ?= 0
 ENABLE_EXIT_TRACE ?= 0
+ENABLE_DAG_DEMO ?= 0
+ENABLE_DISPLAY_DEMO ?= 0
 BUILD_DIR ?= build
 
 include arch/$(ARCH)/make.config
@@ -35,14 +37,16 @@ endif
 # ENABLE_EXEC_TRACE / ENABLE_EXIT_TRACE (default 0) bring back the kernel
 # exec-failure and process-exit lines for debugging; see kernel/config.h.
 CFLAGS   = $(ARCH_CFLAGS)
-CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
+CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) \
+          -DCONFIG_DAG_DEMO=$(ENABLE_DAG_DEMO) -DCONFIG_DISPLAY_DEMO=$(ENABLE_DISPLAY_DEMO) \
+          -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
 # Userspace compilation flags (freestanding, in-tree libc).  The arch
 # make.config owns them: i386 builds ILP32 with user/user.ld, riscv64
 # builds RV64GC ELF64 with user/user64.ld.
-USER_CFLAGS   = $(ARCH_USER_CFLAGS)
+USER_CFLAGS   = $(ARCH_USER_CFLAGS) -DCONFIG_DISPLAY_DEMO=$(ENABLE_DISPLAY_DEMO)
 USER_LDFLAGS  = $(ARCH_USER_LDFLAGS)
 
 # Alternate userland compiler selection.  USER_CFLAGS_EFF/USER_DEPFLAGS

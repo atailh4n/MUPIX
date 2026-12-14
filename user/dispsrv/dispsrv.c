@@ -417,9 +417,6 @@ int main(void)
         return 1;
     }
 
-    printf("dispsrv: display %dx%d pitch %d bpp %d\n",
-           (int)screen_info.width, (int)screen_info.height,
-           (int)screen_info.pitch, (int)screen_info.bpp);
 
     server_ep = endpoint_create();
     if (server_ep < 0)
@@ -427,7 +424,6 @@ int main(void)
         printf("dispsrv: endpoint_create failed\n");
         return 1;
     }
-    printf("dispsrv: endpoint fd %d\n", server_ep);
 
     /*
      * Fork the children before mapping the framebuffer: a fork eagerly
@@ -437,7 +433,6 @@ int main(void)
     input_pid = fork();
     if (input_pid == 0)
         input_loop(display_fd, server_ep);
-    printf("dispsrv: input forwarder pid %d\n", input_pid);
 
     client_pid = fork();
     if (client_pid == 0)
@@ -453,16 +448,13 @@ int main(void)
         printf("dispsrv: cannot exec term\n");
         exit(1);
     }
-    printf("dispsrv: client pid %d\n", client_pid);
 
     /* Now own the pixels: map the framebuffer writable. */
-    printf("dispsrv: mapping the framebuffer\n");
     if (display_map(display_fd, DISP_FB_VA, 1) < 0)
     {
         printf("dispsrv: display_map failed\n");
         return 1;
     }
-    printf("dispsrv: framebuffer mapped, the kernel text console detached\n");
 
     screen.pixels = (uint8_t *)DISP_FB_VA;
     screen.width = screen_info.width;
@@ -506,18 +498,14 @@ int main(void)
         switch (msg[0])
         {
         case DISP_MSG_CONNECT:
-            printf("dispsrv: CONNECT (cap fd %d)\n", cap);
             handle_connect(cap);
             break;
 
         case DISP_MSG_DAMAGE:
-            printf("dispsrv: DAMAGE %d,%d %dx%d\n", (int)msg[1], (int)msg[2],
-                   (int)disp_unpack_w(msg[3]), (int)disp_unpack_h(msg[3]));
             handle_damage(msg);
             break;
 
         case DISP_MSG_KEY:
-            printf("dispsrv: KEY %d\n", (int)(unsigned char)msg[1]);
             handle_key((char)msg[1]);
             if ((char)msg[1] == 'q')
             {
@@ -527,7 +515,6 @@ int main(void)
             break;
 
         case DISP_MSG_EXIT:
-            printf("dispsrv: EXIT from client\n");
             grid_puts("client exit\n");
             flush_damage();
             quit = 1;
@@ -540,7 +527,6 @@ int main(void)
 
         if (messages >= MAX_MESSAGES)
         {
-            printf("dispsrv: message limit reached (%d)\n", messages);
             quit = 1;
         }
     }
@@ -556,7 +542,6 @@ int main(void)
     if (!quit_by_key)
         sleep(SHUTDOWN_DELAY_TICKS);
 
-    printf("dispsrv: shutting down\n");
     shutdown();
     return 0;
 }
