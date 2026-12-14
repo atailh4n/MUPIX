@@ -62,6 +62,18 @@ typedef struct fat32_vfs_inode_data {
     uint32_t last_cluster;
     uint32_t last_index;
     bool last_valid;
+
+    /*
+     * Sequential-WRITE cursor: the fat32_file_t left by the previous
+     * write keeps its cluster position, so appending does not re-walk the
+     * chain from the first cluster on every chunk (that made copying a
+     * 256 KiB file quadratic).  Used only when the next write starts
+     * exactly where the last one ended; any other position reopens.  The
+     * VFS inode lock serializes writers on this inode, so the cursor is
+     * never shared concurrently; a second descriptor just evicts it.
+     */
+    fat32_file_t wfile;
+    bool wfile_valid;
 } fat32_vfs_inode_data_t;
 
 /* Map the FAT32 status codes onto the VFS vocabulary. */
@@ -342,14 +354,25 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
      * by the VFS above us) already serializes operations on this inode.
      */
     spin_lock_irqsave(&inode->sb->lock, &irq);
-    rc = fat32_open_entry(data->volume, &entry, &file);
-    if (rc != FAT32_OK)
-    {
-        spin_unlock_irqrestore(&inode->sb->lock, irq);
-        return fat32_vfs_status(rc);
-    }
 
-    file.pos = pos;
+    if (data->wfile_valid && data->wfile.pos == pos &&
+        data->wfile.size == data->size &&
+        data->wfile.first_cluster == data->first_cluster)
+    {
+        /* Continue the previous write: no chain walk from the start. */
+        file = data->wfile;
+    }
+    else
+    {
+        data->wfile_valid = false;
+        rc = fat32_open_entry(data->volume, &entry, &file);
+        if (rc != FAT32_OK)
+        {
+            spin_unlock_irqrestore(&inode->sb->lock, irq);
+            return fat32_vfs_status(rc);
+        }
+        file.pos = pos;
+    }
 
     /*
      * fat32_write() flushes the short entry itself and reports the bytes
@@ -364,6 +387,17 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
     data->size = file.size;
     inode->size = file.size;
     data->last_valid = false;
+
+    /* Keep the cursor only when the write really advanced it. */
+    if (rc == FAT32_OK)
+    {
+        data->wfile = file;
+        data->wfile_valid = true;
+    }
+    else
+    {
+        data->wfile_valid = false;
+    }
 
     return fat32_vfs_status(rc);
 }
@@ -398,6 +432,7 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
     data->size = entry.size;
     inode->size = entry.size;
     data->last_valid = false;
+    data->wfile_valid = false;
     return VFS_OK;
 }
 

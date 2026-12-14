@@ -54,6 +54,15 @@ static uint64_t fake_ticks(void)
     return v;
 }
 
+/*
+ * The real ICMP code times the RTT with the monotonic clock.  The host test
+ * does not link the timekeeper, so it provides the same fake tick source.
+ */
+uint64_t time_monotonic_ns(void)
+{
+    return fake_ticks() * 10000000ull;
+}
+
 static int fake_send(netdev_t *d, const void *frame, size_t len)
 {
     (void)d;
@@ -471,7 +480,7 @@ static void test_ping(void)
     poll_hook = inject_ping_reply;
     CHECK(net_ping(NET_IP4(10, 0, 2, 2), 9, &rtt) == 0,
           "ping gets the matching echo reply");
-    CHECK(rtt == 5, "RTT is measured in ticks");
+    CHECK(rtt == 5 * 10000000u, "RTT is measured in nanoseconds");
 
     setup_dev();
     arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 2), peer_mac, now_ticks);

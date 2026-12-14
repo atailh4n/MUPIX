@@ -2221,10 +2221,27 @@ int fat32_write(fat32_file_t *file, const void *buf, size_t len, size_t *done)
         head_new = true;
     }
 
-    /* Seek to the cluster holding pos.  At pos == size the chain may end
-     * exactly on the boundary; that cluster is allocated below. */
-    wcur = file->first_cluster;
-    widx = 0;
+    /*
+     * Seek to the cluster holding pos.  At pos == size the chain may end
+     * exactly on the boundary; that cluster is allocated below.
+     *
+     * Start from the cursor when it already points at or before pos: a
+     * caller writing sequentially (the VFS keeps the fat32_file_t between
+     * writes) then pays one step per call instead of re-walking the whole
+     * chain - without this, copying an N-cluster file is O(N^2) FAT reads.
+     * The cursor is only a hint: a stale one is no worse than starting at
+     * the beginning, and every step is still validated by chain_next.
+     */
+    if (file->cluster >= 2 && file->cluster_index <= pos_index)
+    {
+        wcur = file->cluster;
+        widx = file->cluster_index;
+    }
+    else
+    {
+        wcur = file->first_cluster;
+        widx = 0;
+    }
     while (widx < pos_index)
     {
         uint32_t next;
