@@ -133,6 +133,14 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/
 echo "  Building test_time..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_time.c kernel/time/time_math.c -o "$BUILD_DIR/test_time"
 
+# Test 24: network stack (compiles the real kernel/net/*.c).
+# Synthetic Ethernet frames through a fake netdev: checksums, header
+# parse/build, ARP cache and replies, IPv4 validation, ICMP echo and ping.
+echo "  Building test_net..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_net.c \
+	kernel/net/net.c kernel/net/ethernet.c kernel/net/arp.c \
+	kernel/net/ipv4.c kernel/net/icmp.c -o "$BUILD_DIR/test_net"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -175,6 +183,7 @@ run_test "display helpers" "$BUILD_DIR/test_disp_draw"
 run_test "DAG core" "$BUILD_DIR/test_dag"
 run_test "clone flags" "$BUILD_DIR/test_clone_flags"
 run_test "time helpers" "$BUILD_DIR/test_time"
+run_test "network stack" "$BUILD_DIR/test_net"
 
 echo ""
 echo "================"

@@ -13,12 +13,14 @@
 #include <arch/user.h>
 #include <arch/virtio_blk.h>
 #include <arch/virtio_gpu.h>
+#include <arch/virtio_net.h>
 #include <kernel/block.h>
 #include <kernel/boot.h>
 #include <kernel/console.h>
 #include <kernel/display.h>
 #include <kernel/fd.h>
 #include <kernel/kmalloc.h>
+#include <kernel/net.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
@@ -206,6 +208,69 @@ static uint64_t read_timebase(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Network configuration                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * QEMU's user-mode network has fixed, documented addresses: the guest is
+ * 10.0.2.15/24, the virtual gateway 10.0.2.2 and the DNS server 10.0.2.3.
+ * The device tree does not carry them (there is no DHCP client here), so
+ * they are the defaults; the bootargs can override them with
+ * "ip=a.b.c.d/prefix" and "gw=a.b.c.d" (e.g. -append "ip=10.0.2.16/24").
+ */
+#define NET_DEFAULT_IP      NET_IP4(10, 0, 2, 15)
+#define NET_DEFAULT_MASK    NET_IP4(255, 255, 255, 0)
+#define NET_DEFAULT_GATEWAY NET_IP4(10, 0, 2, 2)
+
+static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw)
+{
+    uint32_t chosen, len = 0;
+    const char *args;
+    size_t i = 0;
+
+    *ip = NET_DEFAULT_IP;
+    *mask = NET_DEFAULT_MASK;
+    *gw = NET_DEFAULT_GATEWAY;
+
+    if (fdt_find_path("/chosen", &chosen) != 0)
+        return;
+    args = fdt_get_prop(chosen, "bootargs", &len);
+    if (!args)
+        return;
+
+    while (i < len)
+    {
+        size_t start, tlen;
+
+        while (i < len && args[i] == ' ')
+            i++;
+        start = i;
+        while (i < len && args[i] != ' ')
+            i++;
+        tlen = i - start;
+
+        if (tlen > 3 && memcmp(args + start, "ip=", 3) == 0)
+        {
+            uint32_t addr;
+            unsigned prefix;
+
+            if (net_parse_cidr(args + start + 3, tlen - 3, &addr, &prefix) == 0)
+            {
+                *ip = addr;
+                *mask = net_prefix_mask(prefix);
+            }
+        }
+        else if (tlen > 3 && memcmp(args + start, "gw=", 3) == 0)
+        {
+            uint32_t addr;
+
+            if (net_parse_ipv4(args + start + 3, tlen - 3, &addr, NULL) == 0)
+                *gw = addr;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Kernel tasks                                                        */
 /* ------------------------------------------------------------------ */
 
@@ -307,6 +372,13 @@ static void higher_half_main(void)
      */
     virtio_gpu_probe();
 
+    /*
+     * Find a virtio-net PCI function and map its BARs now, for the same
+     * paging-arena reason as the GPU.  The MMIO transport is found later,
+     * once the PMM exists.
+     */
+    virtio_net_probe();
+
     build_memmap(boot_dtb_pa, fdt_totalsize());
 
     pmm_init(&memmap);
@@ -360,6 +432,16 @@ static void higher_half_main(void)
     /* virtio-mmio block devices (polled, no interrupts). */
     virtio_blk_init();
 
+    /* virtio-net (PCI if the early probe found one, else virtio-mmio) and
+     * the minimal IPv4 stack.  Addresses: QEMU user-net defaults unless
+     * the DTB bootargs override them. */
+    {
+        uint32_t net_ip, net_mask, net_gw;
+
+        parse_net_config(&net_ip, &net_mask, &net_gw);
+        virtio_net_init(net_ip, net_mask, net_gw);
+    }
+
     /*
      * sched_init() stays here rather than in kernel_main(): on i386 the
      * scheduler must exist before smp_init() creates the AP idle tasks,
@@ -377,6 +459,7 @@ static void higher_half_main(void)
      */
     timer_init(read_timebase());
     timer_enable();
+    net_set_tick_source(timer_ticks);
 
     /*
      * rdtime is now proven usable (timer_init probed it): install the

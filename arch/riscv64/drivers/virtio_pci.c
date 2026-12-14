@@ -151,10 +151,11 @@ static bool cap_region_ok(const virtio_pci_dev_t *dev,
 }
 
 /*
- * Decode a PCI device id into a virtio device id.  Both the modern range
- * (0x1040 + id) and the transitional one (0x1000 + id) are accepted: the
- * capability list, not the id, decides whether the modern transport is
- * usable.
+ * Decode a PCI device id into a virtio device id.  Modern devices use
+ * 0x1040 + id; transitional (legacy-compatible) devices use the legacy
+ * numbering 0x1000 + (id - 1) (0x1000 net, 0x1001 block, 0x1002 balloon,
+ * ...).  The capability list, not the id, decides whether the modern
+ * transport is usable.
  */
 static int virtio_id_of(uint16_t pci_device_id)
 {
@@ -163,7 +164,7 @@ static int virtio_id_of(uint16_t pci_device_id)
         return (int)(pci_device_id - VIRTIO_PCI_MODERN_ID_BASE);
     if (pci_device_id >= VIRTIO_PCI_TRANSITIONAL_ID_BASE &&
         pci_device_id < VIRTIO_PCI_TRANSITIONAL_ID_BASE + 0x40)
-        return (int)(pci_device_id - VIRTIO_PCI_TRANSITIONAL_ID_BASE);
+        return (int)(pci_device_id - VIRTIO_PCI_TRANSITIONAL_ID_BASE) + 1;
     return -1;
 }
 
@@ -306,9 +307,9 @@ static void queue_bind(virtio_queue_t *q, uint16_t size, uint64_t desc_pa,
  * descriptor table, available ring and used ring alignments at once) and
  * program the 64-bit guest-physical addresses into the common config.
  */
-static int queue_setup(virtio_pci_dev_t *dev, uint16_t index)
+static int queue_setup(virtio_pci_dev_t *dev, uint16_t index,
+                       virtio_queue_t *q)
 {
-    virtio_queue_t *q = &dev->queue;
     uint32_t num_max, num;
     uint64_t desc_pa, avail_pa, used_pa;
 
@@ -345,6 +346,7 @@ static int queue_setup(virtio_pci_dev_t *dev, uint16_t index)
     memset(DIRECT_MAP(avail_pa), 0, 4096);
     memset(DIRECT_MAP(used_pa), 0, 4096);
     queue_bind(q, (uint16_t)num, desc_pa, avail_pa, used_pa);
+    q->index = index;
 
     common_write64(dev, VIRTIO_PCI_COMMON_QUEUE_DESC, q->desc_pa);
     common_write64(dev, VIRTIO_PCI_COMMON_QUEUE_DRIVER, q->avail_pa);
@@ -355,8 +357,10 @@ static int queue_setup(virtio_pci_dev_t *dev, uint16_t index)
     common_write16(dev, VIRTIO_PCI_COMMON_QUEUE_ENABLE, 1);
     fence_full();
 
-    dev->queue_notify_off =
+    q->notify_off =
         common_read16(dev, VIRTIO_PCI_COMMON_QUEUE_NOTIFY_OFF);
+    if (index == 0)
+        dev->queue_notify_off = q->notify_off;
     return 0;
 }
 
@@ -385,8 +389,8 @@ static uint32_t handshake_start(virtio_pci_dev_t *dev)
     return status;
 }
 
-int virtio_pci_init(virtio_pci_dev_t *dev, uint32_t accept_lo,
-                    uint32_t accept_hi)
+int virtio_pci_init_begin(virtio_pci_dev_t *dev, uint32_t accept_lo,
+                          uint32_t accept_hi)
 {
     uint32_t dev_lo, dev_hi, status;
 
@@ -444,68 +448,105 @@ int virtio_pci_init(virtio_pci_dev_t *dev, uint32_t accept_lo,
         return VIRTIO_PCI_ERR;
     }
 
-    if (queue_setup(dev, 0) != 0)
+    return VIRTIO_PCI_OK;
+}
+
+int virtio_pci_setup_queue(virtio_pci_dev_t *dev, uint16_t index,
+                           virtio_queue_t *q)
+{
+    if (!dev || !q)
+        return VIRTIO_PCI_ERR;
+    if (queue_setup(dev, index, q) != 0)
     {
         common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS,
-                      (uint8_t)(status | VIRTIO_STATUS_FAILED));
+                      (uint8_t)(common_read8(dev,
+                                            VIRTIO_PCI_COMMON_DEVICE_STATUS) |
+                                VIRTIO_STATUS_FAILED));
         console_puts("[--] virtio-pci: queue setup failed\n");
         return VIRTIO_PCI_ERR;
     }
+    return VIRTIO_PCI_OK;
+}
 
-    status |= VIRTIO_STATUS_DRIVER_OK;
-    common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS, (uint8_t)status);
+int virtio_pci_init_complete(virtio_pci_dev_t *dev)
+{
+    uint8_t status;
+
+    if (!dev)
+        return VIRTIO_PCI_ERR;
+    status = common_read8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS);
+    common_write8(dev, VIRTIO_PCI_COMMON_DEVICE_STATUS,
+                  (uint8_t)(status | VIRTIO_STATUS_DRIVER_OK));
     fence_full();
-
     ack_interrupt(dev);
     return VIRTIO_PCI_OK;
 }
 
+int virtio_pci_init(virtio_pci_dev_t *dev, uint32_t accept_lo,
+                    uint32_t accept_hi)
+{
+    if (virtio_pci_init_begin(dev, accept_lo, accept_hi) != VIRTIO_PCI_OK)
+        return VIRTIO_PCI_ERR;
+    if (virtio_pci_setup_queue(dev, 0, &dev->queue) != VIRTIO_PCI_OK)
+        return VIRTIO_PCI_ERR;
+    return virtio_pci_init_complete(dev);
+}
+
 void virtio_pci_add_avail(virtio_pci_dev_t *dev, uint16_t head)
 {
-    virtio_queue_t *q = &dev->queue;
-    uint16_t idx = *q->avail_idx;
+    virtio_queue_add_avail(&dev->queue, head);
+}
 
-    q->avail_ring[idx % q->size] = head;
-    /* Ring entry visible before the index that publishes it. */
-    fence_full();
-    *q->avail_idx = (uint16_t)(idx + 1);
-    /* Index visible before the notification. */
+void virtio_pci_notify_queue(virtio_pci_dev_t *dev, virtio_queue_t *q)
+{
+    volatile uint32_t *notify =
+        (volatile uint32_t *)(dev->notify +
+                              (uintptr_t)q->notify_off *
+                                  dev->notify_multiplier);
+
+    *notify = q->index;
     fence_full();
 }
 
 void virtio_pci_notify(virtio_pci_dev_t *dev)
 {
-    volatile uint32_t *notify =
-        (volatile uint32_t *)(dev->notify +
-                              (uintptr_t)dev->queue_notify_off *
-                                  dev->notify_multiplier);
+    virtio_pci_notify_queue(dev, &dev->queue);
+}
 
-    *notify = 0; /* the value is the index of the queue: queue 0 */
-    fence_full();
+void virtio_pci_ack_interrupt(virtio_pci_dev_t *dev)
+{
+    ack_interrupt(dev);
+}
+
+uint8_t virtio_pci_config_read8(virtio_pci_dev_t *dev, uint32_t off)
+{
+    if (!dev || !dev->device_cfg)
+        return 0;
+    return *(volatile uint8_t *)(dev->device_cfg + off);
+}
+
+uint16_t virtio_pci_config_read16(virtio_pci_dev_t *dev, uint32_t off)
+{
+    if (!dev || !dev->device_cfg)
+        return 0;
+    return *(volatile uint16_t *)(dev->device_cfg + off);
+}
+
+uint32_t virtio_pci_config_read32(virtio_pci_dev_t *dev, uint32_t off)
+{
+    if (!dev || !dev->device_cfg)
+        return 0;
+    return *(volatile uint32_t *)(dev->device_cfg + off);
 }
 
 int virtio_pci_wait_used(virtio_pci_dev_t *dev, uint32_t poll_limit,
                         uint32_t *id_out, uint32_t *len_out)
 {
-    virtio_queue_t *q = &dev->queue;
-
     for (uint32_t i = 0; i < poll_limit; i++)
     {
-        if (*q->used_idx != q->last_used)
+        if (virtio_queue_pop_used(&dev->queue, id_out, len_out))
         {
-            virtio_used_elem_t elem;
-
-            /* Read fence: the used element is only valid after the index
-             * change has been observed. */
-            fence_full();
-            elem = q->used_ring[q->last_used % q->size];
-            q->last_used++;
-
             ack_interrupt(dev);
-            if (id_out)
-                *id_out = elem.id;
-            if (len_out)
-                *len_out = elem.len;
             return 0;
         }
         cpu_relax();
@@ -513,3 +554,4 @@ int virtio_pci_wait_used(virtio_pci_dev_t *dev, uint32_t poll_limit,
 
     return -1;
 }
+

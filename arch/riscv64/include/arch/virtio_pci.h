@@ -40,7 +40,9 @@
 #define VIRTIO_PCI_VENDOR_ID 0x1af4u
 
 /* Modern PCI device ids are 0x1040 + the virtio device id; transitional
- * (legacy-compatible) devices use 0x1000 + the virtio device id. */
+ * (legacy-compatible) devices use the legacy numbering 0x1000 + (id - 1)
+ * (0x1000 is net, 0x1001 block, ...).  Both are accepted when the modern
+ * capability list is present. */
 #define VIRTIO_PCI_MODERN_ID_BASE       0x1040u
 #define VIRTIO_PCI_TRANSITIONAL_ID_BASE 0x1000u
 
@@ -126,6 +128,32 @@ typedef struct virtio_pci_dev
  * missing or unusable (e.g. a pure legacy device).
  */
 int virtio_pci_probe(uint16_t virtio_id, virtio_pci_dev_t *out);
+
+/*
+ * Multi-queue form of the handshake, mirroring the virtio-mmio split:
+ *
+ *   virtio_pci_init_begin()      reset, features, FEATURES_OK
+ *   virtio_pci_setup_queue()     once per queue (rings + enable)
+ *   virtio_pci_init_complete()   DRIVER_OK
+ *
+ * virtio_pci_init() is begin + setup_queue(0, &dev->queue) + complete.
+ */
+int virtio_pci_init_begin(virtio_pci_dev_t *dev, uint32_t accept_lo,
+                         uint32_t accept_hi);
+int virtio_pci_setup_queue(virtio_pci_dev_t *dev, uint16_t index,
+                          virtio_queue_t *q);
+int virtio_pci_init_complete(virtio_pci_dev_t *dev);
+
+/* Notify the device about @q (QueueNotify value is the queue index). */
+void virtio_pci_notify_queue(virtio_pci_dev_t *dev, virtio_queue_t *q);
+
+/* Read and clear the ISR status byte. */
+void virtio_pci_ack_interrupt(virtio_pci_dev_t *dev);
+
+/* Device-specific configuration space (DEVICE_CFG), 0 when absent. */
+uint8_t virtio_pci_config_read8(virtio_pci_dev_t *dev, uint32_t off);
+uint16_t virtio_pci_config_read16(virtio_pci_dev_t *dev, uint32_t off);
+uint32_t virtio_pci_config_read32(virtio_pci_dev_t *dev, uint32_t off);
 
 /*
  * virtio_pci_init - Reset, negotiate features and set up queue 0

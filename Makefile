@@ -140,8 +140,18 @@ ARCH_OBJS = \
 	arch/riscv64/drivers/virtio_blk.o \
 	arch/riscv64/drivers/virtio_pci.o \
 	arch/riscv64/drivers/virtio_gpu.o \
+	arch/riscv64/drivers/virtio_net.o \
 	arch/riscv64/drivers/pci.o
 endif
+
+# Generic network stack: Ethernet/ARP/IPv4/ICMP.  Arch-independent, shared
+# by both kernel builds and compiled directly by the host test suite.
+NET_OBJS = \
+	kernel/net/net.o \
+	kernel/net/ethernet.o \
+	kernel/net/arp.o \
+	kernel/net/ipv4.o \
+	kernel/net/icmp.o
 
 # Generic kernel objects (source-relative).  The generic kernel is
 # i386-coupled today, so the riscv64 build keeps its own list below.
@@ -188,7 +198,8 @@ KERNEL_OBJS = \
 	kernel/fs/boot_selftest.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
-	libc/src/syscall.o
+	libc/src/syscall.o \
+	$(NET_OBJS)
 else
 # riscv64: generic kernel core plus the object manager, the VFS/fd layer
 # the two filesystems and the riscv64 ELF64 loader.
@@ -230,7 +241,8 @@ KERNEL_OBJS = \
 	kernel/fs/boot_selftest.o \
 	arch/riscv64/kernel/elf64.o \
 	libc/src/string.o \
-	libc/src/stdlib.o
+	libc/src/stdlib.o \
+	$(NET_OBJS)
 endif
 
 OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)

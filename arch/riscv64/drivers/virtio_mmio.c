@@ -85,12 +85,12 @@ int virtio_mmio_probe(virtio_mmio_t *dev, uint64_t phys)
     return VIRTIO_MMIO_OK;
 }
 
-/* Pick a bounded power-of-two queue size and program QueueNum. */
-static int setup_queue_num(virtio_mmio_t *dev, uint32_t *num_out)
+/* Pick a bounded power-of-two queue size and program QueueNum for @index. */
+static int setup_queue_num(virtio_mmio_t *dev, uint16_t index, uint32_t *num_out)
 {
     uint32_t num_max, num;
 
-    mmio_write(dev, VIRTIO_MMIO_QUEUE_SEL, 0);
+    mmio_write(dev, VIRTIO_MMIO_QUEUE_SEL, index);
     num_max = mmio_read(dev, VIRTIO_MMIO_QUEUE_NUM_MAX);
     if (num_max == 0)
         return -1;
@@ -127,14 +127,14 @@ static void queue_bind(virtio_queue_t *q, uint16_t size, uint64_t desc_pa,
     q->last_used = 0;
 }
 
-/* Modern queue 0: three separately addressed rings + QueueReady. */
-static int setup_queue_modern(virtio_mmio_t *dev)
+/* Modern queue @index: three separately addressed rings + QueueReady. */
+static int setup_queue_modern(virtio_mmio_t *dev, uint16_t index,
+                              virtio_queue_t *q)
 {
-    virtio_queue_t *q = &dev->queue;
     uint64_t desc_pa, avail_pa, used_pa;
     uint32_t num;
 
-    if (setup_queue_num(dev, &num) != 0)
+    if (setup_queue_num(dev, index, &num) != 0)
         return -1;
 
     /*
@@ -161,6 +161,7 @@ static int setup_queue_modern(virtio_mmio_t *dev)
     memset(DIRECT_MAP(avail_pa), 0, 4096);
     memset(DIRECT_MAP(used_pa), 0, 4096);
     queue_bind(q, (uint16_t)num, desc_pa, avail_pa, used_pa);
+    q->index = index;
 
     mmio_write64(dev, VIRTIO_MMIO_QUEUE_DESC_LOW, VIRTIO_MMIO_QUEUE_DESC_HIGH,
                  q->desc_pa);
@@ -177,22 +178,22 @@ static int setup_queue_modern(virtio_mmio_t *dev)
 }
 
 /*
- * Legacy queue 0: all three rings in one contiguous, page-aligned region
- * addressed by QueuePFN (physical address / GuestPageSize).  With
+ * Legacy queue @index: all three rings in one contiguous, page-aligned
+ * region addressed by QueuePFN (physical address / GuestPageSize).  With
  * QueueAlign = 4096 and 64 descriptors:
  *   [0]     descriptor table  (64 * 16 = 1024 B)
  *   [1024]  available ring    (4 + 2 * 64 = 132 B)
  *   [4096]  used ring         (4 + 8 * 64 = 516 B)
  * so two contiguous PMM frames are enough and the used ring is page
- * aligned as QueueAlign requires.
+ * aligned as QueueAlign requires.  Each queue gets its own region.
  */
-static int setup_queue_legacy(virtio_mmio_t *dev)
+static int setup_queue_legacy(virtio_mmio_t *dev, uint16_t index,
+                              virtio_queue_t *q)
 {
-    virtio_queue_t *q = &dev->queue;
     uint64_t base;
     uint32_t num;
 
-    if (setup_queue_num(dev, &num) != 0)
+    if (setup_queue_num(dev, index, &num) != 0)
         return -1;
 
     mmio_write(dev, VIRTIO_MMIO_GUEST_PAGE_SIZE, 4096);
@@ -203,6 +204,7 @@ static int setup_queue_legacy(virtio_mmio_t *dev)
     memset(DIRECT_MAP(base), 0, 2 * 4096);
 
     queue_bind(q, (uint16_t)num, base, base + num * 16, base + 4096);
+    q->index = index;
 
     fence_full();
     mmio_write(dev, VIRTIO_MMIO_QUEUE_PFN, (uint32_t)(base >> 12));
@@ -231,8 +233,8 @@ static uint32_t handshake_start(virtio_mmio_t *dev)
     return status;
 }
 
-static int init_modern(virtio_mmio_t *dev, uint32_t accept_lo,
-                       uint32_t accept_hi)
+static int begin_modern(virtio_mmio_t *dev, uint32_t accept_lo,
+                        uint32_t accept_hi)
 {
     uint32_t dev_lo, dev_hi, status = handshake_start(dev);
 
@@ -271,24 +273,14 @@ static int init_modern(virtio_mmio_t *dev, uint32_t accept_lo,
         return VIRTIO_MMIO_ERR;
     }
 
-    if (setup_queue_modern(dev) != 0)
-    {
-        console_puts("[--] virtio: queue setup failed\n");
-        mmio_write(dev, VIRTIO_MMIO_STATUS, status | VIRTIO_STATUS_FAILED);
-        return VIRTIO_MMIO_ERR;
-    }
-
-    status |= VIRTIO_STATUS_DRIVER_OK;
-    mmio_write(dev, VIRTIO_MMIO_STATUS, status);
-    fence_full();
-
-    ack_interrupt(dev);
     return VIRTIO_MMIO_OK;
 }
 
-static int init_legacy(virtio_mmio_t *dev, uint32_t accept_lo)
+static int begin_legacy(virtio_mmio_t *dev, uint32_t accept_lo)
 {
-    uint32_t host_features, status = handshake_start(dev);
+    uint32_t host_features;
+
+    (void)handshake_start(dev);
 
     /* Legacy has one 32-bit feature word and no FEATURES_OK step. */
     host_features = mmio_read(dev, VIRTIO_MMIO_DEVICE_FEATURES);
@@ -296,31 +288,18 @@ static int init_legacy(virtio_mmio_t *dev, uint32_t accept_lo)
     dev->features_hi = 0;
     mmio_write(dev, VIRTIO_MMIO_DRIVER_FEATURES, dev->features_lo);
     fence_full();
-
-    if (setup_queue_legacy(dev) != 0)
-    {
-        console_puts("[--] virtio: legacy queue setup failed\n");
-        mmio_write(dev, VIRTIO_MMIO_STATUS, status | VIRTIO_STATUS_FAILED);
-        return VIRTIO_MMIO_ERR;
-    }
-
-    status |= VIRTIO_STATUS_DRIVER_OK;
-    mmio_write(dev, VIRTIO_MMIO_STATUS, status);
-    fence_full();
-
-    ack_interrupt(dev);
     return VIRTIO_MMIO_OK;
 }
 
-int virtio_mmio_init(virtio_mmio_t *dev, uint32_t accept_lo,
-                     uint32_t accept_hi)
+int virtio_mmio_init_begin(virtio_mmio_t *dev, uint32_t accept_lo,
+                          uint32_t accept_hi)
 {
     if (!dev)
         return VIRTIO_MMIO_ERR;
     if (dev->version == 2)
-        return init_modern(dev, accept_lo, accept_hi);
+        return begin_modern(dev, accept_lo, accept_hi);
     if (dev->version == 1)
-        return init_legacy(dev, accept_lo);
+        return begin_legacy(dev, accept_lo);
 
     console_puts("[--] virtio: unsupported mmio version ");
     console_putdec64(dev->version);
@@ -330,48 +309,84 @@ int virtio_mmio_init(virtio_mmio_t *dev, uint32_t accept_lo,
     return VIRTIO_MMIO_ERR;
 }
 
+int virtio_mmio_setup_queue(virtio_mmio_t *dev, uint16_t index,
+                            virtio_queue_t *q)
+{
+    int rc;
+
+    if (!dev || !q)
+        return -1;
+
+    if (dev->version == 2)
+        rc = setup_queue_modern(dev, index, q);
+    else if (dev->version == 1)
+        rc = setup_queue_legacy(dev, index, q);
+    else
+        rc = -1;
+
+    if (rc != 0)
+    {
+        console_puts("[--] virtio: queue ");
+        console_putdec64(index);
+        console_puts(" setup failed\n");
+        mmio_write(dev, VIRTIO_MMIO_STATUS,
+                   mmio_read(dev, VIRTIO_MMIO_STATUS) | VIRTIO_STATUS_FAILED);
+    }
+    return rc;
+}
+
+int virtio_mmio_init_complete(virtio_mmio_t *dev)
+{
+    uint32_t status;
+
+    if (!dev)
+        return VIRTIO_MMIO_ERR;
+
+    status = mmio_read(dev, VIRTIO_MMIO_STATUS);
+    mmio_write(dev, VIRTIO_MMIO_STATUS, status | VIRTIO_STATUS_DRIVER_OK);
+    fence_full();
+    ack_interrupt(dev);
+    return VIRTIO_MMIO_OK;
+}
+
+int virtio_mmio_init(virtio_mmio_t *dev, uint32_t accept_lo,
+                     uint32_t accept_hi)
+{
+    if (virtio_mmio_init_begin(dev, accept_lo, accept_hi) != VIRTIO_MMIO_OK)
+        return VIRTIO_MMIO_ERR;
+    if (virtio_mmio_setup_queue(dev, 0, &dev->queue) != 0)
+        return VIRTIO_MMIO_ERR;
+    return virtio_mmio_init_complete(dev);
+}
+
 void virtio_mmio_add_avail(virtio_mmio_t *dev, uint16_t head)
 {
-    virtio_queue_t *q = &dev->queue;
-    uint16_t idx = *q->avail_idx;
+    virtio_queue_add_avail(&dev->queue, head);
+}
 
-    q->avail_ring[idx % q->size] = head;
-    /* Ring entry visible before the index that publishes it. */
-    fence_full();
-    *q->avail_idx = (uint16_t)(idx + 1);
-    /* Index visible before QueueNotify. */
-    fence_full();
+void virtio_mmio_notify_queue(virtio_mmio_t *dev, uint16_t index)
+{
+    mmio_write(dev, VIRTIO_MMIO_QUEUE_NOTIFY, index);
 }
 
 void virtio_mmio_notify(virtio_mmio_t *dev)
 {
-    mmio_write(dev, VIRTIO_MMIO_QUEUE_NOTIFY, 0);
+    virtio_mmio_notify_queue(dev, 0);
+}
+
+void virtio_mmio_ack_interrupt(virtio_mmio_t *dev)
+{
+    ack_interrupt(dev);
 }
 
 int virtio_mmio_wait_used(virtio_mmio_t *dev, uint32_t poll_limit,
                          uint32_t *id_out, uint32_t *len_out)
 {
-    virtio_queue_t *q = &dev->queue;
-
     for (uint32_t i = 0; i < poll_limit; i++)
     {
-        if (*q->used_idx != q->last_used)
+        if (virtio_queue_pop_used(&dev->queue, id_out, len_out))
         {
-            virtio_used_elem_t elem;
-            uint16_t slot;
-
-            /* Read fence: the used element is only valid after the index
-             * change has been observed. */
-            fence_full();
-            slot = (uint16_t)(q->last_used % q->size);
-            elem = q->used_ring[slot];
-            q->last_used++;
-
             ack_interrupt(dev);
-            if (id_out)
-                *id_out = elem.id;
-            if (len_out)
-                *len_out = elem.len;
             return 0;
         }
         cpu_relax();

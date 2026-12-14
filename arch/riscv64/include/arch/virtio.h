@@ -97,6 +97,8 @@ typedef struct virtio_used_elem
 typedef struct virtio_queue
 {
     uint16_t size;                   /* number of descriptors */
+    uint16_t index;                  /* queue index the device knows it by */
+    uint16_t notify_off;             /* PCI: queue_notify_off * multiplier */
     virtio_desc_t *desc;             /* descriptor table */
     volatile uint16_t *avail_flags;
     volatile uint16_t *avail_idx;
@@ -110,6 +112,53 @@ typedef struct virtio_queue
     uint64_t avail_pa;
     uint64_t used_pa;
 } virtio_queue_t;
+
+/*
+ * Full read/write fence separating normal-memory ring updates from the
+ * device's view of them.  `fence rw, rw` is the conservative form the
+ * virtio split-queue publish/observe points require.
+ */
+static inline void virtio_fence(void)
+{
+    asm volatile("fence rw, rw" ::: "memory");
+}
+
+/*
+ * Publish descriptor-chain head @head on the available ring: the ring
+ * entry must be visible before the index that advertises it, and the
+ * index before the notification the caller sends afterwards.
+ */
+static inline void virtio_queue_add_avail(virtio_queue_t *q, uint16_t head)
+{
+    uint16_t idx = *q->avail_idx;
+
+    q->avail_ring[idx % q->size] = head;
+    virtio_fence();
+    *q->avail_idx = (uint16_t)(idx + 1);
+    virtio_fence();
+}
+
+/*
+ * Pop one used entry if the device published one.  Returns 1 with
+ * *id_out / *len_out filled (the read fence runs after the index change
+ * is observed), 0 when there is nothing new.
+ */
+static inline int virtio_queue_pop_used(virtio_queue_t *q, uint32_t *id_out,
+                                        uint32_t *len_out)
+{
+    if (*q->used_idx == q->last_used)
+        return 0;
+
+    virtio_fence();
+    virtio_used_elem_t elem = q->used_ring[q->last_used % q->size];
+    q->last_used++;
+
+    if (id_out)
+        *id_out = elem.id;
+    if (len_out)
+        *len_out = elem.len;
+    return 1;
+}
 
 typedef struct virtio_mmio_dev
 {
@@ -157,6 +206,29 @@ int virtio_mmio_probe(virtio_mmio_t *dev, uint64_t phys);
  */
 int virtio_mmio_init(virtio_mmio_t *dev, uint32_t accept_lo,
                      uint32_t accept_hi);
+
+/*
+ * Multi-queue form of the handshake, for drivers that own more than one
+ * virtqueue (virtio-net has RX and TX).  The sequence is
+ *
+ *   virtio_mmio_init_begin()      reset, features, FEATURES_OK
+ *   virtio_mmio_setup_queue()     once per queue, with its own rings
+ *   virtio_mmio_init_complete()    DRIVER_OK
+ *
+ * virtio_mmio_init() is exactly begin + setup_queue(0, &dev->queue) +
+ * complete.
+ */
+int virtio_mmio_init_begin(virtio_mmio_t *dev, uint32_t accept_lo,
+                          uint32_t accept_hi);
+int virtio_mmio_setup_queue(virtio_mmio_t *dev, uint16_t index,
+                           virtio_queue_t *q);
+int virtio_mmio_init_complete(virtio_mmio_t *dev);
+
+/* Write QueueNotify for @index. */
+void virtio_mmio_notify_queue(virtio_mmio_t *dev, uint16_t index);
+
+/* Acknowledge the device interrupt (InterruptStatus -> InterruptACK). */
+void virtio_mmio_ack_interrupt(virtio_mmio_t *dev);
 
 /*
  * Add @head to the available ring, publishing it with the two fences the
