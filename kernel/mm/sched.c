@@ -51,7 +51,14 @@ static sched_task_t *sleep_head;
  * @wake_tick deadline field and are protected by sched_state_lock.
  */
 static sched_task_t *timeout_head;
+/*
+ * Two views of the same tick stream.  @system_ticks is the low 32 bits
+ * used by the deadline arithmetic (wake_tick is compared as a signed
+ * 32-bit difference, so it wraps correctly).  @monotonic_ticks never
+ * wraps and is what sched_get_ticks() reports to timekeeping.
+ */
 static volatile uint32_t system_ticks;
+static volatile uint64_t monotonic_ticks;
 static uint32_t next_pid = 1;
 static uint32_t next_cpu_rr;
 
@@ -745,6 +752,7 @@ void sched_tick(void)
 
     const uint32_t now =
         __atomic_add_fetch(&system_ticks, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&monotonic_ticks, 1, __ATOMIC_RELAXED);
 
     uint32_t flags;
     spin_lock_irqsave(&sched_state_lock, &flags);
@@ -979,7 +987,7 @@ void sched_sleep(uint32_t ticks)
 
 uint64_t sched_get_ticks(void)
 {
-    return __atomic_load_n(&system_ticks, __ATOMIC_RELAXED);
+    return __atomic_load_n(&monotonic_ticks, __ATOMIC_RELAXED);
 }
 
 sched_task_t *sched_get_current(void)

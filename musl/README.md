@@ -90,14 +90,16 @@ Mapped (MUPIX number):
 | dup3 | 46 dup3 | sched_yield | 3 yield |
 | pipe2 | 47 pipe2 | unlink | 21 unlink |
 | brk | 38 brk | mkdir | 22 mkdir |
+| clock_gettime | 65 clock_gettime | clock_getres | 66 clock_getres |
+| clock_nanosleep | 69 clock_nanosleep | gettimeofday | 67 gettimeofday |
+| nanosleep | 68 nanosleep | | |
 
 Stubbed with `-ENOSYS` (the full list is in `syscalls.mupix`):
-rt_sigaction/rt_sigprocmask/rt_sigreturn/..., clock_gettime,
-clock_nanosleep, ioctl, madvise, mremap, statx/newfstatat, poll/ppoll,
-wait4, kill/tkill/tgkill, set_robust_list, prlimit64, umask,
-getrusage, sched_getaffinity, membarrier, rseq, readv/writev (emulated,
-see below), preadv/pwritev, and the Linux-only misc interfaces (sockets,
-SysV IPC, epoll, inotify, fanotify, ptrace, mount, ...).
+rt_sigaction/rt_sigprocmask/rt_sigreturn/..., ioctl, madvise, mremap,
+statx/newfstatat, poll/ppoll, wait4, kill/tkill/tgkill, set_robust_list,
+prlimit64, umask, getrusage, sched_getaffinity, membarrier, rseq,
+readv/writev (emulated, see below), preadv/pwritev, and the Linux-only misc
+interfaces (sockets, SysV IPC, epoll, inotify, fanotify, ptrace, mount, ...).
 
 Notes on the important ones:
 
@@ -147,6 +149,7 @@ musl's tree is only touched through `musl/patches/`:
 | `printf.c` | `printf` (integers, strings, floats), `malloc`/`free` (mallocng over `mmap`), thread-local storage, `errno` + `%m` |
 | `fileio.c` | `open`/`read`/`close` through the VFS (`fileio hello.txt`) |
 | `pthreads.c` | 4 pthreads: mutex counter, condvar handshake/broadcast, join, per-thread TLS |
+| `clocktime.c` | `clock_gettime` (monotonic + realtime) and a 100 ms `nanosleep`, checking the measured monotonic delta |
 
 ## Limits
 
@@ -154,15 +157,17 @@ musl's tree is only touched through `musl/patches/`:
 * pthreads work (create/join, mutexes, condition variables), but there
   are no signals (`pthread_kill`, cancellation through signals and
   `sigwait` cannot work) and no `fork`+`wait` (wait4 is stubbed; `fork`
-  itself is mapped).  Timed waits (`pthread_cond_timedwait`) need
-  `clock_gettime`, which is stubbed.
+  itself is mapped).  Timed waits (`pthread_cond_timedwait`) now have
+  `clock_gettime`; their resolution is the 100 Hz scheduler tick.
 * Robust mutexes have no owner-death cleanup (`set_robust_list` stubbed).
 * `stat`/`fstat` only translate the fields MUPIX has; timestamps, uid/gid,
   device numbers are zero.
 * `fileio` and friends can only open paths, not a directory fd:
   `openat` supports `AT_FDCWD` only, exactly like `open`.
 * `readv` reads the first segment only (a short read is legal).
-* No `clock_gettime`: `time()`, `sleep()` and timers fail with `ENOSYS`.
+* Clock resolution is one 100 Hz tick (10 ms) on i386 and the platform
+  counter period on riscv64 (100 ns on QEMU); `CLOCK_REALTIME` is anchored
+  to the boot RTC (or the Unix epoch when there is none), see `sdk/ABI.md`.
 * `printf` floating point works, which is why the port builds a compiler
   runtime; any other `long double` math pulls in more of it as the link
   demands.

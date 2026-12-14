@@ -8,6 +8,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 #include <unistd.h>
 
 /* struct mupix_stat: five uint32_t, in this order, in kernel/fd.h and in
@@ -40,6 +41,22 @@ _Static_assert(ACCESS_READ == (1u << 0), "ACCESS_READ");
 _Static_assert(ACCESS_WRITE == (1u << 1), "ACCESS_WRITE");
 _Static_assert(ACCESS_EXECUTE == (1u << 2), "ACCESS_EXECUTE");
 _Static_assert(ACCESS_DELETE == (1u << 3), "ACCESS_DELETE");
+
+/* Time argument structs: two int64 fields on BOTH arches (the LP64 Linux
+ * layout, unlike i386 Linux's 32-bit long).  sdk/ABI.md 11.5. */
+_Static_assert(sizeof(struct timespec) == 16, "struct timespec size");
+_Static_assert(__builtin_offsetof(struct timespec, tv_sec) == 0, "timespec.tv_sec");
+_Static_assert(__builtin_offsetof(struct timespec, tv_nsec) == 8, "timespec.tv_nsec");
+_Static_assert(sizeof(struct timeval) == 16, "struct timeval size");
+_Static_assert(__builtin_offsetof(struct timeval, tv_sec) == 0, "timeval.tv_sec");
+_Static_assert(__builtin_offsetof(struct timeval, tv_usec) == 8, "timeval.tv_usec");
+
+/* Clock ids the kernel serves, and the clock_nanosleep flag. */
+_Static_assert(CLOCK_REALTIME == 0, "CLOCK_REALTIME");
+_Static_assert(CLOCK_MONOTONIC == 1, "CLOCK_MONOTONIC");
+_Static_assert(CLOCK_MONOTONIC_RAW == 4, "CLOCK_MONOTONIC_RAW");
+_Static_assert(CLOCK_BOOTTIME == 7, "CLOCK_BOOTTIME");
+_Static_assert(TIMER_ABSTIME == 1, "TIMER_ABSTIME");
 
 /* The word size the IPC message payload is measured in. */
 #if defined(__i386__)

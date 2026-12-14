@@ -193,6 +193,29 @@
  */
 #define SYS_FUTEX          63
 #define SYS_SET_TID_ADDRESS 64
+/*
+ * POSIX time (kernel/time/timekeeper.c, kernel/include/kernel/time.h):
+ *   65 clock_gettime(clockid, struct mupix_timespec *tp)      -> 0 or -errno
+ *   66 clock_getres(clockid, struct mupix_timespec *tp)       -> 0 or -errno
+ *   67 gettimeofday(struct mupix_timeval *tv, void *tz)       -> 0 or -errno
+ *   68 nanosleep(const struct mupix_timespec *req,
+ *              struct mupix_timespec *rem)                    -> 0 or -errno
+ *   69 clock_nanosleep(clockid, flags,
+ *                    const struct mupix_timespec *req,
+ *                    struct mupix_timespec *rem)              -> 0 or -errno
+ *
+ * struct mupix_timespec { int64_t sec; int64_t nsec; } and struct
+ * mupix_timeval { int64_t sec; int64_t usec; } are 16 bytes on BOTH arches
+ * (the LP64 Linux layout, like the futex timeout).  Clock ids:
+ * CLOCK_REALTIME 0, CLOCK_MONOTONIC 1, CLOCK_MONOTONIC_RAW 4,
+ * CLOCK_BOOTTIME 7; any other id is -EINVAL.  TIMER_ABSTIME (1) makes
+ * clock_nanosleep's request an absolute time on its clock.  See sdk/ABI.md.
+ */
+#define SYS_CLOCK_GETTIME   65
+#define SYS_CLOCK_GETRES    66
+#define SYS_GETTIMEOFDAY    67
+#define SYS_NANOSLEEP       68
+#define SYS_CLOCK_NANOSLEEP 69
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)

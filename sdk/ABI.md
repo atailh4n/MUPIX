@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.10** (see `sdk/VERSION`)
+**ABI version: 0.11** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -48,8 +48,8 @@ convention (`arch/i386/kernel/syscall.c`, `arch/riscv64/kernel/trap.c`).
   | result | `eax` |
 
 * All six argument registers are part of the ABI. `send` and `call` use all
-  six (the last argument travels in `ebp`), `reply` uses four, everything
-  else uses at most three.
+  six (the last argument travels in `ebp`), `clone` uses five,
+  `clock_nanosleep` and `reply` four, everything else at most three.
 * The kernel saves and restores the general registers around the call
   (`popad`); only `eax` is changed by the ABI.
 
@@ -275,6 +275,11 @@ libc keeps its `< 0` tests.
 | 62 | `getcpu` | `getcpu` | — | CPU index | — |
 | 63 | `futex` | *(no wrapper)* | uaddr, op, val, timeout, uaddr2, val3 | op-specific (0, woken count) | `-errno` |
 | 64 | `set_tid_address` | *(no wrapper)* | `int *tidptr` | thread id | `-errno` |
+| 65 | `clock_gettime` | `clock_gettime` | clockid, `struct mupix_timespec *` | `0` | `-errno` |
+| 66 | `clock_getres` | `clock_getres` | clockid, `struct mupix_timespec *` (may be NULL) | `0` | `-errno` |
+| 67 | `gettimeofday` | `gettimeofday` | `struct mupix_timeval *tv`, `void *tz` | `0` | `-errno` |
+| 68 | `nanosleep` | `nanosleep` | `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
+| 69 | `clock_nanosleep` | `clock_nanosleep` | clockid, flags, `const struct mupix_timespec *req`, `struct mupix_timespec *rem` | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -446,7 +451,7 @@ which routes `open()` through `openat()`.
 
 **54 `uname(buf)`** fills the caller's `struct mupix_utsname` (section
 11.3) with static values: `sysname` "MUPIX", `nodename` "mupix",
-`release` "0.10", `version` "MUPIX kernel 0.10", `machine` the architecture
+`release` "0.11", `version` "MUPIX kernel 0.11", `machine` the architecture
 name (`i386` or `riscv64`) and an empty `domainname`. The whole 390-byte
 struct is written (padding is zero) and the buffer must be writable;
 otherwise `-EFAULT`. Added for the musl port, whose `uname()` uses it.
@@ -555,14 +560,60 @@ implemented: a process that dies holding a futex lock leaves it locked.
 The timeout is `NULL` or a pointer to `struct futex_timespec` (section
 11.4). For `FUTEX_WAIT` it is a relative duration; for `FUTEX_WAIT_BITSET`
 it is an absolute deadline on the monotonic 100 Hz scheduler tick clock
-(`AT_CLKTCK`), not `CLOCK_REALTIME` -- MUPIX has no wall clock. A
-zero-length relative timeout returns `-ETIMEDOUT` immediately.
+(`AT_CLKTCK`), not `CLOCK_REALTIME` (a futex timeout ignores the
+`FUTEX_CLOCK_REALTIME` flag). A zero-length relative timeout returns
+`-ETIMEDOUT` immediately.
 
 **64 `set_tid_address(tidptr)`** stores `tidptr` as the calling thread's
 `clear_child_tid` word (NULL clears it) and returns the caller's tid. At
 thread exit or `exec` the kernel writes 0 there and wakes its futex
 waiters, exactly the `CLONE_CHILD_CLEARTID` protocol. An invalid writable
 pointer is `-EFAULT`.
+
+**65 `clock_gettime(clockid, tp)`** writes the time of `tp` as a
+`struct mupix_timespec` (section 11.5). Supported clock ids: `CLOCK_REALTIME`
+(0), `CLOCK_MONOTONIC` (1), `CLOCK_MONOTONIC_RAW` (4) and `CLOCK_BOOTTIME`
+(7) -- the last two are aliases of `CLOCK_MONOTONIC` on MUPIX. Anything
+else is `-EINVAL`; a NULL or non-writable `tp` is `-EFAULT`.
+
+**66 `clock_getres(clockid, tp)`** writes the clock resolution: one 100 Hz
+tick (10 ms) on i386, the platform counter period on riscv64 (100 ns on
+QEMU virt). A NULL `tp` is accepted (POSIX); an unknown clock id is
+`-EINVAL`.
+
+**67 `gettimeofday(tv, tz)`** writes `CLOCK_REALTIME` as a
+`struct mupix_timeval`. `tz` is obsolete: only NULL is accepted, anything
+else is `-EINVAL`. A NULL or non-writable `tv` is `-EFAULT`.
+
+**68 `nanosleep(req, rem)`** sleeps for `req`, rounded UP to whole ticks
+(a request shorter than 10 ms sleeps 10 ms, not 0). A negative field or
+`nsec >= 1e9` is `-EINVAL`, as is a request above `INT32_MAX` ticks
+(~248 days, the scheduler's deadline range). A bad `req`/`rem` pointer is
+`-EFAULT`. Sleeps are not interruptible yet (no signals), so the call always
+completes and `rem`, when non-NULL, receives `{0, 0}`.
+
+**69 `clock_nanosleep(clockid, flags, req, rem)`** accepts `CLOCK_REALTIME`
+and `CLOCK_MONOTONIC` only. With `TIMER_ABSTIME` (1) in `flags`, `req` is an
+absolute time on that clock and the call returns immediately when it has
+already passed (the remainder argument is unused); otherwise it behaves
+like `nanosleep`. Flags other than `TIMER_ABSTIME` are `-EINVAL`.
+
+#### Timekeeping semantics
+
+* **Monotonic origin** is boot: `CLOCK_MONOTONIC` is `ticks * 10 ms` plus,
+  on riscv64, the fraction of the current tick from `rdtime`. It never goes
+  backwards; it does not count time spent powered off.
+* **Realtime anchor**: the RTC is read once at boot (i386 CMOS at ports
+  0x70/0x71, riscv64 a `google,goldfish-rtc` device-tree node when present)
+  and `CLOCK_REALTIME = rtc + (monotonic - monotonic_at_boot)`. It therefore
+  advances with the monotonic clock and does not follow later RTC drift;
+  there is no `clock_settime`. With no usable RTC realtime starts at the
+  Unix epoch (0) plus monotonic time -- consistent, but not wall-clock
+  time. QEMU reports UTC, and MUPIX has no timezones.
+* **Resolution**: one tick (10 ms) on i386, the counter period (100 ns on
+  QEMU virt) on riscv64.
+* Sleep granularity is one tick: a task is woken by the timer interrupt,
+  so a sleep may overrun its request by up to one tick.
 
 ---
 
@@ -1150,6 +1201,27 @@ not i386 Linux's 32-bit `long` form). `nsec` must be in `[0, 1e9)`;
 sub-tick values are rounded up to one 100 Hz tick. See syscall 63 above
 for relative vs absolute semantics.
 
+### 11.5 `struct mupix_timespec` / `struct mupix_timeval` (time syscalls)
+
+Defined in `kernel/include/kernel/time.h` and mirrored in
+`libc/include/time.h`:
+
+```c
+struct mupix_timespec { int64_t sec; int64_t nsec; };
+struct mupix_timeval  { int64_t sec; int64_t usec; };
+```
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `sec` / `tv_sec` | 0 | 8 |
+| `nsec` / `usec` (`tv_nsec`/`tv_usec`) | 8 | 8 |
+| **total** | | **16** (alignment 4 on i386, 8 on riscv64) |
+
+The same 16-byte two-int64 layout as `struct futex_timespec` (11.4) on both
+architectures. `libc/include/time.h` names them `struct timespec` and
+`struct timeval` for POSIX source compatibility; the fields are
+`tv_sec`/`tv_nsec` and `tv_sec`/`tv_usec`.
+
 Other kernel structures (task descriptors, inodes, object headers) are
 internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and
 may change at any time.
@@ -1160,10 +1232,13 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..64 and their argument order; number 0 is invalid;
+* Syscall numbers 1..69 and their argument order; number 0 is invalid;
   numbering is append-only.  The thread/futex additions 59..64 (`clone`,
-  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`) follow the
-  same rule but are EXPERIMENTAL until the thread ABI settles.
+  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`) and the
+  time additions 65..69 follow the same rule but are EXPERIMENTAL until
+  their ABIs settle.
+* The 16-byte two-int64 layout of the timespec/timeval arguments (11.4,
+  11.5) and the clock id numbers 0/1/4/7.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
   result registers).
 * The negative-errno failure convention of section 4 (a failure result is
@@ -1216,7 +1291,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.10`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.11`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -1315,6 +1390,7 @@ so the staging directory contains exactly those public headers. Arch headers
 | VFS, paths, permissions | `kernel/include/kernel/vfs.h`, `kernel/fs/vfs.c` |
 | credentials, PIDs, process state | `kernel/include/kernel/sched.h`, `kernel/mm/sched.c` |
 | futexes, timed waits, CLEARTID wake | `kernel/include/kernel/futex.h`, `kernel/ipc/futex.c` |
+| timekeeping, syscalls 65..69 | `kernel/include/kernel/time.h`, `kernel/time/timekeeper.c`, `kernel/time/time_math.c` |
 | clone flags, process/thread split | `kernel/include/kernel/process.h`, `kernel/process/process.c` |
 | public headers | `libc/include/*.h` |
 | FS ownership policy | `kernel/fs/mupixfs.c`, `kernel/fs/fat32_vfs.c` |

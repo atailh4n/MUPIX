@@ -127,6 +127,12 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_dag.c kernel/da
 echo "  Building test_clone_flags..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_clone_flags.c -o "$BUILD_DIR/test_clone_flags"
 
+# Test 23: time conversion helpers (compiles the real
+# kernel/time/time_math.c).  Pure arithmetic on the ABI structs: layout,
+# clock id mapping, validation, round-up to ticks, overflow and remainder.
+echo "  Building test_time..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_time.c kernel/time/time_math.c -o "$BUILD_DIR/test_time"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -168,6 +174,7 @@ run_test "PCI helpers" "$BUILD_DIR/test_pci"
 run_test "display helpers" "$BUILD_DIR/test_disp_draw"
 run_test "DAG core" "$BUILD_DIR/test_dag"
 run_test "clone flags" "$BUILD_DIR/test_clone_flags"
+run_test "time helpers" "$BUILD_DIR/test_time"
 
 echo ""
 echo "================"

@@ -55,8 +55,8 @@
  *       Like WAIT, but the waiter only matches a WAKE_BITSET whose
  *       bitset intersects its own (val3, must be non-zero).  The timeout
  *       is ABSOLUTE, measured on the monotonic 100 Hz scheduler tick
- *       clock (sched_get_ticks()), not on CLOCK_REALTIME: MUPIX has no
- *       wall clock.
+ *       clock (sched_get_ticks()), never on CLOCK_REALTIME (the
+ *       FUTEX_CLOCK_REALTIME flag is not supported).
  *
  *   FUTEX_WAKE_BITSET (10)
  *       Wake at most val waiters whose bitset intersects val3 (must be

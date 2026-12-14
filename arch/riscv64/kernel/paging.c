@@ -294,6 +294,7 @@ static void map_devices(void)
     map_device_compat("riscv,clint0", addr_cells, size_cells);     /* CLINT */
     map_device_compat("riscv,aclint-mtimer", addr_cells, size_cells);
     map_device_compat("riscv,aclint-mswi", addr_cells, size_cells);
+    map_device_compat("google,goldfish-rtc", addr_cells, size_cells); /* RTC */
     map_virtio_mmio(addr_cells, size_cells);                       /* virtio-mmio */
 }
 

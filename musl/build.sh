@@ -36,7 +36,7 @@ MAP=$ROOT/musl/syscalls.mupix
 
 CC_TARGET="clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
 CFLAGS_TARGET="--target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
-EXAMPLES="hello printf fileio pthreads"
+EXAMPLES="hello printf fileio pthreads clocktime"
 
 RUN=0
 case "${1:-}" in

@@ -97,6 +97,7 @@ ARCH_OBJS = \
 	arch/i386/boot/ap_trampoline.o \
 	arch/i386/kernel/arch_init.o \
 	arch/i386/kernel/percpu.o \
+	arch/i386/kernel/time.o \
 	arch/i386/kernel/gdt.o \
 	arch/i386/kernel/idt.o \
 	arch/i386/kernel/paging.o \
@@ -124,6 +125,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/paging.o \
 	arch/riscv64/kernel/main.o \
 	arch/riscv64/kernel/console.o \
+	arch/riscv64/kernel/time.o \
 	arch/riscv64/kernel/percpu.o \
 	arch/riscv64/kernel/switch.o \
 	arch/riscv64/kernel/task.o \
@@ -154,6 +156,8 @@ KERNEL_OBJS = \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
 	kernel/process/process.o \
+	kernel/time/time_math.o \
+	kernel/time/timekeeper.o \
 	kernel/dag/dag.o \
 	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
@@ -197,6 +201,8 @@ KERNEL_OBJS = \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \
 	kernel/process/process.o \
+	kernel/time/time_math.o \
+	kernel/time/timekeeper.o \
 	kernel/dag/dag.o \
 	kernel/dag/dag_run.o \
 	kernel/exec/auxv.o \
@@ -250,6 +256,7 @@ LIBC_USER_OBJS = \
 	libc/src/errno.o \
 	libc/src/stdio.o \
 	libc/src/unistd.o \
+	libc/src/time.o \
 	libc/src/mman.o \
 	libc/src/display.o
 

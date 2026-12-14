@@ -60,6 +60,13 @@ mmap                    39      # MUPIX mmap (anonymous private only)
 munmap                  40      # MUPIX munmap
 mprotect                41      # MUPIX mprotect
 
+# --- time -------------------------------------------------------------
+clock_gettime           65      # MUPIX clock_gettime
+clock_getres            66      # MUPIX clock_getres
+gettimeofday            67      # MUPIX gettimeofday
+nanosleep               68      # MUPIX nanosleep
+clock_nanosleep         69      # MUPIX clock_nanosleep
+
 # --- credentials / system info ---------------------------------------
 getuid                  23      # MUPIX getuid
 geteuid                 23      # MUPIX getuid (no real/effective split)
@@ -91,9 +98,6 @@ chown                   STUB
 chroot                  STUB
 clock_adjtime           STUB
 clock_adjtime64         STUB
-clock_getres            STUB
-clock_gettime           STUB    # time(), timers and sleep() fail with ENOSYS
-clock_nanosleep         STUB
 clock_settime           STUB
 connect                 STUB
 copy_file_range         STUB
@@ -144,7 +148,6 @@ getrusage               STUB
 getsid                  STUB
 getsockname             STUB
 getsockopt              STUB
-gettimeofday            STUB
 getxattr                STUB
 init_module             STUB
 inotify_add_watch       STUB
@@ -191,7 +194,6 @@ msync                   STUB
 munlock                 STUB
 munlockall              STUB
 name_to_handle_at       STUB
-nanosleep               STUB
 newfstatat              STUB    # see 0002-stat-mupix-stat-struct.patch
 open_by_handle_at       STUB
 pause                   STUB

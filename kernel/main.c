@@ -7,6 +7,7 @@
 #include <kernel/fs.h>
 #include <kernel/mupixfs_vfs.h>
 #include <kernel/object.h>
+#include <kernel/time.h>
 #include <kernel/vfs.h>
 #include <arch/task.h>
 
@@ -64,6 +65,13 @@ void kernel_main(const boot_info_t *info)
     {
         console_puts("[OK] object manager init"); console_putc('\n');
     }
+
+    /*
+     * Anchor the wall clock once, before any user task can ask for it.
+     * The monotonic clock is the scheduler tick (already running on both
+     * arches at this point).
+     */
+    time_init();
 
     /*
      * The display object wraps the framebuffer, which the architecture has
