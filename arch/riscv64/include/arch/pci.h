@@ -6,14 +6,13 @@
 #include <kernel/pci.h>
 
 /*
- * PCI/PCIe enumeration on riscv64 from the ECAM window described by the
- * device tree ("pci-host-ecam-generic").
+ * PCI/PCIe configuration space on riscv64 from the ECAM window described
+ * by the device tree ("pci-host-ecam-generic").
  *
- * The shared types and pure helpers (device table entries, BAR size
- * decoding, window allocation) live in kernel/pci.h so the i386 driver and
- * the host test suite use the same code.  What is riscv64-specific is the
- * ECAM addressing below: config space of bus b, device d, function f,
- * register o lives at
+ * The shared types and helpers (device table entries, BAR size decoding,
+ * window allocation, the scan and BAR policy) live in kernel/pci.h and
+ * kernel/pci/pci.c.  What is riscv64-specific is the ECAM addressing
+ * below: config space of bus b, device d, function f, register o lives at
  *
  *     ecam + (b << 20 | d << 15 | f << 12 | (o & 0xfff))
  *
@@ -68,32 +67,5 @@ static inline int pci_ecam_offset(uint32_t bus, uint32_t slot, uint32_t func,
     *out = offset;
     return 0;
 }
-
-/* ------------------------------------------------------------------ */
-/* riscv64 driver (arch/riscv64/drivers/pci.c)                          */
-/* ------------------------------------------------------------------ */
-
-/* Enumerate the ECAM and fill the device table.  Returns the number of
- * devices found, or 0 when PCI is disabled (no ECAM node, bad DTB data). */
-int pci_init(void);
-
-uint8_t pci_config_read8(uint32_t bus, uint32_t slot, uint32_t func,
-                         uint32_t off);
-uint16_t pci_config_read16(uint32_t bus, uint32_t slot, uint32_t func,
-                           uint32_t off);
-uint32_t pci_config_read32(uint32_t bus, uint32_t slot, uint32_t func,
-                           uint32_t off);
-void pci_config_write16(uint32_t bus, uint32_t slot, uint32_t func,
-                        uint32_t off, uint16_t value);
-void pci_config_write32(uint32_t bus, uint32_t slot, uint32_t func,
-                        uint32_t off, uint32_t value);
-
-/* Find the first device with this vendor/device id.  Returns 0 and copies
- * the descriptor into @out, or -1 when there is no match. */
-int pci_find_device(uint16_t vendor, uint16_t device, pci_device_t *out);
-
-/* Iterate the enumerated table: pci_next() returns NULL after the last. */
-const pci_device_t *pci_first(void);
-const pci_device_t *pci_next(const pci_device_t *dev);
 
 #endif /* ARCH_PCI_H */

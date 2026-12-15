@@ -4,18 +4,20 @@
 #include <stdint.h>
 
 /*
- * Shared PCI definitions and pure helpers.
+ * Shared PCI definitions, pure helpers, platform hooks and driver API.
  *
- * Both architectures enumerate PCI with their own configuration-space
- * mechanism (i386: I/O ports 0xCF8/0xCFC, mechanism #1; riscv64: the ECAM
- * window described by the device tree) but describe the result with the
- * same types, and the BAR decoding / window allocation logic is identical.
- * Keeping it here means a driver written against one architecture's PCI
- * table compiles unchanged against the other's.
+ * Both architectures talk to configuration space with their own mechanism
+ * (i386: I/O ports 0xCF8/0xCFC, mechanism #1; riscv64: the ECAM window
+ * described by the device tree) but describe the result with the same
+ * types.  The BAR decoding / window allocation helpers are inline pure
+ * functions and the enumeration itself lives in kernel/pci/pci.c, driven
+ * by the arch callbacks declared below; each arch keeps only its
+ * configuration-space accessors and platform discovery
+ * (arch/<arch>/drivers/pci.c).
  *
- * Everything below is either a constant or an inline pure function: the
- * host test suite (tests/test_pci.c) compiles this header directly and
- * drives the helpers with synthetic data.
+ * The host test suite (tests/test_pci.c) compiles this header directly and
+ * drives the pure helpers with synthetic data; the arch callbacks are only
+ * declared, never called there.
  */
 
 /* Configuration space header offsets (PCI 3.0, chapter 6). */
@@ -105,6 +107,85 @@ typedef struct pci_window
     uint64_t next;
     uint64_t cpu_base;
 } pci_window_t;
+
+/* Number of address windows a platform can hand to the BAR allocator
+ * (I/O, 32-bit memory, 64-bit memory). */
+#define PCI_MAX_WINDOWS 3
+
+/* One allocatable window plus the kind of BAR it serves. */
+typedef struct pci_window_spec
+{
+    pci_window_t win;
+    uint8_t is_io;
+    uint8_t is_64bit;
+} pci_window_spec_t;
+
+/*
+ * Platform description filled by arch_pci_init() before enumeration.
+ *
+ * The scan, BAR sizing, assignment and listing in kernel/pci/pci.c are the
+ * same everywhere; what differs between the two architectures is where
+ * configuration space lives and which address windows exist:
+ *
+ *   i386     mechanism #1 port I/O; no device tree, so the windows are
+ *            derived after the scan from the highest firmware BAR and the
+ *            RAM the PMM manages (derive_windows), and a usable firmware
+ *            BAR is kept as is (keep_firmware_bars).  8-digit BAR hex.
+ *   riscv64  ECAM window from the DTB; the memory/I-O windows come from
+ *            the DTB "ranges" (windows prefilled below) and every BAR is
+ *            assigned from them.  "0x"-prefixed minimal BAR hex.
+ */
+typedef struct pci_platform
+{
+    /* Address-space limits (exclusive) for validating a firmware BAR. */
+    uint64_t mem_limit;
+    uint64_t io_limit;
+
+    uint8_t keep_firmware_bars;
+    uint8_t derive_windows;
+
+    /* BAR hex style: 1 = fixed 8 digits (i386), 0 = "0x" minimal (riscv64). */
+    uint8_t bar_hex_fixed;
+
+    /* Fallback window bounds, used when derive_windows is set. */
+    uint64_t mem_assign_min;
+    uint64_t mem_assign_top;
+    uint64_t io_assign_min;
+    uint64_t io_assign_top;
+
+    /* Prefilled windows, used when derive_windows is clear. */
+    pci_window_spec_t windows[PCI_MAX_WINDOWS];
+    uint32_t window_count;
+} pci_platform_t;
+
+/* ------------------------------------------------------------------ */
+/* Arch hooks (arch/<arch>/drivers/pci.c)                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * arch_pci_config_read/write - One configuration-space access
+ *
+ * @bus/@slot/@func: device coordinates
+ * @off: byte offset inside the 4 KiB config space
+ * @width: 1, 2 or 4 bytes
+ * @out / @value: data
+ *
+ * Returns 0 on success, -1 when the coordinates are invalid, PCI is not
+ * available, or the access is unsupported (I/O space on riscv64).
+ */
+int arch_pci_config_read(uint8_t bus, uint8_t slot, uint8_t func,
+                         uint16_t off, uint8_t width, uint32_t *out);
+int arch_pci_config_write(uint8_t bus, uint8_t slot, uint8_t func,
+                          uint16_t off, uint8_t width, uint32_t value);
+
+/* Does this bus number decode?  i386 latches bit 31 of the address
+ * register; riscv64 checks the DTB bus-range. */
+int arch_pci_bus_present(uint8_t bus);
+
+/* Probe the arch configuration mechanism (ports or ECAM) and fill
+ * @platform.  Returns 0 when PCI is usable, -1 after printing the reason
+ * (the caller then reports no devices and continues the boot). */
+int arch_pci_init(pci_platform_t *platform);
 
 /* ------------------------------------------------------------------ */
 /* Pure helpers (host-tested)                                          */
@@ -346,5 +427,73 @@ static inline int pci_window_alloc(pci_window_t *win, uint64_t size,
     }
     return -1;
 }
+
+/*
+ * pci_bar_size_valid - Accept a probed BAR size, or return 0
+ *
+ * A BAR is at least 16 bytes and its size must be a power of two: a
+ * device that reports a non-contiguous mask has no usable BAR.
+ */
+static inline uint64_t pci_bar_size_valid(uint64_t size)
+{
+    if (size < PCI_BAR_MIN_SIZE || !pci_is_power_of_two(size))
+        return 0;
+    return size;
+}
+
+/*
+ * pci_window_for_bar - Index of the window a BAR of this kind uses
+ *
+ * I/O BARs take the first I/O window.  A 64-bit memory BAR prefers a
+ * 64-bit window, a 32-bit one a 32-bit window; when the preferred kind is
+ * absent the first window of the right space is used (a 32-bit window can
+ * carry a 64-bit BAR below 4 GiB).  Returns -1 when no window matches.
+ */
+static inline int pci_window_for_bar(const pci_window_spec_t *windows,
+                                     uint32_t count, int is_io, int is_64)
+{
+    int fallback = -1;
+
+    for (uint32_t i = 0; i < count; i++)
+    {
+        if ((int)windows[i].is_io != is_io)
+            continue;
+        if (is_io)
+            return (int)i;
+        if (is_64 == (int)windows[i].is_64bit)
+            return (int)i;
+        if (fallback < 0)
+            fallback = (int)i;
+    }
+    return fallback;
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared driver (kernel/pci/pci.c)                                     */
+/* ------------------------------------------------------------------ */
+
+/* Enumerate the PCI buses and fill the device table.  Returns the number
+ * of devices found (0 when there is no PCI at all, printed as a clean
+ * fallback line). */
+int pci_init(void);
+
+uint8_t pci_config_read8(uint32_t bus, uint32_t slot, uint32_t func,
+                         uint32_t off);
+uint16_t pci_config_read16(uint32_t bus, uint32_t slot, uint32_t func,
+                           uint32_t off);
+uint32_t pci_config_read32(uint32_t bus, uint32_t slot, uint32_t func,
+                           uint32_t off);
+void pci_config_write16(uint32_t bus, uint32_t slot, uint32_t func,
+                        uint32_t off, uint16_t value);
+void pci_config_write32(uint32_t bus, uint32_t slot, uint32_t func,
+                        uint32_t off, uint32_t value);
+
+/* Find the first device with this vendor/device id.  Returns 0 and copies
+ * the descriptor into @out, or -1 when there is no match. */
+int pci_find_device(uint16_t vendor, uint16_t device, pci_device_t *out);
+
+/* Iterate the enumerated table: pci_next() returns NULL after the last. */
+const pci_device_t *pci_first(void);
+const pci_device_t *pci_next(const pci_device_t *dev);
 
 #endif /* KERNEL_PCI_H */

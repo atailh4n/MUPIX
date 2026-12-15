@@ -159,10 +159,12 @@ NET_OBJS = \
 	kernel/net/tcp.o \
 	kernel/net/dns.o
 
-# Shared virtio-pci transport (kernel/virtio/virtio_pci.c).  It is
-# architecture-independent above the BAR-mapping hooks each arch provides
-# in arch/$(ARCH)/include/arch/virtio_pci.h, so both kernel builds link it.
-VIRTIO_OBJS = kernel/virtio/virtio_pci.o
+# Shared virtio transports and device cores (kernel/virtio/).  They are
+# architecture-independent above the hooks each arch provides in
+# arch/$(ARCH)/include/arch/, so both kernel builds link them.
+VIRTIO_OBJS = \
+	kernel/virtio/virtio_pci.o \
+	kernel/virtio/virtio_net.o
 
 # Generic kernel objects (source-relative).  The generic kernel is
 # i386-coupled today, so the riscv64 build keeps its own list below.
@@ -213,6 +215,7 @@ KERNEL_OBJS = \
 	libc/src/string.o \
 	libc/src/stdlib.o \
 	libc/src/syscall.o \
+	kernel/pci/pci.o \
 	$(VIRTIO_OBJS) \
 	$(NET_OBJS)
 else
@@ -261,6 +264,7 @@ KERNEL_OBJS = \
 	arch/riscv64/kernel/elf64.o \
 	libc/src/string.o \
 	libc/src/stdlib.o \
+	kernel/pci/pci.o \
 	$(VIRTIO_OBJS) \
 	$(NET_OBJS)
 endif

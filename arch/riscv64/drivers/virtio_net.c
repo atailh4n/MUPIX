@@ -3,293 +3,96 @@
 #include <arch/console.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>
-#include <arch/spinlock.h>
 #include <arch/virtio.h>
 #include <arch/virtio_pci.h>
 #include <kernel/console.h>
 #include <kernel/device.h>
 #include <kernel/fdt.h>
-#include <kernel/net.h>
-#include <kernel/pmm.h>
+#include <kernel/virtio.h>
+#include <kernel/virtio_net.h>
+#include <kernel/virtio_pci.h>
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
 
 /*
- * virtio-net (device id 1) with two split virtqueues:
+ * virtio-net on riscv64: device discovery over virtio-mmio and/or
+ * virtio-pci, plus the transport instance for the shared ring protocol
+ * (kernel/virtio/virtio_net.c).
  *
- *   queue 0  RX  16 pre-posted single-descriptor buffers of 2048 bytes,
- *                each device-writable (VIRTQ_DESC_F_WRITE).  Buffer i is
- *                descriptor i; after the device consumes one, the used
- *                entry names it, the frame is handed to the net stack and
- *                the same descriptor is put back on the available ring.
- *   queue 1  TX  the caller's frame is copied into a device-owned buffer
- *                (the caller's buffer need not stay valid), one
- *                descriptor per send, and the used entry is awaited
- *                before the buffer is reused.
- *
- * Both paths are polled and bounded; interrupts would need the PLIC and
- * are a later task.  The net stack's ARP/ping waits keep calling
- * net_poll(), so a "blocking" receive is a bounded loop in the stack, not
- * a sleep inside the driver.
- *
- * Only VIRTIO_NET_F_MAC is negotiated.  MRG_RXBUF is deliberately not
- * accepted (one buffer per packet keeps RX trivial); the virtio header
- * length is then 12 bytes on a modern (VIRTIO_F_VERSION_1) device and 10
- * on a legacy one, matching QEMU: a version-1 device always lays out
- * struct virtio_net_hdr_mrg_rxbuf, a legacy device only does so when
- * MRG_RXBUF was negotiated.
+ * The kernel driver uses the PCI function when one exists, otherwise the
+ * first virtio-mmio net slot.  Every net window found (PCI BAR or MMIO
+ * slot) is published as a device object for ring-3 network servers; the
+ * first MMIO window is the one the kernel drives when there is no PCI
+ * device.
  */
 
-#define VIRTIO_NET_F_MAC 5u
-
-#define NET_RX_BUFS   16u
-#define NET_TX_BUFS   4u
-#define NET_BUF_SIZE  2048u
-
-/* Bounded polling: a wedged device is an error, never a hang. */
-#define NET_POLL_LIMIT 10000000u
-
-typedef struct virtio_net_dev
-{
-    netdev_t net;
-
-    bool use_pci;
-    bool pci_probed;
-    bool ready;
-    bool tx_broken;
-
-    virtio_mmio_t mmio;
-    virtio_pci_dev_t pci;
-    virtio_queue_t rxq;
-    virtio_queue_t txq;
-
-    uint8_t *rx_buf[NET_RX_BUFS];
-    uint64_t rx_pa[NET_RX_BUFS];
-    uint8_t *tx_buf[NET_TX_BUFS];
-    uint64_t tx_pa[NET_TX_BUFS];
-    uint16_t tx_next;
-
-    uint32_t hdr_len; /* virtio-net header before each frame */
-    spinlock_t tx_lock;
-} virtio_net_dev_t;
-
-static virtio_net_dev_t vnet;
+static virtio_mmio_t vmmio;
+static virtio_pci_dev_t vpci;
+static virtio_queue_t rxq;
+static virtio_queue_t txq;
+static bool use_pci;
+static bool pci_probed;
 
 /* ------------------------------------------------------------------ */
-/* Transport wrappers                                                  */
+/* Transport callbacks for the shared core                             */
 /* ------------------------------------------------------------------ */
 
-static void vnet_notify(virtio_queue_t *q)
+static void vnet_notify(void *ctx, virtio_queue_t *q)
 {
-    if (vnet.use_pci)
-        virtio_pci_notify_queue(&vnet.pci, q);
+    (void)ctx;
+
+    if (use_pci)
+        virtio_pci_notify_queue(&vpci, q);
     else
-        virtio_mmio_notify_queue(&vnet.mmio, q->index);
+        virtio_mmio_notify_queue(&vmmio, q->index);
 }
 
-static void vnet_ack_interrupt(void)
+static uint32_t vnet_read_config(void *ctx, uint32_t off, uint8_t width)
 {
-    if (vnet.use_pci)
-        virtio_pci_ack_interrupt(&vnet.pci);
+    (void)ctx;
+
+    if (use_pci)
+    {
+        switch (width)
+        {
+        case VIRTIO_NET_CFG_8:
+            return virtio_pci_config_read8(&vpci, off);
+        case VIRTIO_NET_CFG_16:
+            return virtio_pci_config_read16(&vpci, off);
+        default:
+            return virtio_pci_config_read32(&vpci, off);
+        }
+    }
+
+    /* virtio-mmio only has 32-bit registers: narrower reads are extracted
+     * from the containing word. */
+    {
+        const uint32_t shift = (off & 0x3u) * 8;
+        const uint32_t value =
+            virtio_mmio_config_read32(&vmmio, off & ~0x3u);
+
+        if (width == VIRTIO_NET_CFG_8)
+            return (value >> shift) & 0xffu;
+        if (width == VIRTIO_NET_CFG_16)
+            return (value >> shift) & 0xffffu;
+        return value;
+    }
+}
+
+static void vnet_ack(void *ctx)
+{
+    (void)ctx;
+
+    if (use_pci)
+        virtio_pci_ack_interrupt(&vpci);
     else
-        virtio_mmio_ack_interrupt(&vnet.mmio);
-}
-
-static int vnet_wait_used(virtio_queue_t *q, uint32_t poll_limit,
-                          uint32_t *id_out, uint32_t *len_out)
-{
-    for (uint32_t i = 0; i < poll_limit; i++)
-    {
-        if (virtio_queue_pop_used(q, id_out, len_out))
-        {
-            vnet_ack_interrupt();
-            return 0;
-        }
-        cpu_relax();
-    }
-    return -1;
-}
-
-static uint32_t vnet_features_lo(void)
-{
-    return vnet.use_pci ? vnet.pci.features_lo : vnet.mmio.features_lo;
-}
-
-static uint32_t vnet_features_hi(void)
-{
-    return vnet.use_pci ? vnet.pci.features_hi : vnet.mmio.features_hi;
+        virtio_mmio_ack_interrupt(&vmmio);
 }
 
 /* ------------------------------------------------------------------ */
-/* Buffers and queues                                                  */
-/* ------------------------------------------------------------------ */
-
-static int vnet_alloc_buffers(void)
-{
-    for (uint32_t i = 0; i < NET_RX_BUFS; i++)
-    {
-        vnet.rx_pa[i] = (uint64_t)pmm_alloc();
-        if (!vnet.rx_pa[i])
-            return -1;
-        vnet.rx_buf[i] = DIRECT_MAP(vnet.rx_pa[i]);
-        memset(vnet.rx_buf[i], 0, NET_BUF_SIZE);
-    }
-
-    for (uint32_t i = 0; i < NET_TX_BUFS; i++)
-    {
-        vnet.tx_pa[i] = (uint64_t)pmm_alloc();
-        if (!vnet.tx_pa[i])
-            return -1;
-        vnet.tx_buf[i] = DIRECT_MAP(vnet.tx_pa[i]);
-        memset(vnet.tx_buf[i], 0, NET_BUF_SIZE);
-    }
-    return 0;
-}
-
-/* Hand every RX buffer to the device as a single writable descriptor. */
-static void vnet_rx_post_all(void)
-{
-    for (uint16_t i = 0; i < NET_RX_BUFS; i++)
-    {
-        vnet.rxq.desc[i].addr = vnet.rx_pa[i];
-        vnet.rxq.desc[i].len = NET_BUF_SIZE;
-        vnet.rxq.desc[i].flags = VIRTQ_DESC_F_WRITE;
-        vnet.rxq.desc[i].next = 0;
-    }
-    for (uint16_t i = 0; i < NET_RX_BUFS; i++)
-        virtio_queue_add_avail(&vnet.rxq, i);
-    vnet_notify(&vnet.rxq);
-}
-
-/* ------------------------------------------------------------------ */
-/* netdev callbacks                                                    */
-/* ------------------------------------------------------------------ */
-
-static int vnet_poll(netdev_t *net)
-{
-    virtio_net_dev_t *dev = net->driver_data;
-    int count = 0;
-    uint32_t id, len;
-
-    if (!dev->ready)
-        return 0;
-
-    /* One pass over the RX ring at most: the device can only have
-     * consumed descriptors we posted. */
-    for (uint32_t budget = 0; budget < NET_RX_BUFS; budget++)
-    {
-        if (!virtio_queue_pop_used(&dev->rxq, &id, &len))
-            break;
-
-        if (id < NET_RX_BUFS)
-        {
-            if (len >= dev->hdr_len && len <= NET_BUF_SIZE)
-            {
-                net_receive(net, dev->rx_buf[id] + dev->hdr_len,
-                            len - dev->hdr_len);
-                count++;
-            }
-            else
-            {
-                net->stats.rx_dropped++;
-            }
-            /* Re-post the same descriptor for the next packet. */
-            virtio_queue_add_avail(&dev->rxq, (uint16_t)id);
-            vnet_notify(&dev->rxq);
-        }
-        else
-        {
-            net->stats.rx_dropped++;
-        }
-    }
-
-    vnet_ack_interrupt();
-    return count;
-}
-
-static int vnet_send(netdev_t *net, const void *frame, size_t len)
-{
-    virtio_net_dev_t *dev = net->driver_data;
-    uint32_t irq, id = 0, used_len = 0;
-    uint16_t slot;
-    int rc = -1;
-
-    if (!dev->ready || dev->tx_broken || !frame || len == 0 ||
-        len + dev->hdr_len > NET_BUF_SIZE)
-        return -1;
-
-    spin_lock_irqsave(&dev->tx_lock, &irq);
-    if (dev->tx_broken)
-        goto out;
-
-    slot = dev->tx_next;
-    /* The device expects the virtio-net header in front of the frame;
-     * all-zero means "no offloads", and the frame is unmodified. */
-    memset(dev->tx_buf[slot], 0, dev->hdr_len);
-    memcpy(dev->tx_buf[slot] + dev->hdr_len, frame, len);
-
-    dev->txq.desc[slot].addr = dev->tx_pa[slot];
-    dev->txq.desc[slot].len = (uint32_t)(dev->hdr_len + len);
-    dev->txq.desc[slot].flags = 0; /* device reads the frame */
-    dev->txq.desc[slot].next = 0;
-
-    virtio_queue_add_avail(&dev->txq, slot);
-    vnet_notify(&dev->txq);
-
-    if (vnet_wait_used(&dev->txq, NET_POLL_LIMIT, &id, &used_len) != 0 ||
-        id != slot)
-    {
-        /* The device may still own the descriptor: never reuse it. */
-        dev->tx_broken = true;
-        goto out;
-    }
-    (void)used_len;
-
-    dev->tx_next = (uint16_t)((slot + 1) % NET_TX_BUFS);
-    rc = 0;
-
-out:
-    spin_unlock_irqrestore(&dev->tx_lock, irq);
-    return rc;
-}
-
-/* ------------------------------------------------------------------ */
-/* Console helpers                                                     */
-/* ------------------------------------------------------------------ */
-
-static void put_hex2(uint8_t v)
-{
-    static const char hex[] = "0123456789abcdef";
-
-    console_putc(hex[v >> 4]);
-    console_putc(hex[v & 0x0f]);
-}
-
-static void put_mac(const uint8_t mac[NET_MAC_LEN])
-{
-    for (int i = 0; i < NET_MAC_LEN; i++)
-    {
-        if (i)
-            console_putc(':');
-        put_hex2(mac[i]);
-    }
-}
-
-static void put_ip(uint32_t ip)
-{
-    console_putdec((ip >> 24) & 0xffu);
-    console_putc('.');
-    console_putdec((ip >> 16) & 0xffu);
-    console_putc('.');
-    console_putdec((ip >> 8) & 0xffu);
-    console_putc('.');
-    console_putdec(ip & 0xffu);
-}
-
-/* ------------------------------------------------------------------ */
-/* Probe / init                                                        */
+/* Device discovery                                                    */
 /* ------------------------------------------------------------------ */
 
 /*
@@ -329,17 +132,18 @@ static int vnet_publish(uint64_t base, uint64_t size, uint32_t irq)
 
 int virtio_net_probe(void)
 {
-    memset(&vnet, 0, sizeof(vnet));
-    vnet.tx_lock = (spinlock_t)SPINLOCK_INIT;
+    pci_probed = false;
+    use_pci = false;
+    memset(&vpci, 0, sizeof(vpci));
 
-    if (virtio_pci_probe(VIRTIO_ID_NET, &vnet.pci) == VIRTIO_PCI_OK)
+    if (virtio_pci_probe(VIRTIO_ID_NET, &vpci) == VIRTIO_PCI_OK)
     {
-        vnet.use_pci = true;
-        vnet.pci_probed = true;
+        use_pci = true;
+        pci_probed = true;
 
         /* Publish the device's MMIO BAR as /devices/virtio-net. */
-        (void)vnet_publish((uint64_t)vnet.pci.mmio_phys,
-                           (uint64_t)vnet.pci.mmio_size, vnet.pci.irq_line);
+        (void)vnet_publish((uint64_t)vpci.mmio_phys,
+                           (uint64_t)vpci.mmio_size, vpci.irq_line);
         return 0;
     }
     return -1;
@@ -347,8 +151,8 @@ int virtio_net_probe(void)
 
 /*
  * Scan every virtio-mmio slot: publish each network window (the kernel
- * driver takes the first, ring-3 servers the rest) and point vnet.mmio at
- * the first one.  Returns 0 when at least one net device exists.
+ * driver takes the first, ring-3 servers the rest) and point vmmio at the
+ * first one.  Returns 0 when at least one net device exists.
  */
 static int vnet_find_mmio(void)
 {
@@ -383,7 +187,7 @@ static int vnet_find_mmio(void)
             if (probe.device_id != VIRTIO_ID_NET)
                 continue;
             if (!found)
-                vnet.mmio = probe;
+                vmmio = probe;
             (void)vnet_publish(base, size, 0);
             found = 1;
         }
@@ -391,35 +195,13 @@ static int vnet_find_mmio(void)
     return found ? 0 : -1;
 }
 
-static void vnet_read_mac(uint8_t mac[NET_MAC_LEN])
-{
-    uint32_t w0, w1;
-
-    if (vnet.use_pci)
-    {
-        w0 = virtio_pci_config_read32(&vnet.pci, 0);
-        w1 = virtio_pci_config_read16(&vnet.pci, 4);
-    }
-    else
-    {
-        w0 = virtio_mmio_config_read32(&vnet.mmio, 0);
-        w1 = virtio_mmio_config_read32(&vnet.mmio, 4);
-    }
-
-    mac[0] = (uint8_t)w0;
-    mac[1] = (uint8_t)(w0 >> 8);
-    mac[2] = (uint8_t)(w0 >> 16);
-    mac[3] = (uint8_t)(w0 >> 24);
-    mac[4] = (uint8_t)w1;
-    mac[5] = (uint8_t)(w1 >> 8);
-}
+/* ------------------------------------------------------------------ */
+/* Init                                                                */
+/* ------------------------------------------------------------------ */
 
 int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
 {
-    static const uint8_t default_mac[NET_MAC_LEN] = {
-        0x02, 0x00, 0x00, 0x00, 0x00, 0x01
-    };
-    uint8_t mac[NET_MAC_LEN];
+    virtio_net_transport_t transport;
     int rc;
 
     /*
@@ -428,20 +210,20 @@ int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
      */
     const int have_mmio = vnet_find_mmio() == 0;
 
-    if (!vnet.pci_probed)
+    if (!pci_probed)
     {
         if (!have_mmio)
         {
             console_puts("[--] net: no network device\n");
             return 0;
         }
-        vnet.use_pci = false;
+        use_pci = false;
     }
 
-    if (vnet.use_pci)
-        rc = virtio_pci_init_begin(&vnet.pci, 1u << VIRTIO_NET_F_MAC, 0);
+    if (use_pci)
+        rc = virtio_pci_init_begin(&vpci, 1u << VIRTIO_NET_F_MAC, 0);
     else
-        rc = virtio_mmio_init_begin(&vnet.mmio, 1u << VIRTIO_NET_F_MAC, 0);
+        rc = virtio_mmio_init_begin(&vmmio, 1u << VIRTIO_NET_F_MAC, 0);
 
     if (rc != 0)
     {
@@ -449,88 +231,48 @@ int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
         return 0;
     }
 
-    /*
-     * A modern device always uses the 12-byte header (num_buffers is part
-     * of struct virtio_net_hdr_mrg_rxbuf); a legacy device uses 10 bytes
-     * unless MRG_RXBUF was negotiated, which this driver never does.
-     */
-    vnet.hdr_len = (vnet_features_hi() &
-                    (1u << (VIRTIO_F_VERSION_1 - 32)))
-                       ? 12u
-                       : 10u;
-
-    if (vnet_features_lo() & (1u << VIRTIO_NET_F_MAC))
-    {
-        vnet_read_mac(mac);
-    }
+    if (use_pci)
+        rc = virtio_pci_setup_queue(&vpci, 0, &rxq);
     else
-    {
-        /* No MAC in config space: locally administered default. */
-        memcpy(mac, default_mac, NET_MAC_LEN);
-    }
-
-    if (vnet.use_pci)
-        rc = virtio_pci_setup_queue(&vnet.pci, 0, &vnet.rxq);
-    else
-        rc = virtio_mmio_setup_queue(&vnet.mmio, 0, &vnet.rxq);
+        rc = virtio_mmio_setup_queue(&vmmio, 0, &rxq);
     if (rc != 0)
     {
         console_puts("[--] net: RX queue setup failed\n");
         return 0;
     }
 
-    if (vnet.use_pci)
-        rc = virtio_pci_setup_queue(&vnet.pci, 1, &vnet.txq);
+    if (use_pci)
+        rc = virtio_pci_setup_queue(&vpci, 1, &txq);
     else
-        rc = virtio_mmio_setup_queue(&vnet.mmio, 1, &vnet.txq);
+        rc = virtio_mmio_setup_queue(&vmmio, 1, &txq);
     if (rc != 0)
     {
         console_puts("[--] net: TX queue setup failed\n");
         return 0;
     }
 
-    if (vnet.use_pci)
-        rc = virtio_pci_init_complete(&vnet.pci);
+    if (use_pci)
+        rc = virtio_pci_init_complete(&vpci);
     else
-        rc = virtio_mmio_init_complete(&vnet.mmio);
+        rc = virtio_mmio_init_complete(&vmmio);
     if (rc != 0)
     {
         console_puts("[--] net: virtio-net setup failed\n");
         return 0;
     }
 
-    if (vnet_alloc_buffers() != 0)
-    {
-        console_puts("[--] net: no memory for the virtqueue buffers\n");
-        return 0;
-    }
+    memset(&transport, 0, sizeof(transport));
+    transport.ctx = NULL;
+    transport.notify = vnet_notify;
+    transport.read_config = vnet_read_config;
+    transport.ack = vnet_ack;
+    transport.features_lo =
+        use_pci ? vpci.features_lo : vmmio.features_lo;
+    transport.features_hi =
+        use_pci ? vpci.features_hi : vmmio.features_hi;
+    transport.rxq = &rxq;
+    transport.txq = &txq;
+    transport.name = use_pci ? "virtio-pci" : "virtio-mmio";
 
-    vnet.net.name = "eth0";
-    memcpy(vnet.net.mac, mac, NET_MAC_LEN);
-    vnet.net.ip = ip;
-    vnet.net.netmask = netmask;
-    vnet.net.gateway = gateway;
-    vnet.net.send = vnet_send;
-    vnet.net.poll = vnet_poll;
-    vnet.net.driver_data = &vnet;
-
-    if (net_register(&vnet.net) != 0)
-    {
-        console_puts("[--] net: netdev registration failed\n");
-        return 0;
-    }
-
-    vnet.ready = true;
-    vnet_rx_post_all();
-
-    console_puts("[OK] net: virtio-net ");
-    put_mac(mac);
-    console_puts(" ip ");
-    put_ip(ip);
-    console_puts("/");
-    console_putdec(__builtin_popcount(netmask));
-    console_puts(" gw ");
-    put_ip(gateway);
-    console_puts(vnet.use_pci ? " (virtio-pci)\n" : " (virtio-mmio)\n");
-    return 1;
+    return virtio_net_init_transport(&transport, ip, netmask, gateway);
 }

@@ -12,6 +12,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <arch/pci.h>
 
@@ -291,6 +292,47 @@ static void test_range_overlaps(void)
           "empty taken entry is skipped");
 }
 
+static void test_window_match(void)
+{
+    pci_window_spec_t full[3];
+    pci_window_spec_t one[1];
+
+    printf("window selection\n");
+
+    memset(full, 0, sizeof(full));
+    full[0].is_io = 1;
+    full[1].is_64bit = 0;
+    full[2].is_64bit = 1;
+
+    CHECK(pci_window_for_bar(full, 3, 1, 0) == 0, "I/O BAR takes the I/O window");
+    CHECK(pci_window_for_bar(full, 3, 0, 0) == 1,
+          "32-bit memory BAR takes the 32-bit window");
+    CHECK(pci_window_for_bar(full, 3, 0, 1) == 2,
+          "64-bit memory BAR takes the 64-bit window");
+
+    memset(one, 0, sizeof(one));
+    CHECK(pci_window_for_bar(one, 1, 0, 1) == 0,
+          "64-bit BAR falls back to a lone 32-bit window");
+    CHECK(pci_window_for_bar(one, 1, 1, 0) == -1,
+          "I/O BAR finds no memory window");
+    CHECK(pci_window_for_bar(one, 0, 0, 0) == -1, "no windows at all");
+
+    one[0].is_64bit = 1;
+    CHECK(pci_window_for_bar(one, 1, 0, 0) == 0,
+          "32-bit BAR falls back to a lone 64-bit window");
+}
+
+static void test_bar_size_valid(void)
+{
+    printf("BAR size validation\n");
+
+    CHECK(pci_bar_size_valid(0x1000u) == 0x1000u, "4 KiB is valid");
+    CHECK(pci_bar_size_valid(0x10u) == 0x10u, "16 bytes is the minimum");
+    CHECK(pci_bar_size_valid(0x8u) == 0, "below the minimum is rejected");
+    CHECK(pci_bar_size_valid(0x1800u) == 0, "non-power-of-two is rejected");
+    CHECK(pci_bar_size_valid(0) == 0, "zero is rejected");
+}
+
 int main(void)
 {
     test_ecam_offset();
@@ -299,6 +341,8 @@ int main(void)
     test_config_address();
     test_bar_addr_ok();
     test_range_overlaps();
+    test_window_match();
+    test_bar_size_valid();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed != 0;
