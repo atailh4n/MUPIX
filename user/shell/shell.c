@@ -11,6 +11,7 @@
  */
 #include <display.h>
 #include <fcntl.h>
+#include <block_ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -236,6 +237,101 @@ static int start_console_server(void)
     return 0;
 }
 
+/*
+ * Block-server startup.
+ *
+ * Same shape as the console server: create an endpoint, fork, exec blksrv
+ * with the server end, keep the client end.  The client end is dup2()ed to
+ * the fixed BLOCK_IPC_SERVER_FD (7) so every program the shell runs
+ * inherits it without extra arguments - the display fd convention.
+ *
+ * The server owns a data disk and serves the block protocol (see
+ * libc/include/block_ipc.h).  It is optional: without it blktest reports
+ * the missing server, and /disk keeps being served by the in-kernel driver.
+ *
+ * RECURSION GUARD: a nested shell inherits fd 7 (it is not close-on-exec),
+ * so an already-open fd means a server is already reachable and a second one
+ * would only take another device.  fcntl(F_GETFL) is the same heuristic the
+ * console server uses.
+ *
+ * exec failure is detected with a CLOEXEC pipe exactly like consrv: the
+ * write end closes on a successful exec, so EOF means the server is up and
+ * fd 7 may be installed.
+ */
+static const char *blksrv_path(void)
+{
+    return sizeof(void *) == 4 ? "blksrv" : "/blksrv";
+}
+
+static int start_block_server(void)
+{
+    struct mupix_stat st;
+    int ep, srv, pid;
+    int fail_pipe[2] = { -1, -1 };
+    char arg[16];
+    char *args[3];
+    char b;
+    int execed;
+
+    if (fcntl(BLOCK_IPC_SERVER_FD, F_GETFL, 0) >= 0)
+        return 0; /* already served, or the descriptor is in use */
+    if (stat(blksrv_path(), &st) < 0)
+        return -1;
+
+    ep = endpoint_create();
+    if (ep < 0)
+        return -1;
+    srv = dup(ep);
+    if (srv < 0 || pipe2(fail_pipe, 0) < 0) {
+        if (fail_pipe[0] >= 0) {
+            close(fail_pipe[0]);
+            close(fail_pipe[1]);
+        }
+        if (srv >= 0)
+            close(srv);
+        close(ep);
+        return -1;
+    }
+    fcntl(fail_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    pid = fork();
+    if (pid == 0) {
+        close(fail_pipe[0]);
+        close(ep); /* the client end stays with the shell */
+        itoa(srv, arg);
+        args[0] = (char *)"blksrv";
+        args[1] = arg;
+        args[2] = 0;
+        execve(blksrv_path(), args, 0);
+        write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
+        exit(127);
+    }
+    close(fail_pipe[1]);
+    close(srv);
+    if (pid < 0) {
+        close(fail_pipe[0]);
+        close(ep);
+        return -1;
+    }
+
+    { /* Bounded by the child's exec: EOF means it succeeded. */
+        execed = read(fail_pipe[0], &b, 1) <= 0;
+    }
+    close(fail_pipe[0]);
+
+    if (!execed) {
+        close(ep);
+        return -1;
+    }
+    if (dup2(ep, BLOCK_IPC_SERVER_FD) < 0) {
+        close(ep);
+        return -1;
+    }
+    if (ep != BLOCK_IPC_SERVER_FD)
+        close(ep);
+    return 0;
+}
+
 static const char *build_prompt(char *buf, int cap)
 {
     char cwd[512];
@@ -294,6 +390,10 @@ int main(int argc, char *argv[])
      * the shell stays on the direct console it was started with. */
     if (!console_is_served())
         start_console_server();
+
+    /* The block server runs beside it; without one blktest says so and the
+     * in-kernel /disk driver keeps working. */
+    start_block_server();
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

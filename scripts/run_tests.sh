@@ -162,6 +162,17 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_partition.c \
 echo "  Building test_device..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_device.c -o "$BUILD_DIR/test_device"
 
+# Test 28: kernel-side block-server client (compiles the real
+# kernel/block/block_ipc.c and the block layer).  The transport callback is
+# faked, playing the server over an in-memory disk: request packing, reply
+# validation, error mapping and counters are the real code.
+# -idirafter keeps the host headers while making the public protocol header
+# (libc/include/block_ipc.h) reachable.
+echo "  Building test_block_ipc..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -idirafter libc/include \
+	tests/test_block_ipc.c kernel/block/block_ipc.c kernel/block/block.c \
+	-o "$BUILD_DIR/test_block_ipc"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -208,6 +219,7 @@ run_test "network stack" "$BUILD_DIR/test_net"
 run_test "input keymap" "$BUILD_DIR/test_input"
 run_test "partition scanner" "$BUILD_DIR/test_partition"
 run_test "device helpers" "$BUILD_DIR/test_device"
+run_test "block server client" "$BUILD_DIR/test_block_ipc"
 
 echo ""
 echo "================"

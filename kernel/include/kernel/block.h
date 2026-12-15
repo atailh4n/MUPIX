@@ -35,6 +35,7 @@ struct block_device {
 #define BLOCK_ERR_INVALID  (-1)   /* bad argument or missing operation */
 #define BLOCK_ERR_RANGE    (-2)   /* request outside the device geometry */
 #define BLOCK_ERR_DUPLICATE (-3)  /* a device with this name is registered */
+#define BLOCK_ERR_IO       (-4)   /* the driver or the device failed */
 
 /**
  * block_register - Add a device to the list

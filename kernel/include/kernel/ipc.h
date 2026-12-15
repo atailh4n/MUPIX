@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct object_header;
+
 /**
  * Synchronous message IPC over endpoint objects.
  *
@@ -92,6 +94,26 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out);
  */
 int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
              uintptr_t *out_buf);
+
+/**
+ * ipc_kernel_call - Call an endpoint object the kernel holds directly
+ * @ep_obj: endpoint object (the caller holds a reference)
+ * @msg:    four request words
+ * @out:    receives the four reply words
+ *
+ * The kernel-initiated form of ipc_call(): no descriptor table is
+ * involved, so a kernel task (or a kernel path running in a user task's
+ * context) can rendezvous with a server that holds a handle to the same
+ * endpoint.  The server sees an ordinary call message -- recv() then
+ * reply() -- and reply() wakes this caller.  Blocks the caller exactly
+ * like ipc_call(); no spinlock is held across the block (the endpoint lock
+ * is dropped before the context switch, see kernel/ipc/ipc.c).
+ *
+ * Returns 0 with @out filled, or -1 (bad object/type, or the server exited
+ * without replying).
+ */
+int ipc_kernel_call(struct object_header *ep_obj, const uintptr_t msg[4],
+                    uintptr_t out[4]);
 
 /**
  * ipc_reply - Answer the call this task received

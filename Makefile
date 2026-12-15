@@ -191,6 +191,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
+	kernel/block/block_ipc.o \
 	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
@@ -240,6 +241,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
+	kernel/block/block_ipc.o \
 	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
@@ -300,7 +302,7 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/dispsrv/dispsrv user/term/term \
 	user/thtest/thtest user/futextest/futextest user/ping/ping \
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
-	user/devtest/devtest
+	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -346,6 +348,7 @@ endif
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
 	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
 	$(BARCH)/user/ping/ping.d \
+	$(BARCH)/user/blksrv/ata.d $(BARCH)/user/blksrv/virtio_blk.d \
 	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
 
 # Default target
@@ -366,7 +369,8 @@ MUPIX_VERSION  := $(shell awk '/#define MUPIX_VERSION_(MAJOR|MINOR|PATCH)/ {prin
 MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kernel/include/kernel/version.h)
 PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
-	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1
+	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
+	blksrv:0.1 blktest:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -507,6 +511,22 @@ $(BARCH)/user/devtest/devtest: $(BARCH)/user/devtest/devtest.o $(BUILD_LIBC) $(U
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+# The block server links only its own architecture's disk backend: ATA PIO
+# on i386, virtio-blk on riscv64 (see user/blksrv/dev.h).
+ifeq ($(ARCH),i386)
+BLKSRV_BACKEND = $(BARCH)/user/blksrv/ata.o
+else
+BLKSRV_BACKEND = $(BARCH)/user/blksrv/virtio_blk.o
+endif
+
+$(BARCH)/user/blksrv/blksrv: $(BARCH)/user/blksrv/blksrv.o $(BLKSRV_BACKEND) $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(BARCH)/user/blksrv/blksrv.o $(BLKSRV_BACKEND)
+
+$(BARCH)/user/blktest/blktest: $(BARCH)/user/blktest/blktest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -634,6 +654,22 @@ $(BARCH)/user/devtest/devtest.o: user/devtest/devtest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
+$(BARCH)/user/blksrv/blksrv.o: user/blksrv/blksrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/blksrv/ata.o: user/blksrv/ata.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/blksrv/virtio_blk.o: user/blksrv/virtio_blk.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/blktest/blktest.o: user/blktest/blktest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
 # crt0 assembly
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
 	@mkdir -p $(dir $@)
@@ -752,6 +788,11 @@ usb: iso
 # Test targets
 test: test-build test-host
 
+# Block-server round trip under QEMU (needs a second data disk, see the
+# script; the kernel /disk mount stays on its own device).
+blocktest:
+	@./scripts/run_blocktest.sh $(ARCH)
+
 test-build: all
 	@echo "Build test passed"
 
@@ -810,4 +851,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host check sdk sdk-examples musl musl-run
+.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest check sdk sdk-examples musl musl-run

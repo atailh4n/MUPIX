@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.13** (see `sdk/VERSION`)
+**ABI version: 0.15** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -927,6 +927,68 @@ flags)` installs two descriptors to it -- the read end (rights
   all accounted for. The object lives while either end is open.
 * `lseek` on a pipe is `-ESPIPE`.
 
+### 6.7 Block server protocol
+
+Implemented by `user/blksrv` (server), `user/blktest` (test client) and the
+public header `libc/include/block_ipc.h`; the kernel-side client is
+`kernel/block/block_ipc.c` (`kernel/include/kernel/block_ipc.h`).
+
+The block server is a normal user process that owns a block-device
+capability (7.3) and drives the hardware itself: ATA PIO through the port
+window on i386, virtio-blk through the MMIO window on riscv64. The shell
+starts it like the console server (fork/exec with one endpoint) and keeps
+the client end at the fixed descriptor `BLOCK_IPC_SERVER_FD` (7), so every
+program the shell runs inherits it. There is no name service: fd 7 is the
+rendezvous, exactly like the display fd convention.
+
+Messages use the ordinary endpoint words (6.2); `send` carries the data
+buffer as one capability and `recv` takes the reply. `call`/`reply` are not
+used because `call` cannot transfer a capability.
+
+| Direction | Words |
+|-----------|-------|
+| request | `{op, lba_hi, lba_lo, count}` + capability |
+| reply | `{status, bytes, value0, value1}` |
+
+* `op`: `BLOCK_OP_READ` (1), `BLOCK_OP_WRITE` (2) or `BLOCK_OP_QUERY` (3).
+  `lba_hi`/`lba_lo` are the 64-bit LBA, `count` the number of sectors.
+* The capability is the data buffer for READ/WRITE (`-1` for QUERY). The
+  client allocates it (`shm_create` or `dma_create`), maps it, sends the
+  descriptor with the request and reads the data from its own mapping
+  after the reply. The server maps the received handle, performs the I/O,
+  replies, unmaps and closes it.
+* `status` is 0 or a negative errno (`-ENODEV` no device, `-EINVAL` bad
+  request/buffer, `-EIO` device error, `-ERANGE` past the geometry or the
+  transfer cap). For READ/WRITE `bytes` is the transferred byte count; for
+  QUERY it is the sector size and `value0`/`value1` the sector count
+  (low/high 32 bits).
+* One request carries at most `BLOCK_IPC_MAX_BYTES` (64 KiB). The buffer
+  must be at least `count * sector_size` bytes (the server cannot query an
+  object's size). virtio-blk addresses memory physically and therefore
+  requires a DMA buffer (`dma_create`); ATA PIO copies through the CPU and
+  accepts any shm.
+* The endpoint is a rendezvous: the server handles one request at a time
+  and requests from several clients are serialized. There are no timeouts;
+  a client that sends and never receives leaves the server blocked in its
+  reply.
+
+The server prefers a second disk (`hdc`/`hdb` on i386, `vdb` on riscv64)
+when one exists, so the kernel's `/disk` mount keeps its own device and
+in-kernel driver; taking over the only virtio-blk device would reset the
+queue that driver is using. Switching `/disk` to this server is the
+filesystem-server task. Without any block device the server still answers,
+with `-ENODEV`, so a client gets an error instead of blocking.
+
+The kernel-side remote device (`block_remote_t`) is the same protocol
+behind a `block_device_t`: `read`/`write` pack a request, hand it to a
+transport callback and block until the reply. Its kernel IPC primitive is
+`ipc_kernel_call(ep_obj, msg, out)` (kernel/ipc/ipc.c), the kernel-initiated
+form of `call` (no descriptor table involved; the endpoint lock is dropped
+before the block). No server is attached and `/disk` is not switched over in
+this version; the transport glue and the mount switch are deferred. The
+host suite `test_block_ipc` drives the real remote device with a fake
+transport.
+
 ---
 
 ## 7. Shared memory
@@ -1519,6 +1581,10 @@ may change at any time.
   published under `/devices` (and with which names), the exact MMIO area
   constants, the port ranges recorded per device, the root-only DMA rule
   and the physical-address return encoding of `dma_phys`.
+* The block-server protocol (6.7) and its fixed client descriptor
+  (`BLOCK_IPC_SERVER_FD` = 7), the 64 KiB transfer cap, the reply encoding
+  of QUERY and the device preference of the server. The kernel-side remote
+  block device is not part of the user ABI.
 
 ### 12.3 UNSPECIFIED
 
@@ -1530,7 +1596,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.12`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.15`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -1621,6 +1687,8 @@ so the staging directory contains exactly those public headers. Arch headers
 | handle encoding, access bits | `kernel/include/kernel/object.h`, `kernel/object/object.c` |
 | fd layer | `kernel/include/kernel/fd.h`, `kernel/fs/fd.c` |
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
+| block server protocol | `libc/include/block_ipc.h`, `user/blksrv/`, `user/blktest/` |
+| remote block device | `kernel/include/kernel/block_ipc.h`, `kernel/block/block_ipc.c` |
 | pipes | `kernel/include/kernel/pipe.h`, `kernel/ipc/pipe.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
 | device objects, MMIO and port I/O | `kernel/include/kernel/device.h`, `kernel/device/device.c` |

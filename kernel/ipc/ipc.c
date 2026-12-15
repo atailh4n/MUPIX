@@ -347,21 +347,28 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
     return 0;
 }
 
-int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
-             uintptr_t *out_buf)
+/*
+ * Call/reply core shared by ipc_call() (a user caller naming an fd) and
+ * ipc_kernel_call() (a kernel caller holding the endpoint object).
+ *
+ * @ep_obj must be an endpoint object with a live caller interest; the
+ * endpoint lock is held until the caller is on the reply queue, so the
+ * server cannot reply early.  The reply words end up in the caller's
+ * ipc_msg.  The caller is responsible for any user-buffer validation.
+ */
+static int ipc_call_words(object_header_t *ep_obj, uintptr_t m0, uintptr_t m1,
+                          uintptr_t m2, uintptr_t m3)
 {
-    object_header_t *ep_obj =
-        endpoint_object_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
-    endpoint_body_t *ep = ep_obj ? object_body(ep_obj) : NULL;
+    endpoint_body_t *ep;
     sched_task_t *self = sched_get_current();
     sched_task_t *receiver;
     uint32_t flags;
-    int status;
 
-    if (!ep || !self || !out_buf)
+    if (!ep_obj || ep_obj->type != &endpoint_type_desc || !self)
         return -1;
 
-    if (!paging_user_range_ok((uintptr_t)out_buf, sizeof(uintptr_t) * 4, true))
+    ep = object_body(ep_obj);
+    if (!ep)
         return -1;
 
     spin_lock_irqsave(&ep->lock, &flags);
@@ -380,10 +387,6 @@ int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
         object_reference(ep_obj);
         sched_wake(receiver, 0);
 
-        /*
-         * Block awaiting the reply.  The endpoint lock is held until we
-         * are on the reply queue, so the server cannot reply early.
-         */
         sched_block_prepare(&ep->reply_waiters);
         spin_unlock_irqrestore(&ep->lock, flags);
     }
@@ -400,12 +403,44 @@ int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
         spin_unlock_irqrestore(&ep->lock, flags);
     }
 
-    status = sched_block_finish();
-    if (status < 0)
+    return sched_block_finish();
+}
+
+int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
+             uintptr_t *out_buf)
+{
+    object_header_t *ep_obj =
+        endpoint_object_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    sched_task_t *self = sched_get_current();
+
+    if (!ep_obj || !self || !out_buf)
+        return -1;
+
+    if (!paging_user_range_ok((uintptr_t)out_buf, sizeof(uintptr_t) * 4, true))
+        return -1;
+
+    if (ipc_call_words(ep_obj, m0, m1, m2, m3) < 0)
         return -1;
 
     /* reply() stored the reply words in our ipc_msg. */
     ipc_copy_words_out(self->ipc_msg, out_buf);
+    return 0;
+}
+
+int ipc_kernel_call(object_header_t *ep_obj, const uintptr_t msg[4],
+                    uintptr_t out[4])
+{
+    sched_task_t *self = sched_get_current();
+
+    if (!self || !msg || !out)
+        return -1;
+
+    if (ipc_call_words(ep_obj, msg[0], msg[1], msg[2], msg[3]) < 0)
+        return -1;
+
+    for (int i = 0; i < 4; i++)
+        out[i] = self->ipc_msg[i];
+
     return 0;
 }
 
