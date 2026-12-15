@@ -236,6 +236,7 @@ KERNEL_OBJS = \
 	kernel/panic.o \
 	kernel/mm/pmm.o \
 	kernel/mm/kmalloc.o \
+	kernel/mm/memmap.o \
 	kernel/mm/vma.o \
 	kernel/mm/user_vm.o \
 	kernel/mm/sched.o \

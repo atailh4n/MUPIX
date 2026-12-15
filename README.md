@@ -12,14 +12,34 @@
   </a>
 </p>
 
-A from-scratch operating system in C and assembly. It has its own boot path,
-memory management, an object manager with capability handles, IPC, a Unix-style
-VFS over FAT32, a preemptive SMP scheduler and a freestanding userland.
+A from-scratch operating system in C and assembly. It is a capability-based
+hybrid kernel, not a microkernel: the kernel and the hardware drivers run in
+ring 0, while the service layer runs in ring 3 as separate processes over IPC.
+It has its own boot path, memory management, an object manager with capability
+handles, IPC, a Unix-style VFS over FAT32, a preemptive SMP scheduler and a
+freestanding userland.
 
 Two architectures are supported:
 
 - **i386** - the reference platform, complete userland
 - **riscv64** - OpenSBI, Sv39, virtio devices, SMP; runs musl
+
+---
+
+## Ring 0 and ring 3
+
+The split is by mechanism, not by ideology:
+
+- **Ring 0 (kernel):** scheduling and processes, virtual memory and the PMM,
+  the object manager and IPC, the VFS and file descriptors, the syscall layer,
+  PCI enumeration, the virtio transports, and the device drivers (virtio-gpu,
+  virtio-net, virtio-input, ATA, VGA, ...).
+- **Ring 3 (userland):** init, the shell and programs, plus the servers that
+  provide policy and multiplexing over IPC endpoints: console, block,
+  filesystem, network, process and display.
+
+So MUPIX is a hybrid: a kernel with its drivers in ring 0, surrounded by a
+ring-3 service layer - not a microkernel with the drivers moved out.
 
 ---
 

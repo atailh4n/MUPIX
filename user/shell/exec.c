@@ -512,6 +512,10 @@ static int b_reboot(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+    out_str("System rebooting...\n");
+    /* write(2) only hands the line to the console server: give it a tick
+     * to drain it before the kernel resets the machine. */
+    sleep(1);
     syscall(9, 0, 0, 0); /* reboot */
     err_str("reboot: not supported\n");
     return 1;
@@ -521,6 +525,10 @@ static int b_shutdown(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+    out_str("System shutting down...\n");
+    /* write(2) only hands the line to the console server: give it a tick
+     * to drain it before the kernel powers the machine off. */
+    sleep(1);
     if (shutdown() < 0) {
         err_str("shutdown: not supported on this platform\n");
         return 1;

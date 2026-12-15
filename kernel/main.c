@@ -237,7 +237,8 @@ void kernel_main(const boot_info_t *info)
     vfs_boot_self_test(disk_mounted);
 
     console_puts("Kernel loaded.\n");
-    console_puts("[MUPIX " MUPIX_VERSION_FULL " - Microkernel, Unified, POSIX]\n");
+    console_puts("[MUPIX " MUPIX_VERSION_FULL
+                 " - capability-based hybrid kernel, ring-3 services]\n");
     console_puts("Copyright (C) 2026 Ata Ilhan Kokturk\n");
     console_puts("\n");
     console_puts("This program is free software; you can redistribute it and/or modify\n");

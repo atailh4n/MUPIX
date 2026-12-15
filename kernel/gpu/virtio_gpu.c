@@ -264,10 +264,10 @@ static int gpu_cmd(uint32_t req_len, uint32_t expect)
     return resp_type == expect ? 0 : -1;
 }
 
-/* Query scanout info.  Purely informational (the scanout size is chosen by
- * SET_SCANOUT), but it proves the control queue round-trips. */
-static int gpu_get_display_info(uint32_t *width, uint32_t *height,
-                                uint32_t *enabled)
+/* Query the size of scanout 0.  This is the size the user actually sees,
+ * so the framebuffer, the 2D resource and the scanout rectangle all use
+ * it (clamped by the caller). */
+static int gpu_get_display_info(uint32_t *width, uint32_t *height)
 {
     virtio_gpu_resp_display_info_t *resp =
         (virtio_gpu_resp_display_info_t *)(gpu.cmd + GPU_RESP_OFFSET);
@@ -279,7 +279,6 @@ static int gpu_get_display_info(uint32_t *width, uint32_t *height,
 
     *width = resp->display[0].rect.width;
     *height = resp->display[0].rect.height;
-    *enabled = resp->display[0].enabled;
     return 0;
 }
 
@@ -369,14 +368,108 @@ static int gpu_resource_flush(uint32_t resource_id, uint32_t x, uint32_t y,
 }
 
 /* ------------------------------------------------------------------ */
+/* Scanout geometry                                                    */
+/* ------------------------------------------------------------------ */
+
+/* A report beyond any plausible display is a broken device answer. */
+#define GPU_REPORT_MAX 16384u
+
+/* Below this the text console is no longer worth using. */
+#define GPU_MIN_WIDTH  320u
+#define GPU_MIN_HEIGHT 240u
+
+/*
+ * Framebuffer memory budget: at most a quarter of the frames still free,
+ * so the rest of the system keeps its memory.  Returns bytes.
+ */
+static uint32_t gpu_fb_budget(void)
+{
+    const size_t frames = pmm_free_frames();
+    /* Clamp before multiplying: size_t is 32 bits on i386. */
+    const size_t max_frames = 0xFFFFFFFFu / PMM_FRAME_SIZE;
+    const uint32_t bytes = frames > max_frames
+                               ? 0xFFFFFFFFu
+                               : (uint32_t)frames * PMM_FRAME_SIZE;
+
+    return bytes / 4;
+}
+
+/* Does w x h at 32 bpp fit in @budget bytes?  The largest geometry
+ * (4096x4096) is 64 MiB, so the product stays in 32 bits. */
+static bool gpu_mode_fits(uint32_t w, uint32_t h, uint32_t budget)
+{
+    return w != 0 && h != 0 && w * h <= budget / 4;
+}
+
+/*
+ * Choose the framebuffer geometry from what scanout 0 reports.
+ *
+ * The reported size is what the user sees, so it wins; it is clamped to
+ * the driver maximum and shrunk (aspect ratio preserved, whole 8-pixel
+ * font cells) until it fits @budget_bytes.  A zero or implausible report
+ * falls back to 1024x768.  Returns false when not even that fits.
+ */
+static bool gpu_choose_mode(uint32_t reported_w, uint32_t reported_h,
+                            uint32_t budget_bytes, uint32_t *out_w,
+                            uint32_t *out_h)
+{
+    uint32_t w = reported_w;
+    uint32_t h = reported_h;
+
+    if (w == 0 || h == 0 || w > GPU_REPORT_MAX || h > GPU_REPORT_MAX)
+    {
+        w = VIRTIO_GPU_DEFAULT_WIDTH;
+        h = VIRTIO_GPU_DEFAULT_HEIGHT;
+    }
+
+    if (w > VIRTIO_GPU_MAX_WIDTH)
+        w = VIRTIO_GPU_MAX_WIDTH;
+    if (h > VIRTIO_GPU_MAX_HEIGHT)
+        h = VIRTIO_GPU_MAX_HEIGHT;
+
+    /* Whole font cells only: the text console is 8x8. */
+    w &= ~7u;
+    h &= ~7u;
+
+    while (!gpu_mode_fits(w, h, budget_bytes) &&
+           (w > GPU_MIN_WIDTH || h > GPU_MIN_HEIGHT))
+    {
+        w = (w * 3 / 4) & ~7u;
+        h = (h * 3 / 4) & ~7u;
+    }
+
+    if (w < GPU_MIN_WIDTH || h < GPU_MIN_HEIGHT ||
+        !gpu_mode_fits(w, h, budget_bytes))
+        return false;
+
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+/* One contiguous physical run for the framebuffer, rounded up to whole
+ * frames.  @bytes is the exact backing length, not the rounded one. */
+static bool gpu_alloc_fb(uint32_t w, uint32_t h, phys_addr_t *pa,
+                        uint32_t *bytes)
+{
+    const uint32_t size = w * h * 4;
+    const size_t frames = ((size_t)size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+
+    if (!pmm_alloc_contiguous(frames, pa))
+        return false;
+    *bytes = size;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
 /* Public interface                                                    */
 /* ------------------------------------------------------------------ */
 
 int virtio_gpu_init_transport(const virtio_gpu_transport_t *transport)
 {
     struct fb_info fb;
-    uint32_t display_width = 0, display_height = 0, display_enabled = 0;
-    const size_t fb_bytes = (size_t)VIRTIO_GPU_WIDTH * VIRTIO_GPU_HEIGHT * 4;
+    uint32_t display_width = 0, display_height = 0;
+    uint32_t width, height, fb_bytes = 0;
     phys_addr_t fb_pa = 0;
 
     if (!transport || !transport->queue || !transport->notify)
@@ -396,48 +489,74 @@ int virtio_gpu_init_transport(const virtio_gpu_transport_t *transport)
     memset(gpu.cmd, 0, PMM_FRAME_SIZE);
     gpu.transport_ready = true;
 
-    if (gpu_get_display_info(&display_width, &display_height,
-                             &display_enabled) != 0)
+    if (gpu_get_display_info(&display_width, &display_height) != 0)
     {
         console_puts("[--] gpu: no display info from the control queue\n");
         return -1;
     }
 
-    console_puts("[GPU] scanout 0 ");
-    console_putdec(display_width);
-    console_puts("x");
-    console_putdec(display_height);
-    console_puts(display_enabled ? " enabled\n" : " disabled\n");
-
     /*
      * The framebuffer: one contiguous physical run reached through the
      * direct map.  The device gets the physical address in the backing
-     * entry; the fb core draws through the virtual alias.
+     * entry; the fb core draws through the virtual alias.  The geometry is
+     * the scanout's own, clamped to the driver bounds and to free memory.
      */
-    if (!pmm_alloc_contiguous(fb_bytes / PMM_FRAME_SIZE, &fb_pa))
+    if (!gpu_choose_mode(display_width, display_height, gpu_fb_budget(),
+                         &width, &height))
     {
-        console_puts("[--] gpu: no contiguous framebuffer memory\n");
+        console_puts("[--] gpu: no usable framebuffer geometry\n");
         return -1;
     }
-    gpu.fb_pa = fb_pa;
-    gpu.width = VIRTIO_GPU_WIDTH;
-    gpu.height = VIRTIO_GPU_HEIGHT;
-    gpu.pitch = VIRTIO_GPU_WIDTH * 4;
-    memset(phys_to_virt(fb_pa), 0, fb_bytes);
 
-    console_puts("[GPU] framebuffer phys 0x");
-    put_hex((uint64_t)fb_pa, 8);
-    console_puts(" + ");
-    console_putdec((uint32_t)fb_bytes);
-    console_puts(" bytes, pitch ");
-    console_putdec(gpu.pitch);
-    console_puts("\n");
+    if (width != display_width || height != display_height)
+    {
+        console_puts("[GPU] scanout 0 reported ");
+        console_putdec(display_width);
+        console_puts("x");
+        console_putdec(display_height);
+        console_puts(", using ");
+        console_putdec(width);
+        console_puts("x");
+        console_putdec(height);
+        console_puts("\n");
+    }
+
+    if (!gpu_alloc_fb(width, height, &fb_pa, &fb_bytes))
+    {
+        /* Total memory may be enough while a contiguous run is not:
+         * retry once at the fallback geometry before giving up. */
+        if (width == VIRTIO_GPU_DEFAULT_WIDTH &&
+            height == VIRTIO_GPU_DEFAULT_HEIGHT)
+        {
+            console_puts("[--] gpu: no contiguous framebuffer memory\n");
+            return -1;
+        }
+
+        console_puts("[GPU] no contiguous memory for ");
+        console_putdec(width);
+        console_puts("x");
+        console_putdec(height);
+        console_puts(", using 1024x768\n");
+        width = VIRTIO_GPU_DEFAULT_WIDTH;
+        height = VIRTIO_GPU_DEFAULT_HEIGHT;
+        if (!gpu_alloc_fb(width, height, &fb_pa, &fb_bytes))
+        {
+            console_puts("[--] gpu: no contiguous framebuffer memory\n");
+            return -1;
+        }
+    }
+
+    gpu.fb_pa = fb_pa;
+    gpu.width = width;
+    gpu.height = height;
+    gpu.pitch = width * 4;
+    memset(phys_to_virt(fb_pa), 0, fb_bytes);
 
     if (gpu_resource_create_2d(GPU_RESOURCE_ID,
                               VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM, gpu.width,
                               gpu.height) != 0 ||
         gpu_resource_attach_backing(GPU_RESOURCE_ID, (uint64_t)fb_pa,
-                                    (uint32_t)fb_bytes) != 0 ||
+                                    fb_bytes) != 0 ||
         gpu_set_scanout(GPU_SCANOUT_ID, GPU_RESOURCE_ID, 0, 0, gpu.width,
                         gpu.height) != 0)
     {
@@ -479,7 +598,9 @@ int virtio_gpu_init_transport(const virtio_gpu_transport_t *transport)
     console_putdec(gpu.width);
     console_puts("x");
     console_putdec(gpu.height);
-    console_puts(" framebuffer\n");
+    console_puts(" framebuffer, scanout ");
+    console_putdec(GPU_SCANOUT_ID);
+    console_putc('\n');
     return 0;
 }
 

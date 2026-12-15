@@ -22,6 +22,7 @@
 #include <kernel/display.h>
 #include <kernel/fd.h>
 #include <kernel/kmalloc.h>
+#include <kernel/memmap.h>
 #include <kernel/net.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
@@ -112,6 +113,67 @@ static void parse_reg(const void *reg, uint32_t len, uint32_t addr_cells,
     }
 }
 
+/*
+ * Normalize the boot lists before they are logged and handed to the PMM.
+ * The same physical range can arrive from several sources (the DTB's
+ * /reserved-memory, the conservative firmware span below the kernel, the
+ * kernel image, the page-table arena, the DTB itself), and the log used
+ * to list the duplicates as separate lines.
+ */
+static void merge_memmap_lists(void)
+{
+    static memmap_range_t merged[PMM_MAX_RESERVED];
+
+    /*
+     * Usable regions can overlap or touch too.  The /memory entries are
+     * all usable today; a mixed list is left untouched rather than merged
+     * across a usability boundary (the PMM treats non-usable entries as
+     * reserved).
+     */
+    bool all_usable = true;
+    for (size_t i = 0; i < memmap.region_count; i++)
+    {
+        if (!regions[i].usable)
+        {
+            all_usable = false;
+            break;
+        }
+    }
+    if (all_usable)
+    {
+        size_t n = memmap.region_count;
+
+        for (size_t i = 0; i < n; i++)
+        {
+            merged[i].start = (uint64_t)regions[i].start;
+            merged[i].end = (uint64_t)regions[i].end;
+        }
+        n = memmap_range_merge(merged, n);
+        for (size_t i = 0; i < n; i++)
+        {
+            regions[i].start = (phys_addr_t)merged[i].start;
+            regions[i].end = (phys_addr_t)merged[i].end;
+            regions[i].usable = true;
+        }
+        memmap.region_count = n;
+    }
+
+    /* Reserved regions: firmware entries, our spans and the DTB overlap. */
+    size_t n = memmap.reserved_count;
+    for (size_t i = 0; i < n; i++)
+    {
+        merged[i].start = (uint64_t)reserved[i].start;
+        merged[i].end = (uint64_t)reserved[i].end;
+    }
+    n = memmap_range_merge(merged, n);
+    for (size_t i = 0; i < n; i++)
+    {
+        reserved[i].start = (phys_addr_t)merged[i].start;
+        reserved[i].end = (phys_addr_t)merged[i].end;
+    }
+    memmap.reserved_count = n;
+}
+
 static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
 {
     uint32_t node, len, addr_cells, size_cells;
@@ -182,6 +244,9 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
 
     /* The device tree blob is live memory: paging and FDT reads use it. */
     add_reserved(dtb_pa, dtb_pa + dtb_size);
+
+    /* Sort and coalesce: no range is listed (or reserved) twice. */
+    merge_memmap_lists();
 
     console_puts("[memmap] usable regions:\n");
     for (size_t i = 0; i < memmap.region_count; i++)

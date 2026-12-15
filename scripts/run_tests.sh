@@ -193,6 +193,13 @@ clang -O2 -Wall -Wextra -std=c11 -fno-builtin -I. \
 clang -O2 -Wall -Wextra -std=c11 -I. -c tests/test_stdio.c -o "$BUILD_DIR/test_stdio.o"
 clang "$BUILD_DIR/test_stdio.o" "$BUILD_DIR/stdio_renamed.o" -o "$BUILD_DIR/test_stdio"
 
+# Test 31: boot memory-map normalization (compiles the real
+# kernel/mm/memmap.c).  Pure range arithmetic: empty/inverted ranges,
+# sorting, adjacent/overlapping/contained ranges and duplicates.
+echo "  Building test_memmap..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_memmap.c \
+	kernel/mm/memmap.c -o "$BUILD_DIR/test_memmap"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -242,6 +249,7 @@ run_test "device helpers" "$BUILD_DIR/test_device"
 run_test "block server client" "$BUILD_DIR/test_block_ipc"
 run_test "comm names" "$BUILD_DIR/test_comm"
 run_test "stdio line buffering" "$BUILD_DIR/test_stdio"
+run_test "memmap merge" "$BUILD_DIR/test_memmap"
 
 echo ""
 echo "================"

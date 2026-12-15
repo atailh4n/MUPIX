@@ -42,6 +42,7 @@ change breaks a test:
 | `test_block_ipc` | `tests/test_block_ipc.c` + `kernel/block/block_ipc.c`, `kernel/block/block.c` | Real code: the kernel-side block-server client driven by a fake transport that plays the server over an in-memory disk (request packing, reply validation, error mapping, counters). The IPC transport itself needs the scheduler; `user/blktest` covers the server in QEMU. |
 | `test_comm` | `tests/test_comm.c` + `kernel/include/kernel/process.h` | Real code: the pure comm-name helper (basename, truncation to 15 bytes, NUL termination) that ps prints. |
 | `test_stdio` | `tests/test_stdio.c` + `libc/src/stdio.c` | Real code: the line-buffered writer with `write(2)` captured by the test (newline included in the line's single write, partial lines only at exit). |
+| `test_memmap` | `tests/test_memmap.c` + `kernel/mm/memmap.c` | Real code: the boot memory-map range merge (sort, coalesce overlaps and adjacency, drop empty ranges). |
 
 ## Adding a suite
 

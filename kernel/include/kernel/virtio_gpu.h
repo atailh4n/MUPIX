@@ -30,9 +30,15 @@
  * that stops answering is an error, never a hang.
  */
 
-/* Geometry of the scanout this driver creates (32 bpp, pitch = width*4). */
-#define VIRTIO_GPU_WIDTH  1024u
-#define VIRTIO_GPU_HEIGHT 768u
+/*
+ * Scanout geometry.  The device's reported display size wins (clamped to
+ * these bounds and to free memory); the fallback is used when the device
+ * reports nothing plausible.  32 bpp, pitch = width * 4.
+ */
+#define VIRTIO_GPU_DEFAULT_WIDTH  1024u
+#define VIRTIO_GPU_DEFAULT_HEIGHT 768u
+#define VIRTIO_GPU_MAX_WIDTH      4096u
+#define VIRTIO_GPU_MAX_HEIGHT     4096u
 
 /*
  * One instantiated transport, supplied by the arch driver after its

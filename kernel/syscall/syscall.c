@@ -433,7 +433,11 @@ static intptr_t sys_reboot(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    console_puts("System rebooting..."); console_putc('\n');
+    /* The caller (the shell) already told the user; keep the kernel log
+     * record without racing its queued console output. */
+#if CONFIG_KMSG
+    kmsg_emit("System rebooting...\n", 0x0F);
+#endif
     arch_syscall_reboot();
     return 0;
 }
@@ -448,7 +452,11 @@ static intptr_t sys_shutdown(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    console_puts("System shutting down..."); console_putc('\n');
+    /* The caller (the shell) already told the user; keep the kernel log
+     * record without racing its queued console output. */
+#if CONFIG_KMSG
+    kmsg_emit("System shutting down...\n", 0x0F);
+#endif
     arch_syscall_shutdown();
 
     /* Only reached when the platform has no usable shutdown path. */
