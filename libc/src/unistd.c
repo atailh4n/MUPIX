@@ -21,8 +21,12 @@ int execve(const char *path, char *const argv[], char *const envp[])
     return syscall(6, (uintptr_t)path, (uintptr_t)argv, (uintptr_t)envp);
 }
 
+/* libc/src/stdio.c: deliver a partial line before the process goes away. */
+void stdio_flush(void);
+
 void exit(int status)
 {
+    stdio_flush();
     syscall(5, status, 0, 0);
     while (1)
         ;

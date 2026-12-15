@@ -4,12 +4,15 @@
 #
 #   scripts/run_nettest.sh [i386|riscv64]
 #
-# riscv64 gets TWO virtio-net devices: the kernel drives the first one and
-# the user-space network server (user/netsrv) owns the second, so the
-# kernel's own ping command still works in the same boot.  i386 has one
-# virtio-net-pci device: the server cannot drive the virtio-pci transport
-# from ring 3 (no PCI config access) and exits with the documented message;
-# nettest then exercises the kernel stack as the fallback.
+# ONE NIC, ONE DRIVER (see kernel/include/kernel/config.h):
+#   riscv64  the kernel gives the NIC up (CONFIG_KERNEL_NET=0 by default),
+#            netsrv owns /devices/virtio-net, and nettest pings through the
+#            server.  The kernel's own `ping` reports no network device -
+#            that is expected: the NIC belongs to the server in this boot.
+#   i386     the transport is virtio-pci and ring 3 cannot reach PCI config
+#            space, so the kernel keeps the NIC (CONFIG_KERNEL_NET=1), netsrv
+#            exits with one documented line, and nettest/ping use the kernel
+#            stack.
 #
 # A host python http.server on 127.0.0.1:8000 serves hello.txt; QEMU
 # user-mode networking maps the guest's 10.0.2.2 to the host loopback, so
@@ -42,12 +45,11 @@ if [ "$ARCH" = "i386" ]; then
     BOOT_WAIT=5
     NET_WAIT=40
 else
+    # One NIC: the server owns it, the kernel stack has no device.
     QEMU=(qemu-system-riscv64 -M virt -m 128M -nographic
         -kernel build/riscv64/kernel.bin
         -device virtio-net-device,netdev=n0
-        -netdev user,id=n0
-        -device virtio-net-device,netdev=n1
-        -netdev user,id=n1)
+        -netdev user,id=n0)
     BOOT_WAIT=10
     NET_WAIT=45
 fi
@@ -67,12 +69,12 @@ grep -q 'nettest: PASS' "$LOG" || { echo "FAIL: nettest"; exit 1; }
 grep -q 'nettest: FAIL' "$LOG" && { echo "FAIL: nettest reported failures"; exit 1; }
 if [ "$ARCH" = "riscv64" ]; then
     grep -q 'network server on fd 9' "$LOG" || { echo "FAIL: nettest did not use the server"; exit 1; }
-    grep -q 'netsrv: /devices/virtio-net1' "$LOG" || { echo "FAIL: the server did not take the second NIC"; exit 1; }
-    grep -q '0% packet loss' "$LOG" || { echo "FAIL: the kernel ping did not work"; exit 1; }
+    grep -q 'netsrv: /devices/virtio-net ' "$LOG" || { echo "FAIL: the server did not take the NIC"; exit 1; }
+    # The kernel gave the NIC up: its ping must say so instead of timing out.
+    grep -q 'ping: no network device' "$LOG" || { echo "FAIL: the kernel ping did not report the missing device"; exit 1; }
 else
     grep -q 'network server absent' "$LOG" || { echo "FAIL: i386 did not report the fallback"; exit 1; }
-    # The console server interleaves output, so match the stable prefix.
-    grep -q 'netsrv: i386:' "$LOG" || { echo "FAIL: no i386 server message"; exit 1; }
+    grep -q 'netsrv: i386: no PCI config space' "$LOG" || { echo "FAIL: no i386 server message"; exit 1; }
     grep -q '0% packet loss' "$LOG" || { echo "FAIL: the kernel ping did not work"; exit 1; }
 fi
 echo "PASS: network server test in QEMU ($ARCH)"

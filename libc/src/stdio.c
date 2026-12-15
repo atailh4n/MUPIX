@@ -22,17 +22,28 @@ static void flush_buffer(void)
     }
 }
 
+/*
+ * Flush a partial line.  exit() calls this before the exit syscall, so a
+ * program that ends without a final newline still delivers its output.
+ * (The buffer is line-buffered: a whole line leaves in ONE write call.)
+ */
+void stdio_flush(void)
+{
+    flush_buffer();
+}
+
 static void putchar_int(char c)
 {
-    if (c == '\n')
-    {
-        flush_buffer();
-        write(1, "\n", 1);
-        return;
-    }
     if (print_buffer_idx >= (int)sizeof(print_buffer) - 1)
         flush_buffer();
     print_buffer[print_buffer_idx++] = c;
+    /*
+     * The newline belongs to the line it ends: flushing before storing it
+     * split every line into a payload write and a separate "\n" write,
+     * which let another process's output land between them.
+     */
+    if (c == '\n')
+        flush_buffer();
 }
 
 static void print_string(const char *str)
@@ -127,7 +138,6 @@ int printf(const char *format, ...)
     }
 
     va_end(args);
-    flush_buffer();
     return 0;
 }
 

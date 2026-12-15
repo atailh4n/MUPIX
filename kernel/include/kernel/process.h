@@ -1,11 +1,19 @@
 #ifndef KERNEL_PROCESS_H
 #define KERNEL_PROCESS_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <kernel/fd.h>
 #include <kernel/types.h>
 #include <kernel/vfs.h>
+
+/*
+ * Command name length (including the NUL), Linux's TASK_COMM_LEN.  The
+ * name is shared by every thread of the process: a thread row in ps
+ * shows the same comm as its leader.
+ */
+#define PROCESS_COMM_LEN 16
 
 /*
  * Process: the shared state of one address space.
@@ -59,6 +67,7 @@ typedef struct process
     uint8_t has_exited;    /* no live thread left: waitable */
     uint32_t refcount;     /* atomic: threads + identity reference */
     uint32_t thread_count; /* atomic: threads that have not exited */
+    char comm[PROCESS_COMM_LEN]; /* executable basename (ps), NUL-terminated */
 
     /* ---- shared address-space state (moved from sched_task_t) ---- */
     phys_addr_t page_dir;
@@ -78,6 +87,36 @@ typedef struct process
     uintptr_t brk_limit;
     uintptr_t mmap_hint;
 } process_t;
+
+/*
+ * Copy the executable basename of @path into @comm, truncated to
+ * PROCESS_COMM_LEN - 1 bytes and always NUL-terminated.  Pure (no kernel
+ * state), so the host test suite compiles it directly from this header.
+ */
+static inline void process_comm_from_path(char comm[PROCESS_COMM_LEN],
+                                          const char *path)
+{
+    const char *base = path;
+    size_t n = 0;
+
+    if (!comm)
+        return;
+    comm[0] = '\0';
+    if (!path || !*path)
+        return;
+
+    for (const char *p = path; *p; p++)
+    {
+        if (*p == '/')
+            base = p + 1;
+    }
+    while (base[n] && n < PROCESS_COMM_LEN - 1)
+    {
+        comm[n] = base[n];
+        n++;
+    }
+    comm[n] = '\0';
+}
 
 /*
  * Create the process for a kernel-only task (idle tasks, boot helpers):

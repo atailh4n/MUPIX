@@ -10,6 +10,7 @@
  * The prompt shows the current directory: "mupix:/disk$ ".
  */
 #include <display.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <block_ipc.h>
 #include <fs_ipc.h>
@@ -88,6 +89,46 @@ static void write_str(const char *s)
         s += w;
         n -= w;
     }
+}
+
+/*
+ * Server readiness handshake.
+ *
+ * The CLOEXEC pipes used for consrv only prove that exec succeeded, not
+ * that the server can serve: fssrv used to start before blksrv had its
+ * endpoint live and mounted nothing ("no block server (errno 19)").
+ * Servers that need a device or a mount write one byte 'R' on a ready
+ * pipe once their endpoint is served, and the shell waits for it before
+ * installing the client fd or starting the next server.
+ *
+ * BOUNDED: the read end is non-blocking and retried once per tick, so a
+ * wedged server costs a timeout instead of hanging the boot.  EOF (the
+ * server exited or closed the pipe) fails immediately.  A failed
+ * handshake leaves the client fd closed: the in-kernel fallback stays.
+ */
+#define SERVER_READY_TIMEOUT 500 /* ticks: 5 s at the 100 Hz tick */
+
+static int wait_server_ready(int fd)
+{
+    char status;
+    int fl;
+
+    fl = fcntl(fd, F_GETFL, 0);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0)
+        return -1;
+
+    for (int i = 0; i < SERVER_READY_TIMEOUT; i++) {
+        int n = read(fd, &status, 1);
+
+        if (n == 1)
+            return status == 'R' ? 0 : -1;
+        if (n == 0)
+            return -1; /* server exited without serving */
+        if (errno != EAGAIN)
+            return -1;
+        sleep(1);
+    }
+    return -1; /* timeout */
 }
 
 /*
@@ -251,14 +292,18 @@ static int start_console_server(void)
  * libc/include/block_ipc.h).  It is optional: without it blktest reports
  * the missing server, and /disk keeps being served by the in-kernel driver.
  *
+ * READINESS: after opening its device (or deciding it has none) blksrv
+ * writes 'R' on the ready pipe.  Only then does the shell install fd 7 and
+ * start fssrv: the filesystem server's first request (the device QUERY)
+ * needs the block endpoint to be live, otherwise it reports errno 19.
+ *
  * RECURSION GUARD: a nested shell inherits fd 7 (it is not close-on-exec),
  * so an already-open fd means a server is already reachable and a second one
  * would only take another device.  fcntl(F_GETFL) is the same heuristic the
  * console server uses.
  *
  * exec failure is detected with a CLOEXEC pipe exactly like consrv: the
- * write end closes on a successful exec, so EOF means the server is up and
- * fd 7 may be installed.
+ * write end closes on a successful exec, so EOF means the server is up.
  */
 static const char *blksrv_path(void)
 {
@@ -270,8 +315,10 @@ static int start_block_server(void)
     struct mupix_stat st;
     int ep, srv, pid;
     int fail_pipe[2] = { -1, -1 };
+    int ready_pipe[2] = { -1, -1 };
     char arg[16];
-    char *args[3];
+    char ready_arg[16];
+    char *args[4];
     char b;
     int execed;
 
@@ -284,10 +331,14 @@ static int start_block_server(void)
     if (ep < 0)
         return -1;
     srv = dup(ep);
-    if (srv < 0 || pipe2(fail_pipe, 0) < 0) {
+    if (srv < 0 || pipe2(fail_pipe, 0) < 0 || pipe2(ready_pipe, 0) < 0) {
         if (fail_pipe[0] >= 0) {
             close(fail_pipe[0]);
             close(fail_pipe[1]);
+        }
+        if (ready_pipe[0] >= 0) {
+            close(ready_pipe[0]);
+            close(ready_pipe[1]);
         }
         if (srv >= 0)
             close(srv);
@@ -299,19 +350,24 @@ static int start_block_server(void)
     pid = fork();
     if (pid == 0) {
         close(fail_pipe[0]);
+        close(ready_pipe[0]);
         close(ep); /* the client end stays with the shell */
         itoa(srv, arg);
+        itoa(ready_pipe[1], ready_arg);
         args[0] = (char *)"blksrv";
         args[1] = arg;
-        args[2] = 0;
+        args[2] = ready_arg;
+        args[3] = 0;
         execve(blksrv_path(), args, 0);
         write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
         exit(127);
     }
     close(fail_pipe[1]);
+    close(ready_pipe[1]);
     close(srv);
     if (pid < 0) {
         close(fail_pipe[0]);
+        close(ready_pipe[0]);
         close(ep);
         return -1;
     }
@@ -322,9 +378,19 @@ static int start_block_server(void)
     close(fail_pipe[0]);
 
     if (!execed) {
+        close(ready_pipe[0]);
         close(ep);
         return -1;
     }
+
+    /* The endpoint must be served before fssrv talks to it. */
+    if (wait_server_ready(ready_pipe[0]) < 0) {
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+    close(ready_pipe[0]);
+
     if (dup2(ep, BLOCK_IPC_SERVER_FD) < 0) {
         close(ep);
         return -1;
@@ -340,8 +406,12 @@ static int start_block_server(void)
  * Same shape again: fssrv mounts the disk the block server owns and serves
  * VFS operations over one endpoint, kept at FS_IPC_SERVER_FD (8) so every
  * program inherits it.  It needs the block endpoint (fd 7) in its table, so
- * it runs only after the block server; the descriptor is inherited through
- * exec like the display and block conventions.
+ * it runs only after the block server signalled ready; the descriptor is
+ * inherited through exec like the display and block conventions.
+ *
+ * READINESS: fssrv writes 'R' on its ready pipe once the volume is mounted
+ * (or mounting failed and it serves errors) and the endpoint loop starts.
+ * The shell waits for it before moving on, so fstest never races the mount.
  *
  * Optional like the block server: without it, programs that speak the fs
  * protocol report the missing server and /disk keeps working through the
@@ -357,8 +427,11 @@ static int start_fs_server(void)
     struct mupix_stat st;
     int ep, srv, pid;
     int fail_pipe[2] = { -1, -1 };
+    int ready_pipe[2] = { -1, -1 };
     char arg[16];
-    char *args[3];
+    char block_arg[16];
+    char ready_arg[16];
+    char *args[5];
     char b;
     int execed;
 
@@ -371,10 +444,14 @@ static int start_fs_server(void)
     if (ep < 0)
         return -1;
     srv = dup(ep);
-    if (srv < 0 || pipe2(fail_pipe, 0) < 0) {
+    if (srv < 0 || pipe2(fail_pipe, 0) < 0 || pipe2(ready_pipe, 0) < 0) {
         if (fail_pipe[0] >= 0) {
             close(fail_pipe[0]);
             close(fail_pipe[1]);
+        }
+        if (ready_pipe[0] >= 0) {
+            close(ready_pipe[0]);
+            close(ready_pipe[1]);
         }
         if (srv >= 0)
             close(srv);
@@ -386,19 +463,26 @@ static int start_fs_server(void)
     pid = fork();
     if (pid == 0) {
         close(fail_pipe[0]);
+        close(ready_pipe[0]);
         close(ep); /* the client end stays with the shell */
         itoa(srv, arg);
+        itoa(BLOCK_IPC_SERVER_FD, block_arg);
+        itoa(ready_pipe[1], ready_arg);
         args[0] = (char *)"fssrv";
         args[1] = arg;
-        args[2] = 0;
+        args[2] = block_arg;
+        args[3] = ready_arg;
+        args[4] = 0;
         execve(fssrv_path(), args, 0);
         write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
         exit(127);
     }
     close(fail_pipe[1]);
+    close(ready_pipe[1]);
     close(srv);
     if (pid < 0) {
         close(fail_pipe[0]);
+        close(ready_pipe[0]);
         close(ep);
         return -1;
     }
@@ -409,9 +493,19 @@ static int start_fs_server(void)
     close(fail_pipe[0]);
 
     if (!execed) {
+        close(ready_pipe[0]);
         close(ep);
         return -1;
     }
+
+    /* Wait for the mount (or its clean failure) before going on. */
+    if (wait_server_ready(ready_pipe[0]) < 0) {
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+    close(ready_pipe[0]);
+
     if (dup2(ep, FS_IPC_SERVER_FD) < 0) {
         close(ep);
         return -1;
@@ -445,9 +539,7 @@ static int start_net_server(void)
     int ready_pipe[2] = { -1, -1 };
     char ep_arg[16];
     char ready_arg[16];
-    char status = 0;
     char *args[4];
-    int n;
 
     if (fcntl(NET_IPC_SERVER_FD, F_GETFL, 0) >= 0)
         return 0; /* already served, or the descriptor is in use */
@@ -491,13 +583,12 @@ static int start_net_server(void)
     }
 
     /* Bounded by the server's decision: 'R', or EOF when it exited. */
-    n = read(ready_pipe[0], &status, 1);
-    close(ready_pipe[0]);
-
-    if (n != 1 || status != 'R') {
+    if (wait_server_ready(ready_pipe[0]) < 0) {
+        close(ready_pipe[0]);
         close(ep);
         return -1;
     }
+    close(ready_pipe[0]);
     if (dup2(ep, NET_IPC_SERVER_FD) < 0) {
         close(ep);
         return -1;

@@ -543,6 +543,28 @@ static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
     idle->proc = process_create(idle->pid);
     if (!idle->proc)
         panic("SCHED: Failed to allocate idle process");
+    /* "idle0", "idle1", ...: one per CPU, readable in ps. */
+    {
+        char *comm = idle->proc->comm;
+        uint32_t index = c->index;
+        char digits[10];
+        int n = 0;
+
+        while (index > 0)
+        {
+            digits[n++] = (char)('0' + index % 10);
+            index /= 10;
+        }
+        comm[0] = 'i';
+        comm[1] = 'd';
+        comm[2] = 'l';
+        comm[3] = 'e';
+        if (n == 0)
+            digits[n++] = '0';
+        for (int i = 0; i < n && 4 + i < PROCESS_COMM_LEN - 1; i++)
+            comm[4 + i] = digits[n - 1 - i];
+        comm[4 + n] = '\0';
+    }
     idle->state = TASK_RUNNING;
     idle->priority = 1;
     idle->time_slice = 10;
@@ -1197,27 +1219,6 @@ uint32_t init_pid(void)
 /* Diagnostic dump                                                     */
 /* ------------------------------------------------------------------ */
 
-static void dump_dec(uint32_t value)
-{
-    char buf[10];
-    int i = 0;
-
-    if (value == 0)
-    {
-        console_putc('0');
-        return;
-    }
-
-    while (value > 0 && i < (int)sizeof(buf))
-    {
-        buf[i++] = (char)('0' + (value % 10));
-        value /= 10;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
 static const char *state_name(task_state_t s)
 {
     switch (s)
@@ -1230,36 +1231,74 @@ static const char *state_name(task_state_t s)
     return "?";
 }
 
+/* Print @s left-aligned in a @width column (never truncates @s). */
+static void dump_str_pad(const char *s, int width)
+{
+    int n = 0;
+
+    while (s && s[n])
+    {
+        console_putc(s[n]);
+        n++;
+    }
+    while (n++ < width)
+        console_putc(' ');
+}
+
+/* Decimal digits of @v (at least one). */
+static int dec_digits(uint32_t v)
+{
+    int n = 1;
+
+    while (v >= 10)
+    {
+        v /= 10;
+        n++;
+    }
+    return n;
+}
+
+/* Print @value in decimal, left-aligned in a @width column. */
+static void dump_dec_pad(uint32_t value, int width)
+{
+    int n = dec_digits(value);
+
+    console_putdec(value);
+    while (n++ < width)
+        console_putc(' ');
+}
+
+/*
+ * ps: one row per THREAD.
+ *
+ *   PID    thread-group id (the process)
+ *   TID    thread id (equal to PID for the leader)
+ *   COMM   the process's executable basename; every thread of one
+ *          process shows the same name
+ *   STATE  scheduler state
+ *   CPU    index of the CPU running the thread, '-' if none
+ *
+ * The old separate "CPU CURRENT" section is folded into this table: a
+ * running thread has on_cpu set, so the task each CPU runs is exactly the
+ * row naming that CPU.  PIDs are decimal now (they used to be raw
+ * pointer-width hex).
+ */
 void sched_dump(void)
 {
-    const uint32_t n = cpu_count();
-
-    console_puts("CPU CURRENT\n");
-    for (uint32_t i = 0; i < n; i++)
-    {
-        struct cpu *c = &cpus[i];
-        if (!c->online)
-            continue;
-
-        sched_task_t *t = c->current;
-        console_puts("0x"); dump_dec(i);
-        console_puts("  PID 0x"); console_put_hex(t ? t->pid : 0);
-        console_puts(" "); console_puts(t ? state_name(t->state) : "-");
-        console_puts("\n");
-    }
-
-    console_puts("PID  STATE   CPU\n");
-
     uint32_t flags;
+
+    console_puts("PID      TID      COMM             STATE   CPU\n");
+
     spin_lock_irqsave(&sched_state_lock, &flags);
 
     for (sched_task_t *node = all_tasks; node; node = node->all_next)
     {
-        console_puts("0x"); console_put_hex(node->pid); console_puts(" ");
-        console_puts(state_name(node->state));
-        console_puts("  ");
+        dump_dec_pad(node->proc ? node->proc->pid : node->pid, 9);
+        dump_dec_pad(node->pid, 9);
+        dump_str_pad(node->proc ? node->proc->comm : "-", 17);
+        dump_str_pad(state_name(node->state), 8);
         if (node->on_cpu)
-            dump_dec(node->on_cpu - 1);
+            console_putdec(node->on_cpu - 1);
         else
             console_putc('-');
         console_puts("\n");

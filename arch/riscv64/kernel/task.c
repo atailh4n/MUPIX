@@ -496,6 +496,10 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      */
     fd_install_console_std();
 
+    /* ps name: the executable's basename, shared by every thread. */
+    if (current->proc)
+        process_comm_from_path(current->proc->comm, path);
+
     /* Never returns: the frame is placed on the kernel stack and sret'd. */
     arch_resume_user_frame(&frame, current->kernel_stack_top);
     return -1;

@@ -51,6 +51,18 @@ void console_puts(const char *s)
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
+void console_write(const char *buf, size_t len)
+{
+    uint32_t flags;
+
+    if (!buf)
+        return;
+    spin_lock_irqsave(&console_lock, &flags);
+    for (size_t i = 0; i < len; i++)
+        console_putc_unlocked(buf[i]);
+    spin_unlock_irqrestore(&console_lock, flags);
+}
+
 void console_clear(void)
 {
     uint32_t flags;

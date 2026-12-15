@@ -64,8 +64,9 @@ fi
 
 echo ""
 echo "---- checks ----"
-# The console server interleaves output at message boundaries, so match
-# stable substrings instead of whole lines.
+# The shell waits for each server's readiness handshake before starting the
+# next one, and libc writes a line at a time, so whole lines are expected;
+# the substrings below stay tolerant of extra text around them.
 grep -q 'fssrv: FAT32 mounted' "$LOG" || { echo "FAIL: fs server did not mount"; exit 1; }
 grep -q 'fstest: PASS' "$LOG" || { echo "FAIL: fstest did not pass"; exit 1; }
 grep -q 'fstest: FAIL' "$LOG" && { echo "FAIL: fstest reported failures"; exit 1; }

@@ -16,18 +16,18 @@
  * NET_IPC_SERVER_FD (9).  Requests carry one shared page for data; the
  * replies are four ordinary endpoint words.
  *
- * DEVICE CHOICE: on riscv64 the kernel may already drive the first
- * virtio-net device.  The kernel publishes every virtio-mmio net window
- * under /devices/virtio-net, virtio-net1, ...; this server prefers the
- * second one so the kernel's own stack keeps working in the same boot
- * (ping).  With only one NIC it falls back to /devices/virtio-net and then
- * owns the only device - the kernel stack loses it, exactly like blksrv
- * taking the only disk.
+ * DEVICE CHOICE: there is ONE NIC and ONE driver (see
+ * kernel/include/kernel/config.h).  On riscv64 the kernel gives the NIC up
+ * (CONFIG_KERNEL_NET=0 by default) and publishes every virtio-mmio net
+ * window under /devices/virtio-net, virtio-net1, ...; this server prefers
+ * the second one when both exist (a build that keeps the kernel driver
+ * working beside us) and falls back to /devices/virtio-net, which in the
+ * default configuration is the only NIC and therefore ours.
  *
  * i386: the virtio-net transport there is virtio-pci, and finding the
  * virtio capability structures needs PCI configuration space (ports
  * 0xCF8/0xCFC).  User space has no PCI config capability, only the mapped
- * MMIO BAR, so the server cannot drive the device.  It prints a message
+ * MMIO BAR, so the server cannot drive the device.  It prints one line
  * and exits cleanly; the kernel network stack remains the fallback.
  *
  * THE DMA LAYOUT: one dma_create region (64 KiB) holds everything the
@@ -1146,12 +1146,11 @@ int main(int argc, char **argv)
      * in PCI configuration space, reached through ports 0xCF8/0xCFC.
      * Ring 3 has a mapped MMIO BAR but no port authority for those, so
      * the device cannot be driven here.  The kernel stack stays.
+     * One short line: nothing is going to serve fd 9 in this boot.
      */
     if (sizeof(void *) == 4)
     {
-        printf("netsrv: i386: PCI config space is not reachable from ring 3;\n"
-               "netsrv: the virtio-pci transport cannot be driven here.\n"
-               "netsrv: the kernel network stack stays the fallback.\n");
+        printf("netsrv: i386: no PCI config space in ring 3; kernel network stack stays\n");
         if (ready_fd >= 0)
             close(ready_fd);
         return 0;

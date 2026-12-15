@@ -51,9 +51,8 @@ _start:
     mv      a2, s2
     call    main
 
-    /* exit(main's return value): number 5 in a7, status in a0. */
-    li      a7, 5
-    ecall
+    /* exit(main's return value): flushes stdio, then the exit syscall. */
+    call    exit
 
     /* exit() is noreturn; park if the kernel ever resumed us. */
 1:  j       1b

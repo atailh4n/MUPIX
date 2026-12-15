@@ -487,6 +487,10 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
      */
     user_vm_setup(current ? current->proc : NULL, image_end, stack_base, 4);
 
+    /* ps name: the executable's basename, shared by every thread. */
+    if (current && current->proc)
+        process_comm_from_path(current->proc->comm, path);
+
     /*
      * user_esp is 16-byte aligned (build_user_stack pads for it), so the
      * user stack is deterministic at _start and the i386 SysV ABI's

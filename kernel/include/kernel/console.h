@@ -22,6 +22,14 @@
 void console_init(void);
 void console_putc(char c);
 void console_puts(const char *s);
+/*
+ * console_write - Write exactly @len bytes (they need not be NUL
+ * terminated) while holding the console lock once.  This is the atomic
+ * form used by the console object: one write(2) from a process reaches
+ * the hardware as one uninterrupted run of bytes, not one lock/unlock per
+ * character (which an interrupt or another CPU could interleave).
+ */
+void console_write(const char *buf, size_t len);
 /* Clear the console output device. */
 void console_clear(void);
 /* Prints sizeof(uintptr_t)*2 hex digits: 8 on i386, 16 on riscv64. */

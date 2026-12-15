@@ -173,6 +173,24 @@ clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -idirafter libc/include \
 	tests/test_block_ipc.c kernel/block/block_ipc.c kernel/block/block.c \
 	-o "$BUILD_DIR/test_block_ipc"
 
+# Test 29: process comm names (the pure helper in kernel/process.h that
+# stores an executable basename for ps).  process.h includes fd.h/vfs.h,
+# whose spinlock header lives in the i386 tree; no arch code is linked.
+echo "  Building test_comm..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_comm.c -o "$BUILD_DIR/test_comm"
+
+# Test 30: libc stdio line buffering (compiles the real libc/src/stdio.c).
+# stdio.c is compiled with its entry points renamed to test_* and write(2)
+# to test_write, so the host libc cannot satisfy or inline the calls; the
+# test declares them itself and captures what the library emits: one whole
+# line per write, the newline included, partial lines only at exit.
+echo "  Building test_stdio..."
+clang -O2 -Wall -Wextra -std=c11 -fno-builtin -I. \
+	-Dwrite=test_write -Dprintf=test_printf -Dputchar=test_putchar -Dputs=test_puts \
+	-c libc/src/stdio.c -o "$BUILD_DIR/stdio_renamed.o"
+clang -O2 -Wall -Wextra -std=c11 -I. -c tests/test_stdio.c -o "$BUILD_DIR/test_stdio.o"
+clang "$BUILD_DIR/test_stdio.o" "$BUILD_DIR/stdio_renamed.o" -o "$BUILD_DIR/test_stdio"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -220,6 +238,8 @@ run_test "input keymap" "$BUILD_DIR/test_input"
 run_test "partition scanner" "$BUILD_DIR/test_partition"
 run_test "device helpers" "$BUILD_DIR/test_device"
 run_test "block server client" "$BUILD_DIR/test_block_ipc"
+run_test "comm names" "$BUILD_DIR/test_comm"
+run_test "stdio line buffering" "$BUILD_DIR/test_stdio"
 
 echo ""
 echo "================"

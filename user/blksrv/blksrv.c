@@ -129,13 +129,15 @@ int main(int argc, char **argv)
     blk_dev_t dev;
     int have_dev;
     int ep;
+    int ready_fd = -1;
 
     if (argc < 2) {
-        write(2, "blksrv: usage: blksrv <endpoint-fd>\n", 37);
+        write(2, "blksrv: usage: blksrv <endpoint-fd> [ready-fd]\n", 46);
         return 1;
     }
     ep = parse_fd(argv[1]);
-    if (ep < 0) {
+    ready_fd = argc > 2 ? parse_fd(argv[2]) : -1;
+    if (ep < 0 || (argc > 2 && ready_fd < 0)) {
         write(2, "blksrv: bad endpoint fd\n", 25);
         return 1;
     }
@@ -144,11 +146,23 @@ int main(int argc, char **argv)
     have_dev = blk_open(&dev) == BLKSRV_OK;
 
     if (have_dev) {
-        printf("blksrv: opened /devices/%s (%s), ", dev.name, backend_name);
-        printf("%d sectors of %d bytes\n", (int)(uint32_t)dev.sector_count,
+        printf("blksrv: opened /devices/%s (%s), %d sectors of %d bytes\n",
+               dev.name, backend_name, (int)(uint32_t)dev.sector_count,
                (int)dev.sector_size);
     } else {
         printf("blksrv: no block device found; serving errors only\n");
+    }
+
+    /*
+     * The endpoint is live now: every request gets an answer (data or an
+     * error).  Tell the shell before entering the serve loop, so fssrv is
+     * started only after this server can reply.
+     */
+    if (ready_fd >= 0) {
+        const char ready = 'R';
+
+        write(ready_fd, &ready, 1);
+        close(ready_fd);
     }
 
     for (;;) {

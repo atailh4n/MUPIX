@@ -5,6 +5,7 @@
 #include <arch/paging.h>
 #include <arch/virtio.h>
 #include <arch/virtio_pci.h>
+#include <kernel/config.h>
 #include <kernel/console.h>
 #include <kernel/device.h>
 #include <kernel/fdt.h>
@@ -209,6 +210,23 @@ int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
      * drives a PCI NIC: the extra windows are for ring-3 network servers.
      */
     const int have_mmio = vnet_find_mmio() == 0;
+
+    /*
+     * NIC ownership policy (kernel/include/kernel/config.h): with the
+     * kernel driver compiled out (CONFIG_KERNEL_NET=0, the riscv64
+     * default) the device objects above are all the kernel does - the
+     * ring-3 network server owns the NIC.  Driving it here as well would
+     * reset the device under the server (the observed "no usable
+     * virtio-net device").
+     */
+    if (!CONFIG_KERNEL_NET)
+    {
+        if (pci_probed || have_mmio)
+            console_puts("[--] net: kernel driver off; NIC left for netsrv\n");
+        else
+            console_puts("[--] net: no network device\n");
+        return 0;
+    }
 
     if (!pci_probed)
     {

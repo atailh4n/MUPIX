@@ -89,9 +89,11 @@ int console_object_write(struct object_header *object, const void *buf,
     /*
      * The syscall layer has validated the user range and bracketed the
      * whole call (SUM on riscv64), so the bytes can be read directly.
+     * One console lock for the whole buffer: a write(2) is atomic at the
+     * console, so another process (or an interrupt) cannot land in the
+     * middle of it.
      */
-    for (size_t i = 0; i < len; i++)
-        console_putc(((const char *)buf)[i]);
+    console_write((const char *)buf, len);
 
     *done = len;
     return 0;

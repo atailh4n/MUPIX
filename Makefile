@@ -6,6 +6,10 @@ ENABLE_EXEC_TRACE ?= 0
 ENABLE_EXIT_TRACE ?= 0
 ENABLE_DAG_DEMO ?= 0
 ENABLE_DISPLAY_DEMO ?= 0
+# The kernel keeps the NIC on i386 (netsrv cannot drive virtio-pci from
+# ring 3); on riscv64 the user-space network server owns it.  See
+# kernel/include/kernel/config.h.
+ENABLE_KERNEL_NET ?= $(if $(filter i386,$(ARCH)),1,0)
 BUILD_DIR ?= build
 
 include arch/$(ARCH)/make.config
@@ -39,6 +43,7 @@ endif
 CFLAGS   = $(ARCH_CFLAGS)
 CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) \
           -DCONFIG_DAG_DEMO=$(ENABLE_DAG_DEMO) -DCONFIG_DISPLAY_DEMO=$(ENABLE_DISPLAY_DEMO) \
+          -DCONFIG_KERNEL_NET=$(ENABLE_KERNEL_NET) \
           -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld

@@ -2,6 +2,7 @@
 
 #include <arch/console.h>
 #include <arch/virtio_pci.h>
+#include <kernel/config.h>
 #include <kernel/console.h>
 #include <kernel/device.h>
 #include <kernel/virtio.h>
@@ -93,6 +94,17 @@ int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
     if (!probed)
     {
         console_puts("[--] net: no network device\n");
+        return 0;
+    }
+
+    /*
+     * NIC ownership policy (kernel/include/kernel/config.h): the device
+     * object is already published above; with the kernel driver off the
+     * ring-3 network server gets the NIC instead.
+     */
+    if (!CONFIG_KERNEL_NET)
+    {
+        console_puts("[--] net: kernel driver off; NIC left for netsrv\n");
         return 0;
     }
 

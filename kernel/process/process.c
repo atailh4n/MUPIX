@@ -35,6 +35,11 @@ static void process_init_common(process_t *p, uint32_t pid)
     p->thread_count = 1;
     p->page_dir = 0;    /* kernel address space */
     strcpy(p->cwd, "/");
+    /*
+     * Default for kernel threads (idle tasks override it with idle<N>);
+     * exec replaces it with the executable's basename.
+     */
+    strcpy(p->comm, "kthread");
 }
 
 process_t *process_create(uint32_t pid)
@@ -64,6 +69,8 @@ process_t *process_fork(process_t *parent, uint32_t pid)
     child->uid = parent->uid;
     child->gid = parent->gid;
     strcpy(child->cwd, parent->cwd);
+    /* fork keeps the name; a following exec replaces it. */
+    memcpy(child->comm, parent->comm, sizeof(child->comm));
 
     /*
      * Descriptor inheritance: the child gets a private table whose

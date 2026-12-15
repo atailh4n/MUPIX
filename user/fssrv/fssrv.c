@@ -800,7 +800,15 @@ static int mount_volume(int block_ep)
 
     if (block_client_init(&g_block, block_ep) < 0)
     {
-        printf("fssrv: no block server (errno %d); serving errors\n", errno);
+        /*
+         * ENODEV means the server answered but owns no block device:
+         * a diskless boot, not a missing server.  Anything else is the
+         * server itself being unreachable.
+         */
+        if (errno == ENODEV)
+            printf("fssrv: block server has no block device; serving errors\n");
+        else
+            printf("fssrv: no block server (errno %d); serving errors\n", errno);
         return -1;
     }
 
@@ -828,16 +836,18 @@ int main(int argc, char **argv)
 {
     int ep;
     int block_ep;
+    int ready_fd = -1;
 
     if (argc < 2)
     {
-        write(2, "fssrv: usage: fssrv <endpoint-fd> [block-fd]\n", 45);
+        write(2, "fssrv: usage: fssrv <endpoint-fd> [block-fd] [ready-fd]\n", 57);
         return 1;
     }
 
     ep = parse_fd(argv[1]);
     block_ep = argc > 2 ? parse_fd(argv[2]) : BLOCK_IPC_SERVER_FD;
-    if (ep < 0 || block_ep < 0)
+    ready_fd = argc > 3 ? parse_fd(argv[3]) : -1;
+    if (ep < 0 || block_ep < 0 || (argc > 3 && ready_fd < 0))
     {
         write(2, "fssrv: bad endpoint fd\n", 23);
         return 1;
@@ -849,6 +859,19 @@ int main(int argc, char **argv)
     {
         printf("fssrv: cannot reserve the shared-page window\n");
         return 1;
+    }
+
+    /*
+     * Mount decided (or failed cleanly) and the endpoint loop starts:
+     * tell the shell, so it does not hand fstest an unserved endpoint.
+     * A failed mount is still a live server (it answers -ENODEV).
+     */
+    if (ready_fd >= 0)
+    {
+        const char ready = 'R';
+
+        write(ready_fd, &ready, 1);
+        close(ready_fd);
     }
 
     for (;;)

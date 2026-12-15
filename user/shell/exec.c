@@ -623,6 +623,7 @@ static int var_cb(void *ctx, const char *name, size_t nlen,
 }
 
 static int move_fd(int fd, int target);
+static int wait_pid(int pid, int *status);
 
 /* Forward declaration: command substitution parses a nested line. */
 int sh_exec_line(const char *line);
@@ -675,7 +676,7 @@ static int cmdsub_cb(void *ctx, const char *cmd, size_t clen,
         }
     }
     close(pfd[0]);
-    wait(&st);
+    wait_pid(pid, &st);
 
     while (total > 0 && out[total - 1] == '\n')
         total--;
@@ -745,6 +746,33 @@ static int move_fd(int fd, int target)
     r = dup2(fd, target);
     close(fd);
     return r;
+}
+
+/*
+ * Wait until @pid itself is reaped.
+ *
+ * wait(2) is process-oriented and returns ANY exited child, not
+ * necessarily ours.  The shell has long-lived children (consrv, blksrv,
+ * fssrv) and some that exit at boot (netsrv on i386), so a single wait()
+ * after a command could reap a stale server zombie and return before the
+ * command finished - which is exactly how the next prompt got printed
+ * ahead of ls/ps output.  Reap unrelated children in a loop until the
+ * child we forked comes back.
+ */
+static int wait_pid(int pid, int *status)
+{
+    for (;;) {
+        int st = 0;
+        int r = wait(&st);
+
+        if (r < 0)
+            return -1;
+        if (r == pid) {
+            if (status)
+                *status = st;
+            return r;
+        }
+    }
 }
 
 /* Saved standard descriptors for an in-process (builtin) redirection. */
@@ -969,7 +997,7 @@ static int run_single(sh_parse *p, int start, int end)
         err_str("sh: fork failed\n");
         return 1;
     }
-    if (wait(&st) < 0)
+    if (wait_pid(pid, &st) < 0)
         return 1;
     return st;
 }
@@ -1067,7 +1095,7 @@ static int run_pipeline(sh_parse *p, int *idx, int end)
     for (int i = 0; i < np; i++) {
         int st;
 
-        if (wait(&st) >= 0 && i == np - 1)
+        if (wait_pid(pids[i], &st) >= 0 && i == np - 1)
             status = st;
     }
     if (prev_read >= 0)

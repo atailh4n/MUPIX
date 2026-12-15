@@ -40,6 +40,8 @@ change breaks a test:
 | `test_partition` | `tests/test_partition.c` + `kernel/block/partition.c`, `kernel/block/block.c` | Real code: MBR (primaries, extended chain, loop protection), GPT (header/entries CRC, GUIDs), superfloppy and zeroed disks over in-memory images. |
 | `test_device` | `tests/test_device.c` + `kernel/include/kernel/device.h` | Real code: the header-only pure helpers (user/device MMIO area check, I/O port range check). The object and mapping half of `kernel/device/device.c` needs the scheduler, fd layer and page tables; `user/devtest` covers it in QEMU. |
 | `test_block_ipc` | `tests/test_block_ipc.c` + `kernel/block/block_ipc.c`, `kernel/block/block.c` | Real code: the kernel-side block-server client driven by a fake transport that plays the server over an in-memory disk (request packing, reply validation, error mapping, counters). The IPC transport itself needs the scheduler; `user/blktest` covers the server in QEMU. |
+| `test_comm` | `tests/test_comm.c` + `kernel/include/kernel/process.h` | Real code: the pure comm-name helper (basename, truncation to 15 bytes, NUL termination) that ps prints. |
+| `test_stdio` | `tests/test_stdio.c` + `libc/src/stdio.c` | Real code: the line-buffered writer with `write(2)` captured by the test (newline included in the line's single write, partial lines only at exit). |
 
 ## Adding a suite
 
