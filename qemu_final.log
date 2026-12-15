@@ -1,0 +1,30 @@
+mod_start: 00117000
+k_start: 00100000
+k_end:   001152D4
+bitmap:  0010D2B5
+min_phys:001152D4
+kernel_task at: 0015600C
+mods_C: 00000001
+mods_A: 00116000
+mods_S: 00117000
+Raw first word at mods_addr: 00117000
+Raw second word: 0011DB14
+Raw third word: 00116010mmap_addr ptr: 00117000
+header ptr: 00117000
+first 4 bytes at header: 3146464D
+[OK] TTY init
+Kernel loaded.
+[MUPIX - Microkernel, Unified, POSIX]
+Copyright (C) 2026 Ata Ilhan Kokturk
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU General Public License for more details.
+
+ELF entry = 00400000

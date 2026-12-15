@@ -1,0 +1,219 @@
+# MUPIX Build System
+# Primary architecture target (can be overridden: make ARCH=i386)
+ARCH ?= i386
+ENABLE_KMSG ?= 1
+ENABLE_VFS ?= 1
+BUILD_DIR ?= build
+
+include arch/$(ARCH)/make.config
+
+# Toolchain
+CC      = clang
+AS      = nasm
+LD      = ld.lld
+HOSTCC  = clang
+
+# Cross-compilation target for kernel/userspace
+TARGET  = --target=i386-elf
+
+# Kernel compilation flags
+CFLAGS   = $(ARCH_CFLAGS)
+CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_VFS=$(ENABLE_VFS) -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
+ASFLAGS  = $(ARCH_ASFLAGS)
+LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
+
+# Userspace compilation flags (freestanding, no libc)
+USER_CFLAGS   = -m32 -fno-stack-protector -fno-builtin -nostdinc -fno-pie -ffreestanding -Ilibc/include
+USER_LDFLAGS  = -m elf_i386 -T user/user.ld
+
+# Host tool flags
+HOST_CFLAGS   = -O2 -Wall -Wextra
+
+# Dependency tracking flags
+DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
+
+# Architecture-specific objects (source-relative)
+ARCH_OBJS = \
+	arch/i386/boot/boot.o \
+	arch/i386/boot/vectors.o \
+	arch/i386/boot/syscall_entry.o \
+	arch/i386/boot/switch.o \
+	arch/i386/kernel/arch_init.o \
+	arch/i386/kernel/gdt.o \
+	arch/i386/kernel/idt.o \
+	arch/i386/kernel/paging.o \
+	arch/i386/kernel/syscall.o \
+	arch/i386/kernel/task.o \
+	arch/i386/drivers/vga.o \
+	arch/i386/drivers/keyboard.o \
+	arch/i386/multiboot/multiboot.o
+
+# Generic kernel objects (source-relative)
+KERNEL_OBJS = \
+	kernel/main.o \
+	kernel/panic.o \
+	kernel/mm/pmm.o \
+	kernel/mm/kmalloc.o \
+	kernel/mm/vm.o \
+	kernel/mm/sched.o \
+	kernel/console/console.o \
+	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
+	kernel/fs/mupixfs.o \
+	kernel/process/elf.o \
+	libc/src/string.o \
+	libc/src/stdlib.o \
+	libc/src/syscall.o
+
+OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
+
+# Userspace libc objects (source-relative)
+LIBC_USER_OBJS = \
+	libc/src/crt0.o \
+	libc/src/string.o \
+	libc/src/stdlib.o \
+	libc/src/syscall.o \
+	libc/src/stdio.o \
+	libc/src/unistd.o
+
+# Userspace programs (source-relative)
+USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem
+
+# Build-tree paths
+BARCH      = $(BUILD_DIR)/$(ARCH)
+BUILD_OBJS = $(addprefix $(BARCH)/, $(OBJS))
+BUILD_LIBC = $(addprefix $(BARCH)/, $(LIBC_USER_OBJS))
+BUILD_USER = $(addprefix $(BARCH)/, $(USER_PROGRAMS_SRC))
+BUILD_MK   = $(BUILD_DIR)/host/mkmupixfs
+KERNEL_BIN = $(BARCH)/kernel.bin
+INITRD     = $(BARCH)/mupixfs.img
+
+DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
+
+# Default target
+all: $(KERNEL_BIN) $(INITRD)
+	@ln -sf $(KERNEL_BIN) kernel.bin
+	@ln -sf $(INITRD) mupixfs.img
+
+# Kernel binary
+$(KERNEL_BIN): $(BUILD_OBJS)
+	@mkdir -p $(dir $@)
+	$(LD) $(LDFLAGS) -o $@ $(BUILD_OBJS)
+
+# Initrd image
+$(INITRD): $(BUILD_MK) $(BUILD_USER)
+	@mkdir -p $(dir $@)
+	$(BUILD_MK) $@ $(BUILD_USER)
+
+# Host tool
+$(BUILD_MK): tools/mkmupixfs.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) $(HOST_CFLAGS) $< -o $@
+
+# Userspace program linking
+$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/shell/shell: $(BARCH)/user/shell/shell.o $(BUILD_LIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+# Assembly compilation
+$(BARCH)/%.o: %.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+# C compilation with dependency generation
+$(BARCH)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+# Userspace C compilation with dependency generation
+$(BARCH)/user/init/init.o: user/init/init.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/shell/shell.o: user/shell/shell.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/dmesg/dmesg.o: user/dmesg/dmesg.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/ps/ps.o: user/ps/ps.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/mem/mem.o: user/mem/mem.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
+
+# crt0 assembly
+$(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
+	@mkdir -p $(dir $@)
+	$(AS) $(ASFLAGS) $< -o $@
+
+# Include generated dependencies
+-include $(DEPFILES)
+
+# Clean generated files only
+clean:
+	rm -rf $(BUILD_DIR)
+	rm -f kernel.bin mupixfs.img
+
+# Distclean: clean + remove generated ISO
+distclean: clean
+	rm -f mupix.iso
+
+# Run in QEMU (requires qemu-system-i386)
+run: all
+	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display curses
+
+# Run in QEMU with no graphics (serial only)
+run-headless: all
+	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none -no-reboot
+
+# Build bootable ISO (requires grub-mkrescue or xorriso)
+iso: $(KERNEL_BIN) $(INITRD)
+	@mkdir -p iso/boot/grub
+	@cp $(KERNEL_BIN) iso/boot/kernel.bin
+	@cp $(INITRD) iso/boot/mupixfs.img
+	@printf 'set timeout=0\nset default=0\nmenuentry "MUPIX" {\n    multiboot /boot/kernel.bin\n    module /boot/mupixfs.img\n    boot\n}\n' > iso/boot/grub/grub.cfg
+	@if command -v grub-mkrescue >/dev/null 2>&1; then \
+		grub-mkrescue -o mupix.iso iso 2>/dev/null; \
+	elif command -v xorriso >/dev/null 2>&1; then \
+		xorriso -as mkisofs -o mupix.iso -b boot/grub/grub.cfg iso; \
+	else \
+		echo "Error: grub-mkrescue or xorriso required to build ISO"; \
+		exit 1; \
+	fi
+
+# Test targets
+test: test-build test-host
+
+test-build: all
+	@echo "Build test passed"
+
+# Host-side unit tests
+test-host:
+	@./scripts/run_tests.sh
+
+# Lint/check target (broken: kept for compatibility)
+check:
+	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
+
+# Phony targets
+.PHONY: all clean distclean run run-headless iso test test-build test-host check

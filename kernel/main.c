@@ -1,0 +1,65 @@
+#include <kernel/console.h>
+#include <arch/vga.h>
+#include <arch/keyboard.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <kernel/task.h>
+#include <arch/arch_init.h>
+#include <kernel/fs.h>
+#include <kernel/elf.h>
+
+void init_wrapper()
+{
+    size_t size;
+    void *elf_data = mupixfs_load_file("init", &size);
+    if (!elf_data)
+    {
+        console_puts("[ERR]: init not found in MUPIXFS"); console_putc('\n');
+        console_put_hex((phys_addr_t)elf_data);
+        while (1)
+            task_yield();
+    }
+
+    void (*entry_point)(void);
+    
+    if (elf_load(elf_data, &entry_point) < 0)
+    {
+        console_puts("[ERR]: failed to load init ELF"); console_putc('\n');
+        while (1)
+            task_yield();
+    }
+
+    enter_user_mode(entry_point);
+}
+
+void kmain(void)
+{
+    console_init();
+    console_puts("Kernel loaded.\n");
+    console_puts("[MUPIX - Microkernel, Unified, POSIX]\n");
+
+    console_puts("Copyright (C) 2026 Ata Ilhan Kokturk\n");
+    console_puts("\n");
+    console_puts("This program is free software; you can redistribute it and/or modify\n");
+    console_puts("it under the terms of the GNU General Public License as published by\n");
+    console_puts("the Free Software Foundation; either version 2 of the License, or\n");
+    console_puts("(at your option) any later version.\n");
+    console_puts("\n");
+    console_puts("This program is distributed in the hope that it will be useful,\n");
+    console_puts("but WITHOUT ANY WARRANTY; without even the implied warranty of\n");
+    console_puts("MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n");
+    console_puts("See the GNU General Public License for more details.\n");
+    console_puts("\n");
+
+    // Spawn the init process
+    task_create(init_wrapper);
+
+    while (1)
+    {
+        // The kernel main loop can now just handle system-wide tasks
+        // or just idle.
+        // For now, let's keep it responsive to keyboard for the shell if it was still here,
+        // but shell should be a user process eventually.
+        arch_idle();
+    }
+}

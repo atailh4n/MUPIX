@@ -1,0 +1,70 @@
+#include "arch/arch_init.h"
+#include <arch/idt.h>
+#include <arch/gdt.h>
+#include <arch/vga.h>
+#include <arch/multiboot.h>
+#include <arch/paging.h>
+#include <kernel/panic.h>
+#include <kernel/pmm.h>
+#include <kernel/kmalloc.h>
+#include <kernel/vm.h>
+#include <kernel/sched.h>
+#include <kernel/console.h>
+#include <string.h>
+
+/**
+ * i386 Architecture Initialization
+ *
+ * This module orchestrates the boot process for the i386 architecture.
+ * It sets up memory management, hardware tables (GDT/IDT), and starts
+ * the scheduler before handing off to the generic kernel main.
+ */
+
+void arch_init(unsigned int magic, multiboot_info_t *mb_info)
+{
+    if (magic != MULTIBOOT_MAGIC)
+    {
+        panic("arch_init: Wrong MULTIBOOT_MAGIC");
+    }
+
+    gdt_init();
+    idt_init();
+
+    asm volatile("sti");
+
+    bool memmap_built = false;
+    boot_memmap_t memmap;
+    boot_mem_region_t regions[PMM_MAX_REGIONS];
+
+    memmap_built = multiboot_build_memmap(mb_info, regions, PMM_MAX_REGIONS, &memmap);
+
+    if (!memmap_built)
+        panic("arch_init: Failed to build memory map");
+
+    pmm_init(&memmap);
+
+    extern void paging_init(multiboot_info_t * mbi);
+    paging_init(mb_info);
+
+    vm_init();
+
+    kmalloc_init(KMALLOC_DEFAULT_SIZE);
+
+    sched_init();
+
+    if (mb_info->flags & (1 << 3) && mb_info->mods_count > 0)
+    {
+        multiboot_module_t *mod = (multiboot_module_t *)mb_info->mods_addr;
+
+        uint32_t *raw_addr = (uint32_t *)mb_info->mods_addr;
+        mupixfs_init((void *)mod->mod_start);
+    }
+
+    extern void kmain(void);
+    kmain();
+}
+
+void arch_idle(void)
+{
+    asm volatile("hlt");
+}

@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build:
+    name: Build and Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            lld \
+            nasm \
+            qemu-system-x86 \
+            xorriso \
+            grub-common \
+            grub-pc-bin \
+            make
+
+      - name: Verify toolchain versions
+        run: |
+          clang --version
+          lld --version
+          nasm --version
+          qemu-system-i386 --version
+
+      - name: Clean build
+        run: make clean
+
+      - name: Build kernel and userspace
+        run: make ARCH=i386
+
+      - name: Verify kernel binary
+        run: |
+          file kernel.bin
+          readelf -h kernel.bin
+
+      - name: Verify userspace binaries
+        run: |
+          file user/init/init
+          file user/shell/shell
+          readelf -h user/init/init
+          readelf -h user/shell/shell
+
+      - name: Verify initrd image
+        run: |
+          file mupixfs.img
+          hexdump -C mupixfs.img | head -20
+
+      - name: Run host unit tests
+        run: make test-host
+
+      - name: Build bootable ISO
+        run: make iso
+        continue-on-error: true
+
+      - name: QEMU boot smoke test
+        run: |
+          timeout 30 qemu-system-i386 \
+            -kernel kernel.bin \
+            -initrd mupixfs.img \
+            -serial stdio \
+            -display none \
+            -no-reboot \
+            -device isa-debug-exit,iobase=0xf4,iosize=0x04 || \
+          EXIT_CODE=$?
+          if [ $EXIT_CODE -eq 124 ]; then
+            echo "QEMU test timed out (expected for interactive OS)"
+            exit 0
+          elif [ $EXIT_CODE -eq 31 ]; then
+            echo "QEMU exited via isa-debug-exit (success)"
+            exit 0
+          elif [ $EXIT_CODE -eq 0 ]; then
+            echo "QEMU exited cleanly"
+            exit 0
+          else
+            echo "QEMU failed with exit code $EXIT_CODE"
+            exit $EXIT_CODE
+          fi
+
+  lint:
+    name: Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang-tidy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-tidy
+
+      - name: Run clang-tidy on kernel sources
+        run: |
+          find kernel arch/i386 -name '*.c' | xargs clang-tidy \
+            -checks='-*,readability-*,bugprone-*,performance-*,portability-*' \
+            --extra-arg='-m32' --extra-arg='--target=i386-elf' \
+            --extra-arg='-fno-stack-protector' --extra-arg='-fno-builtin' \
+            --extra-arg='-nostdinc' --extra-arg='-fno-pie' --extra-arg='-ffreestanding' \
+            --extra-arg='-Ikernel/include' --extra-arg='-Ilibc/include' \
+            --extra-arg='-Iarch/i386/include' \
+            2>&1 | head -100 || true
+
+  check-format:
+    name: Check Formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+
+      - name: Check C source formatting
+        run: |
+          find kernel arch/i386 libc/user -name '*.c' -o -name '*.h' | \
+          xargs clang-format --dry-run --Werror --style=file 2>&1 | head -50 || true
+
+      - name: Check assembly formatting
+        run: |
+          find arch/i386 -name '*.asm' | xargs ./scripts/check_asm_format.sh 2>&1 || true

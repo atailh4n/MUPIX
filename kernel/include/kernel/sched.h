@@ -1,0 +1,105 @@
+#ifndef SCHED_H
+#define SCHED_H
+
+#include <stdint.h>
+#include <arch/idt.h>
+
+/**
+ * Scheduler Subsystem - Round Robin Task Scheduling
+ *
+ * Manages task execution, preemption, and the ready queue.
+ */
+
+typedef enum
+{
+    TASK_RUNNING,
+    TASK_READY,
+    TASK_BLOCKED,
+    TASK_ZOMBIE
+} task_state_t;
+
+/**
+ * sched_task_t - Task Descriptor for the scheduler
+ *
+ * Contains the minimal state needed by the scheduler to manage a task.
+ */
+typedef struct sched_task
+{
+    uint32_t pid;
+    task_state_t state;
+    uint8_t priority;
+    uint8_t time_slice;
+    uint32_t run_time;
+
+    void (*entry)(void); // Task entry point
+    struct regs *user_regs;
+    uint32_t esp;        // Saved stack pointer (context)
+    uint32_t stack_base; // Base address of the task's stack
+    uint32_t kernel_stack_top;
+
+    uint32_t parent_pid;
+    int      exit_status;
+    int      has_exited;
+    uint32_t wake_tick;
+
+    struct sched_task *next;
+} sched_task_t;
+
+/**
+ * sched_init - Initialize the scheduler
+ *
+ * Creates the initial kernel task descriptor and sets up the circular
+ * ready queue.
+ */
+void sched_init(void);
+
+/**
+ * sched_schedule - Pick and switch to the next ready task
+ *
+ * Implements a simple round-robin policy. If the current task is
+ * still running, it's moved to READY. The next task in the queue
+ * is selected and its context is restored.
+ */
+void sched_schedule(void);
+
+/**
+ * sched_add_task - Add a new task to the ready queue
+ * @task: Pointer to the initialized task descriptor
+ */
+void sched_add_task(sched_task_t *task);
+
+/**
+ * sched_tick - Handle timer interrupt for preemption
+ *
+ * Called by the timer IRQ handler. Decrements the time slice
+ * of the currently running task. If the slice expires, it
+ * triggers a reschedule.
+ */
+void sched_tick(void);
+
+/**
+ * sched_get_current - Get the currently running task
+ * @return: Pointer to the current task's descriptor
+ */
+sched_task_t *sched_get_current(void);
+
+/**
+ * sched_exit - Terminate the current task
+ * @status: Exit status code
+ *
+ * Marks the task as ZOMBIE and removes it from the scheduling
+ * rotation.
+ */
+void sched_exit(int status);
+
+/**
+ * sched_alloc_pid - Allocate a new unique PID
+ * @return: Next available PID
+ */
+int sched_wait_child(int *status);
+void sched_sleep(uint32_t ticks);
+uint64_t sched_get_ticks(void);
+uint32_t sched_alloc_pid(void);
+void sched_dump(void);
+
+#endif
