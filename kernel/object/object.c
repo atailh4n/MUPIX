@@ -766,6 +766,12 @@ object_header_t *object_root(void)
     return root_object;
 }
 
+object_header_t *object_directory_create(const object_security_t *security)
+{
+    return object_create(&directory_object_type, sizeof(object_directory_t),
+                         security);
+}
+
 object_type_t *object_directory_type(void)
 {
     return &directory_object_type;

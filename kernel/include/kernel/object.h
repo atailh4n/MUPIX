@@ -173,6 +173,19 @@ int object_init(void);
 object_header_t *object_root(void);
 
 /**
+ * object_directory_create - Create an empty directory object
+ * @security: copied; NULL means owner 0 with OBJECT_ACCESS_ALL
+ *
+ * Directories are the containers of the object namespace (the root is
+ * one).  Subsystems that publish their own objects under a name -- the
+ * device manager's /devices -- create their directory here instead of
+ * reaching into the directory type's private body.
+ *
+ * Returns an object with ref_count == 1, or NULL on OOM.
+ */
+object_header_t *object_directory_create(const object_security_t *security);
+
+/**
  * object_create - Allocate an object with a zeroed body
  * @type:      static type descriptor
  * @body_size: bytes for the type-specific body

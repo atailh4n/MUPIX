@@ -45,6 +45,45 @@ struct process;
 int shm_create(size_t size);
 
 /**
+ * dma_create - Allocate a DMA-capable buffer and install a descriptor
+ * @size: bytes, rounded up to a page; 0 or more than SHM_MAX_SIZE fails
+ *
+ * A DMA buffer is a shm object flagged DMA: the same contiguous, zeroed
+ * physical run, mapped with the same shm_map() machinery, but its
+ * physical address may be queried (dma_phys) because the holder is
+ * trusted with a device that DMAs.  The object is owned by uid 0 with
+ * mode 0 and only root may create one; any other caller gets -EACCES.
+ * Once created, the handle is a capability: a non-root process that
+ * receives it over IPC can use it (the grant travels with the handle).
+ *
+ * Returns the fd or a negative errno.
+ */
+int dma_create(size_t size);
+
+/**
+ * dma_phys - Physical address of a DMA buffer's first frame (80)
+ * @fd: DMA capability with READ|WRITE
+ * @out: receives the page-aligned physical base
+ *
+ * The frames are contiguous, so frame N is *out + N * 4096.
+ *
+ * WHY THIS IS SAFE ONLY FOR A DMA CAPABILITY: a process that holds both
+ * a DMA buffer and a device handle can already program that device to
+ * read or write any physical address the bus can reach -- there is no
+ * IOMMU in front of it -- so learning where its own buffer lives adds no
+ * authority.  A plain shm handle is different: it exists to share data
+ * with peers that have no device authority, and handing out a physical
+ * address would turn an ordinary data-sharing capability into a
+ * physical-memory oracle (e.g. to aim a DMA-capable device the process
+ * does not own).  Hence the DMA flag is set only by dma_create, which is
+ * root-only, and a plain shm is refused here.
+ *
+ * Returns 0 or a negative errno (-EBADF for a bad handle, -EINVAL for a
+ * plain shm object).
+ */
+int dma_phys(int fd, phys_addr_t *out);
+
+/**
  * shm_map - Map @fd's frames at @vaddr in the current address space
  * @flags: SHM_MAP_WRITABLE for a writable mapping
  *

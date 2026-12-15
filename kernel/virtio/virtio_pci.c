@@ -285,6 +285,19 @@ int virtio_pci_probe(uint16_t virtio_id, virtio_pci_dev_t *out)
     out->common = bar_region[caps[VIRTIO_PCI_CAP_COMMON_CFG].bar];
     out->common.base += caps[VIRTIO_PCI_CAP_COMMON_CFG].offset;
 
+    /* Remember the physical BAR behind the common region: device_register()
+     * publishes it as the device's MMIO window for a ring-3 driver. */
+    {
+        const pci_bar_t *common_bar =
+            &out->pci.bar[caps[VIRTIO_PCI_CAP_COMMON_CFG].bar];
+
+        if (!common_bar->is_io)
+        {
+            out->mmio_phys = common_bar->base;
+            out->mmio_size = common_bar->size;
+        }
+    }
+
     out->notify = bar_region[caps[VIRTIO_PCI_CAP_NOTIFY_CFG].bar];
     out->notify.base += caps[VIRTIO_PCI_CAP_NOTIFY_CFG].offset;
 

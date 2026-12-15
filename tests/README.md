@@ -38,6 +38,7 @@ change breaks a test:
 | `test_net` | `tests/test_net.c` + `kernel/net/*.c` | Real code: the IPv4 stack driven by a fake netdev with synthetic frames (checksums, header validation, ARP cache/replies, ICMP echo, ping RTT/timeout). |
 | `test_input` | `tests/test_input.c` + `kernel/input/keymap.c` | Real code: the pure evdev keycode -> console byte mapping (US layout, control keys, multi-byte arrow sequences, ignored releases). |
 | `test_partition` | `tests/test_partition.c` + `kernel/block/partition.c`, `kernel/block/block.c` | Real code: MBR (primaries, extended chain, loop protection), GPT (header/entries CRC, GUIDs), superfloppy and zeroed disks over in-memory images. |
+| `test_device` | `tests/test_device.c` + `kernel/include/kernel/device.h` | Real code: the header-only pure helpers (user/device MMIO area check, I/O port range check). The object and mapping half of `kernel/device/device.c` needs the scheduler, fd layer and page tables; `user/devtest` covers it in QEMU. |
 
 ## Adding a suite
 

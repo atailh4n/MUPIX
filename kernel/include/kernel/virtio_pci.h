@@ -116,6 +116,14 @@ typedef struct virtio_pci_dev
     uint32_t features_lo;        /* negotiated driver features, low word */
     uint32_t features_hi;        /* negotiated driver features, high word */
 
+    /*
+     * Physical base and size of the MMIO BAR holding COMMON_CFG: the
+     * window a ring-3 driver would map to drive the device itself.  0 for
+     * an I/O BAR (only x86 port space, no MMIO window).
+     */
+    uint64_t mmio_phys;
+    uint64_t mmio_size;
+
     virtio_queue_t queue;       /* queue 0 (the driver's main queue) */
 } virtio_pci_dev_t;
 

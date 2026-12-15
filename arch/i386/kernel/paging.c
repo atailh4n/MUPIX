@@ -1,4 +1,5 @@
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <stdint.h>
@@ -578,6 +579,17 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys)
         for (uint32_t j = 0; j < 1024; j++)
         {
             if (!(src_pt[j] & PAGING_PAGE_PRESENT))
+                continue;
+
+            /*
+             * Device MMIO mappings are not inherited (no VMA is cloned for
+             * them) and their leaves point at hardware, not RAM: copying
+             * one through the direct map would fault.  Skip the reserved
+             * user/device area entirely.
+             */
+            const uint32_t vaddr = (i << 22) | (j << 12);
+            if (vaddr >= (uint32_t)DEVICE_MMIO_AREA_BASE &&
+                vaddr - (uint32_t)DEVICE_MMIO_AREA_BASE < DEVICE_MMIO_AREA_SIZE)
                 continue;
 
             const phys_addr_t frame = pmm_alloc();

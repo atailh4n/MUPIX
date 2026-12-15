@@ -1,6 +1,7 @@
 #include <kernel/shmem.h>
 
 #include <kernel/fd.h>
+#include <kernel/errno.h>
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/pmm.h>
@@ -55,6 +56,12 @@ typedef struct shm_body
      * the machine and must never be returned to the PMM).
      */
     uint8_t owns_frames;
+    /*
+     * 1 when the object came from dma_create(): only such a buffer exposes
+     * its physical address (see dma_phys in kernel/shmem.h for why the
+     * distinction is the security boundary).
+     */
+    uint8_t is_dma;
 } shm_body_t;
 
 static void shm_destroy(object_header_t *object);
@@ -131,6 +138,7 @@ int shm_create(size_t size)
     shm->mappings = 0;
     shm->first_frame = 0;
     shm->owns_frames = 1;
+    shm->is_dma = 0;
 
     if (!pmm_alloc_contiguous(shm->pages, &first_frame))
     {
@@ -152,6 +160,90 @@ int shm_create(size_t size)
     }
 
     return fd;
+}
+
+int dma_create(size_t size)
+{
+    task_t *current = task_get_current();
+    object_security_t security;
+    object_header_t *object;
+    shm_body_t *shm;
+    phys_addr_t first_frame;
+    int fd;
+    size_t rounded;
+
+    /*
+     * DMA is a hardware capability, not a data-sharing one: the buffer's
+     * physical address is only safe to know for a process already trusted
+     * with a device (see dma_phys in kernel/shmem.h).  Only root creates
+     * them; afterwards the handle itself is the capability.
+     */
+    if (!current || !current->proc || current->proc->uid != 0)
+        return -EACCES;
+
+    if (size == 0 || size > SHM_MAX_SIZE)
+        return -EINVAL;
+
+    rounded = (size + (SHM_PAGE_SIZE - 1)) & ~(size_t)(SHM_PAGE_SIZE - 1);
+    if (rounded == 0 || rounded > SHM_MAX_SIZE)
+        return -EINVAL;
+
+    /* Root-owned and root-only in the namespace, like the device objects. */
+    security.owner_id = 0;
+    security.mode = 0;
+
+    object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
+    if (!object)
+        return -ENOMEM;
+
+    shm = object_body(object);
+    shm->pages = (uint32_t)(rounded / SHM_PAGE_SIZE);
+    shm->size = rounded;
+    shm->mappings = 0;
+    shm->first_frame = 0;
+    shm->owns_frames = 1;
+    shm->is_dma = 1;
+
+    if (!pmm_alloc_contiguous(shm->pages, &first_frame))
+    {
+        object_dereference(object);
+        return -ENOMEM;
+    }
+
+    shm->first_frame = first_frame;
+    memset(phys_to_virt(first_frame), 0, rounded);
+
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    if (fd < 0)
+    {
+        object_dereference(object);
+        return fd;
+    }
+
+    return fd;
+}
+
+int dma_phys(int fd, phys_addr_t *out)
+{
+    object_header_t *object =
+        shm_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    shm_body_t *shm;
+
+    if (!object)
+        return -EBADF;
+    if (!out)
+        return -EINVAL;
+
+    shm = object_body(object);
+    if (!shm || shm->first_frame == 0)
+        return -EINVAL;
+
+    /* A plain shm is a data-sharing object and never reveals its frames. */
+    if (!shm->is_dma)
+        return -EINVAL;
+
+    *out = shm->first_frame;
+    return 0;
 }
 
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
@@ -267,6 +359,7 @@ object_header_t *shm_adopt(phys_addr_t first_frame, size_t size)
     shm->mappings = 0;
     shm->first_frame = first_frame;
     shm->owns_frames = 0; /* the framebuffer is never returned to the PMM */
+    shm->is_dma = 0;      /* adopted data, not a DMA capability */
 
     return object;
 }

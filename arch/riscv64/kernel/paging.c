@@ -1,10 +1,11 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <arch/console.h>
-#include <kernel/fdt.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <arch/sbi.h>
+#include <kernel/device.h>
+#include <kernel/fdt.h>
 #include <kernel/pmm.h>
 #include <string.h>
 
@@ -583,6 +584,18 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys)
                 phys_addr_t frame;
 
                 if (!(e0 & PTE_V))
+                    continue;
+
+                /*
+                 * Device MMIO mappings are not inherited and their
+                 * leaves point at hardware, not RAM: copying one would
+                 * hand the child a bogus RAM alias (and fault on a real
+                 * device address).  Skip the reserved user/device area.
+                 */
+                const uint64_t vaddr = (i << 30) | (j << 21) | (k << 12);
+                if (vaddr >= (uint64_t)DEVICE_MMIO_AREA_BASE &&
+                    vaddr - (uint64_t)DEVICE_MMIO_AREA_BASE <
+                        DEVICE_MMIO_AREA_SIZE)
                     continue;
 
                 frame = pmm_alloc();

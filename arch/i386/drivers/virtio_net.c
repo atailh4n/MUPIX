@@ -4,6 +4,7 @@
 #include <arch/memlayout.h>
 #include <arch/spinlock.h>
 #include <arch/virtio_pci.h>
+#include <kernel/device.h>
 #include <kernel/virtio.h>
 #include <kernel/console.h>
 #include <kernel/net.h>
@@ -285,6 +286,19 @@ int virtio_net_probe(void)
     if (virtio_pci_probe(VIRTIO_ID_NET, &vnet.pci) == VIRTIO_PCI_OK)
     {
         vnet.probed = true;
+
+        /* Publish the device's MMIO BAR as /devices/virtio-net. */
+        {
+            device_desc_t desc = {
+                .name = "virtio-net",
+                .kind = DEVICE_KIND_NET,
+                .mmio_base = (phys_addr_t)vnet.pci.mmio_phys,
+                .mmio_size = (size_t)vnet.pci.mmio_size,
+                .irq = vnet.pci.irq_line,
+            };
+
+            (void)device_register(&desc);
+        }
         return 0;
     }
     return -1;

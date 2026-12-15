@@ -286,6 +286,12 @@ libc keeps its `< 0` tests.
 | 73 | `net_send` | `net_send` | buf, len | bytes sent | `-errno` |
 | 74 | `net_recv` | `net_recv` | buf, max, timeout_ticks | bytes (0 = orderly close) | `-errno` |
 | 75 | `net_disconnect` | `net_disconnect` | — | `0` | `-errno` |
+| 76 | `mmio_map` | `mmio_map` | dev_fd, vaddr | `0` | `-errno` |
+| 77 | `io_in` | `io_in` | dev_fd, port, width | value | `-errno` |
+| 78 | `io_out` | `io_out` | dev_fd, port, value, width | `0` | `-errno` |
+| 79 | `dma_create` | `dma_create` | size | fd | `-errno` |
+| 80 | `dma_phys` | `dma_phys` | fd | physical address | `-errno` |
+| 81 | `device_open` | `device_open` | name, access | fd | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -662,6 +668,9 @@ are a **temporary** network interface until a socket API exists
   is checked inside that loop. There is no background TCP timer.
 * A peer FIN in `ESTABLISHED` is a half-close: buffered data stays
   readable and `net_send` still works until `net_disconnect`.
+
+**76..81 device capabilities** (`mmio_map`, `io_in`, `io_out`, `dma_create`,
+`dma_phys`, `device_open`) are specified in section 7.3.
 
 #### Timekeeping semantics
 
@@ -1046,6 +1055,137 @@ shared-memory surfaces over IPC capability transfer; the protocol is
 font console: after that the kernel log is serial-only on riscv64 and
 serial-only (never VGA text) on i386 when a framebuffer exists.
 
+### 7.3 Device capabilities
+
+Implemented in `kernel/device/device.c` (objects, MMIO, port I/O) and
+`kernel/mm/shmem.c` (DMA buffers); syscalls 76..81. A **device object** is
+the capability that lets a ring-3 driver reach one piece of hardware.
+
+#### The object model
+
+At boot the arch drivers register the window each discovered device owns:
+ATA `hda`..`hdd` (8 I/O ports of the command block at 0x1F0/0x170, IRQ
+14/15), virtio-blk `vda`... (its virtio-mmio window), and `virtio-net` /
+`virtio-gpu` (the MMIO BAR behind their virtio-pci common configuration).
+Once the object manager exists, the kernel creates one object per window
+and names it in the object namespace:
+
+```
+/devices/hda          /devices/vda
+/devices/virtio-net   /devices/virtio-gpu
+```
+
+The body records the name, kind (block/net/gpu), MMIO base and size, I/O
+port base and size, and IRQ. The kernel keeps one reference per object, so
+the names stay valid for the life of the machine. Device objects have no
+read/write: they are capabilities that the window syscalls consume.
+
+The object security is owner uid 0 with mode 0: root (the owner) gets
+`ACCESS_ALL`, everyone else is denied at open time with `-EACCES`. A handle
+to a device is the authority; once a handle exists it can be passed over IPC
+like any capability (`send`), and the receiver gets the same grant. Like
+any other descriptor, an already-open device handle is not revoked by
+`setuid` -- the holder chose to drop privileges, not the capability.
+
+#### `device_open(name, access)` (81)
+
+Resolves `name` **below `/devices`** (a leading `/` is skipped, so `vda`
+and `/vda` are the same request) with the caller's uid as the
+requester, and installs a descriptor granting the access the object allows.
+`access` is the `ACCESS_*` mask; `ACCESS_READ | ACCESS_WRITE` is what the
+window syscalls need. Returns the fd or `-EACCES` (non-root), `-ENOENT`
+(no such device) or `-ENODEV` (device subsystem not initialized).
+
+This syscall is the one addition beyond the 76..80 listed for the device
+work: the object namespace had no userland entry point (`object_open()` is
+kernel-internal), so without it the `/devices` names would be unreachable
+and a server could only get a device by inheriting a descriptor from
+init. Number 81 follows the append-only rule.
+
+#### `mmio_map(dev_fd, vaddr)` (76)
+
+Maps the device's MMIO window `[mmio_base, mmio_base + mmio_size)` into the
+caller at `vaddr`. Requires read+write on the device handle. `vaddr` must be
+page-aligned and inside the fixed **user/device MMIO area**:
+
+| Arch | Area | Size | Why there |
+|------|------|------|-----------|
+| i386 | `[0xA0000000, 0xB0000000)` | 256 MiB | 512 MiB below the stack (0xBFFFC000) and far above the 64 MiB heap cap |
+| riscv64 | `[0x3F00000000, 0x3F10000000)` | 256 MiB | high in the 256 GiB user half, ~4 GiB below the stack so mmap has room |
+
+The area is a reserved namespace, not a pre-mapped region: the call also
+requires every page to be unmapped (page tables) and the range to overlap no
+VMA, so a program that placed an ordinary mapping there first makes
+`mmio_map` fail with `-EINVAL` rather than overwrite it. The constants are
+published as `MUPIX_DEVICE_AREA_BASE`/`_SIZE` in `libc/include/device.h`.
+
+The mapping is **user-accessible (U=1)** so ring 3 can touch the registers,
+and it is recorded as a `VMA_KIND_DEVICE` node holding a reference on the
+device object. `munmap` (40) removes it; `exec` and process reap release it.
+It is never split, never `mprotect`ed (the uncached attribute must survive),
+not inherited by `fork` and its frames are never returned to the PMM.
+
+PTE attributes:
+
+* **i386**: `PRESENT | RW | USER | PCD` -- uncached, because device
+  registers have read side effects.
+* **riscv64**: `V | R | W | U | A | D` -- no cache attribute is expressible
+  on rv64gc (no Svpbmt), the same documented limitation as the kernel's own
+  device windows; QEMU does not model cacheability and real platforms use
+  PMAs.
+
+A device without an MMIO window (ATA) is `-ENODEV`.
+
+#### `io_in(dev_fd, port, width)` (77) / `io_out(dev_fd, port, value, width)` (78)
+
+x86 port I/O through the capability: `io_in` requires read, `io_out` write.
+`width` is 1, 2 or 4 and the whole access must lie inside the port range the
+device recorded (`port >= io_base` and `width <= io_size - (port - io_base)`,
+checked with subtraction so it cannot wrap at 0x10000). Only the owning
+device's range is reachable -- an ATA server can touch 0x1F0..0x1F7 and
+nothing else. `io_in` returns the zero-extended value, `io_out` returns 0;
+an out-of-range port or a bad width is `-EINVAL`, a bad handle `-EINVAL`.
+
+This is deliberately slow (a trap per access), which is fine for a first ATA
+server; the real design for a device server is MMIO plus DMA (the DMA
+buffer below), with port I/O reserved for the legacy register interface.
+On **riscv64 there is no port space**: both calls return `-ENODEV` for a
+valid device handle.
+
+#### `dma_create(size)` (79) / `dma_phys(fd)` (80)
+
+A DMA buffer is a shm object with a DMA flag: `dma_create` allocates the
+same contiguous, zeroed physical run as `shm_create` (1..1048576 bytes,
+rounded to a page), maps with the same `shm_map` (34) / `shm_unmap` (35)
+machinery, and returns a descriptor granting read+write. It is root-only:
+the object is owned by uid 0 with mode 0 and a non-root caller gets
+`-EACCES`.
+
+`dma_phys(fd)` returns the **physical address of the first frame** (the run
+is contiguous, so frame N is `result + N * 4096`); it requires read+write on
+the handle and refuses a plain shm with `-EINVAL`. The result is an unsigned
+machine word, not an errno: on failure the libc wrapper returns `-1` and
+sets `errno`. On i386 a physical address is 32-bit, so a buffer at
+0xFFFFF000 would be indistinguishable from an errno value; no RAM is
+managed there.
+
+Why a physical address is safe to reveal only here: a process holding a DMA
+buffer and a device handle can already program that device to read or write
+any physical address the bus reaches (there is no IOMMU in front of it), so
+knowing where its own buffer lives adds no authority. A plain shm handle is
+a data-sharing capability handed to peers with no device authority, and a
+physical address would turn it into a physical-memory oracle -- e.g. to aim
+a DMA-capable device the process does not own. The DMA flag is therefore
+set only by the root-only `dma_create`, and the query is gated on it.
+
+#### Errors
+
+All six calls return a negative errno on failure: `-EACCES` (non-root open,
+non-root DMA), `-ENOENT` (unknown device name), `-ENODEV` (no MMIO window,
+no port space), `-EINVAL` (bad/insufficient handle, unaligned or out-of-area
+address, overlapping mapping, port outside the range, plain shm for
+`dma_phys`), `-EBADF` (bad descriptor), `-ENOMEM` (no frames or VMA node).
+
 ---
 
 ## 8. Credentials and permissions
@@ -1375,6 +1515,10 @@ may change at any time.
   configuration and the TCP implementation limits (no reassembly, no
   window scaling, no TIME_WAIT linger); they will be replaced by a
   socket API.
+* The device capability calls 76..81 and their details: which devices are
+  published under `/devices` (and with which names), the exact MMIO area
+  constants, the port ranges recorded per device, the root-only DMA rule
+  and the physical-address return encoding of `dma_phys`.
 
 ### 12.3 UNSPECIFIED
 
@@ -1479,6 +1623,7 @@ so the staging directory contains exactly those public headers. Arch headers
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
 | pipes | `kernel/include/kernel/pipe.h`, `kernel/ipc/pipe.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |
+| device objects, MMIO and port I/O | `kernel/include/kernel/device.h`, `kernel/device/device.c` |
 | display object, syscalls 55..58 | `kernel/include/kernel/display.h`, `kernel/display/display.c` |
 | display server and protocol | `user/dispsrv/`, `user/displib/` |
 | VMAs, brk/mmap | `kernel/include/kernel/vma.h`, `kernel/mm/vma.c`, `kernel/include/kernel/user_vm.h`, `kernel/mm/user_vm.c` |

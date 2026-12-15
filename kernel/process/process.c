@@ -85,6 +85,11 @@ process_t *process_fork(process_t *parent, uint32_t pid)
     if (child->page_dir == 0)
         goto fail;
 
+    /*
+     * Device mappings are not inherited: vma_clone() below skips their
+     * nodes, and paging_clone_dir() skips the reserved device MMIO area
+     * (its leaves point at hardware, not RAM).
+     */
     if (vma_clone(parent->vmas, &child->vmas) < 0)
         goto fail_dir;
 

@@ -245,6 +245,17 @@ object_header_t *fd_get_object(int fd, uint32_t access);
 int fd_install_object(object_header_t *object, uint32_t granted_access);
 
 /**
+ * fd_install_handle - Install an already-created handle in the lowest free fd
+ * @handle: a handle in the current process's table, carrying its own
+ *          reference (as returned by object_open)
+ *
+ * The descriptor table takes over the handle's reference on success.
+ * Returns the fd, or -EMFILE when the table is full (the caller keeps and
+ * must close the handle).
+ */
+int fd_install_handle(handle_t handle);
+
+/**
  * fd_restrict - Install a rights-reduced duplicate of @fd
  *
  * Same as fd_get_object() for validation, then object_handle_restrict()

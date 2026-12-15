@@ -409,6 +409,18 @@ intptr_t user_mprotect(void *addr, size_t len, int prot)
     if (!paging_user_range_in_bounds(start, map_len))
         return -EINVAL;
 
+    /*
+     * A device mapping's PTEs carry the uncached attribute; rewriting them
+     * through the generic protect path would silently make device
+     * registers cacheable.  Refuse instead.
+     */
+    for (vma_t *n = task->vmas; n; n = n->next)
+    {
+        if (n->start < start + map_len && start < n->end &&
+            n->kind == VMA_KIND_DEVICE)
+            return -EINVAL;
+    }
+
     if (vma_protect_range(&task->vmas, start, start + map_len,
                           (uint32_t)prot) < 0)
         return -EINVAL;

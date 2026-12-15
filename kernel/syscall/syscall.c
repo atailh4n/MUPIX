@@ -8,6 +8,7 @@
 
 #include <kernel/config.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/display.h>
 #include <kernel/errno.h>
 #include <kernel/errno_map.h>
@@ -1655,6 +1656,65 @@ static intptr_t sys_net_disconnect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return 0;
 }
 
+/*
+ * Device capabilities (76..81, kernel/device/device.c and kernel/mm/shmem.c).
+ *
+ * Every handler validates the descriptor through the object layer (the
+ * handle's access mask is the capability) and returns a negative errno
+ * unchanged.  dma_phys returns a physical address: it is a success value,
+ * not an errno, unless it falls in the negative-errno range (a buffer at
+ * the very top of the 32-bit physical space; see sdk/ABI.md 7.3).
+ */
+static intptr_t sys_mmio_map(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return device_mmio_map((int)a0, a1);
+}
+
+static intptr_t sys_io_in(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a3; (void)a4; (void)a5;
+    return device_io_in((int)a0, (uint32_t)a1, (uint32_t)a2);
+}
+
+static intptr_t sys_io_out(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a4; (void)a5;
+    return device_io_out((int)a0, (uint32_t)a1, (uint32_t)a2, (uint32_t)a3);
+}
+
+static intptr_t sys_dma_create(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                               uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return dma_create((size_t)a0);
+}
+
+static intptr_t sys_dma_phys(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    phys_addr_t pa = 0;
+    int rc;
+
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    rc = dma_phys((int)a0, &pa);
+    return rc < 0 ? rc : (intptr_t)pa;
+}
+
+static intptr_t sys_device_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    char name[256];
+
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
+        return -EFAULT;
+    return device_open(name, (uint32_t)a1);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1732,6 +1792,12 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_net_send,        // 73 - TCP send (experimental)
     sys_net_recv,        // 74 - TCP receive (experimental)
     sys_net_disconnect,  // 75 - TCP close (experimental)
+    sys_mmio_map,        // 76 - map a device MMIO window into the caller
+    sys_io_in,           // 77 - read a device I/O port
+    sys_io_out,          // 78 - write a device I/O port
+    sys_dma_create,      // 79 - allocate a DMA-capable buffer
+    sys_dma_phys,        // 80 - physical address of a DMA buffer
+    sys_device_open,     // 81 - open a /devices capability by name
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

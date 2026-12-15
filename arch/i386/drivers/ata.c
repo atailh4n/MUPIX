@@ -4,6 +4,7 @@
 #include <arch/spinlock.h>
 #include <kernel/block.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -394,6 +395,26 @@ static int ata_probe(int slot, uint16_t io_base, uint16_t ctrl_base,
 
     if (block_register(&dev->block) < 0)
         return 0;
+
+    /*
+     * Publish the drive's command-block window as a device capability
+     * (/devices/hda ...).  The 8 ports 0x1F0..0x1F7 (or 0x170..0x177)
+     * cover data, error/features, the LBA/count registers, drive select,
+     * status and command.  The control register (alternate status) is a
+     * separate 1-port window and is not exposed.  ATA is polled, so the
+     * IRQ is informational only.
+     */
+    {
+        device_desc_t desc = {
+            .name = dev->block.name,
+            .kind = DEVICE_KIND_BLOCK,
+            .io_base = io_base,
+            .io_size = 8,
+            .irq = (io_base == ATA_PRIMARY_IO) ? 14u : 15u,
+        };
+
+        (void)device_register(&desc);
+    }
 
     ata_print_device(dev);
     return 1;

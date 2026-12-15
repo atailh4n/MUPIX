@@ -7,6 +7,7 @@
 #include <arch/virtio.h>
 #include <arch/virtio_pci.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/fb.h>
 #include <kernel/fb_console.h>
 #include <kernel/pmm.h>
@@ -392,6 +393,19 @@ int virtio_gpu_probe(void)
     }
 
     gpu.probed = true;
+
+    /* Publish the device's MMIO BAR as /devices/virtio-gpu. */
+    {
+        device_desc_t desc = {
+            .name = "virtio-gpu",
+            .kind = DEVICE_KIND_GPU,
+            .mmio_base = (phys_addr_t)gpu.pci.mmio_phys,
+            .mmio_size = (size_t)gpu.pci.mmio_size,
+            .irq = gpu.pci.irq_line,
+        };
+
+        (void)device_register(&desc);
+    }
     return 0;
 }
 

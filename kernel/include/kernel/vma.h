@@ -18,11 +18,12 @@
  * releases the zombie's).  Exactly like the handle table and the old shm
  * mapping list, it needs no lock.
  *
- * OBJECT REFERENCES: a node with @object non-NULL (kind VMA_KIND_SHM)
- * owns one reference on that object.  The list routines themselves never
- * take or drop references; the caller that creates the node takes one and
- * the code that destroys the node drops it (process_release_mappings() at
- * exec/reap, shm_unmap() for a single mapping).
+ * OBJECT REFERENCES: a node with @object non-NULL (kind VMA_KIND_SHM or
+ * VMA_KIND_DEVICE) owns one reference on that object.  The list routines
+ * themselves never take or drop references; the caller that creates the
+ * node takes one and the code that destroys the node drops it
+ * (process_release_mappings() at exec/reap, shm_unmap() for a single
+ * mapping).
  */
 
 struct object_header;
@@ -38,6 +39,15 @@ struct object_header;
 #define VMA_KIND_SHM   1u /* shared-memory object mapping     */
 #define VMA_KIND_STACK 2u /* the user stack                   */
 #define VMA_KIND_HEAP  3u /* the brk heap                     */
+/*
+ * A device MMIO window mapped by mmio_map().  Object-backed like a shm
+ * node: @object references the device capability, so the generic teardown
+ * paths (munmap, exec, reap) clear the PTEs WITHOUT returning the frames
+ * to the PMM -- device frames are not PMM-owned.  Never split, never
+ * inherited by fork, never mprotect'ed (the uncached PTE attribute must
+ * survive; mmio_map sets it once).
+ */
+#define VMA_KIND_DEVICE 4u
 
 typedef struct vma
 {
@@ -95,11 +105,11 @@ int vma_protect_range(vma_t **list, uintptr_t start, uintptr_t end,
 /**
  * vma_clone - Deep-copy @src into @dst (fork)
  *
- * Shared-memory nodes are skipped: a fork does not inherit shm mappings
- * (the child's address space is an eager page copy, and the object mapping
- * belongs to the parent).  The copy is independent: freeing or changing one
- * list never affects the other.  Returns 0 or -1 (out of memory; @dst stays
- * empty).
+ * Shared-memory and device nodes are skipped: a fork does not inherit
+ * those mappings (the child's address space is an eager page copy, and the
+ * object mapping belongs to the parent).  The copy is independent: freeing
+ * or changing one list never affects the other.  Returns 0 or -1 (out of
+ * memory; @dst stays empty).
  */
 int vma_clone(vma_t *src, vma_t **dst);
 

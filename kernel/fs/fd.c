@@ -181,6 +181,23 @@ int fd_install_object(object_header_t *object, uint32_t granted_access)
     return fd;
 }
 
+int fd_install_handle(handle_t handle)
+{
+    task_t *task = task_get_current();
+    int fd;
+
+    if (!task || !task->proc || handle == OBJECT_HANDLE_INVALID)
+        return -EBADF;
+
+    fd = fd_slot_alloc(task);
+    if (fd < 0)
+        return -EMFILE;
+
+    task->proc->fd_map[fd] = handle;
+    fd_flags_clear(fd);
+    return fd;
+}
+
 /* Install @object at exactly @fd if that slot is free (console setup). */
 static int fd_install_at(task_t *task, int fd, object_header_t *object,
                          uint32_t granted_access)

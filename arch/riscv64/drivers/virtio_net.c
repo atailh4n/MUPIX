@@ -7,6 +7,7 @@
 #include <arch/virtio.h>
 #include <arch/virtio_pci.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/fdt.h>
 #include <kernel/net.h>
 #include <kernel/pmm.h>
@@ -300,6 +301,19 @@ int virtio_net_probe(void)
     {
         vnet.use_pci = true;
         vnet.pci_probed = true;
+
+        /* Publish the device's MMIO BAR as /devices/virtio-net. */
+        {
+            device_desc_t desc = {
+                .name = "virtio-net",
+                .kind = DEVICE_KIND_NET,
+                .mmio_base = (phys_addr_t)vnet.pci.mmio_phys,
+                .mmio_size = (size_t)vnet.pci.mmio_size,
+                .irq = vnet.pci.irq_line,
+            };
+
+            (void)device_register(&desc);
+        }
         return 0;
     }
     return -1;
@@ -329,6 +343,8 @@ static int vnet_find_mmio(void)
              i += addr_cells + size_cells)
         {
             const uint64_t base = fdt_read_cells(reg, i, addr_cells);
+            const uint64_t size =
+                fdt_read_cells(reg, i + addr_cells, size_cells);
             virtio_mmio_t probe;
 
             if (virtio_mmio_probe(&probe, base) != VIRTIO_MMIO_OK)
@@ -336,6 +352,19 @@ static int vnet_find_mmio(void)
             if (probe.device_id != VIRTIO_ID_NET)
                 continue;
             vnet.mmio = probe;
+
+            /* Publish the virtio-mmio window as /devices/virtio-net
+             * (fails harmlessly if the PCI transport already did). */
+            {
+                device_desc_t desc = {
+                    .name = "virtio-net",
+                    .kind = DEVICE_KIND_NET,
+                    .mmio_base = (phys_addr_t)base,
+                    .mmio_size = (size_t)size,
+                };
+
+                (void)device_register(&desc);
+            }
             return 0;
         }
     }

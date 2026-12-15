@@ -1,6 +1,7 @@
 #include <kernel/boot.h>
 #include <kernel/console.h>
 #include <kernel/dag_run.h>
+#include <kernel/device.h>
 #include <kernel/display.h>
 #include <kernel/fat32.h>
 #include <kernel/fat32_vfs.h>
@@ -194,6 +195,13 @@ void kernel_main(const boot_info_t *info)
     {
         console_puts("[OK] object manager init"); console_putc('\n');
     }
+
+    /*
+     * Publish the hardware windows the arch drivers registered during their
+     * probe as /devices/<name> capabilities.  Needs the object manager and
+     * runs before any server could ask for one.
+     */
+    device_init();
 
     /*
      * Anchor the wall clock once, before any user task can ask for it.

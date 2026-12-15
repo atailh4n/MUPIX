@@ -1,6 +1,7 @@
 #include <arch/virtio.h>
 
 #include <arch/console.h>
+#include <kernel/device.h>
 #include <kernel/fdt.h>
 #include <arch/memlayout.h>
 #include <arch/paging.h>
@@ -222,7 +223,7 @@ static void virtio_blk_print(const virtio_blk_dev_t *dev)
 }
 
 /* Probe one MMIO window.  Returns 1 if a block device was registered. */
-static int virtio_blk_probe(uint64_t phys, int slot)
+static int virtio_blk_probe(uint64_t phys, uint64_t size, uint32_t irq, int slot)
 {
     virtio_blk_dev_t *dev = &vblk[slot];
     virtio_mmio_t *vdev = &dev->vdev;
@@ -278,13 +279,30 @@ static int virtio_blk_probe(uint64_t phys, int slot)
     if (block_register(&dev->block) != BLOCK_OK)
         return 0;
 
+    /*
+     * Publish the virtio-mmio window as a device capability
+     * (/devices/vda).  A ring-3 driver gets the same 4 KiB register page
+     * mapped by mmio_map() and reads the magic value itself.
+     */
+    {
+        device_desc_t desc = {
+            .name = dev->block.name,
+            .kind = DEVICE_KIND_BLOCK,
+            .mmio_base = (phys_addr_t)phys,
+            .mmio_size = (size_t)size,
+            .irq = irq,
+        };
+
+        (void)device_register(&desc);
+    }
+
     virtio_blk_print(dev);
     return 1;
 }
 
 int virtio_blk_init(void)
 {
-    uint32_t soc, node, len, addr_cells, size_cells;
+    uint32_t soc, node, addr_cells, size_cells;
     int found = 0;
 
     fdt_cells(&addr_cells, &size_cells);
@@ -298,21 +316,32 @@ int virtio_blk_init(void)
          rc = fdt_next_sibling(node, &node))
     {
         const void *reg;
+        uint32_t reg_len, intr_len;
+        uint32_t irq = 0;
+        const void *intr;
 
         if (!fdt_node_compatible(node, "virtio,mmio"))
             continue;
-        reg = fdt_get_prop(node, "reg", &len);
-        if (!reg || len < (addr_cells + size_cells) * 4)
+        reg = fdt_get_prop(node, "reg", &reg_len);
+        if (!reg || reg_len < (addr_cells + size_cells) * 4)
             continue;
 
+        /* The DTB names one interrupt per virtio-mmio slot; the driver is
+         * polled, so it is only recorded in the device object. */
+        intr = fdt_get_prop(node, "interrupts", &intr_len);
+        if (intr && intr_len >= 4)
+            irq = fdt_read_bits32(intr, 0);
+
         /* One MMIO window per node; reg may carry several entries. */
-        for (uint32_t i = 0; i + addr_cells + size_cells <= len / 4;
+        for (uint32_t i = 0; i + addr_cells + size_cells <= reg_len / 4;
              i += addr_cells + size_cells)
         {
             uint64_t base = fdt_read_cells(reg, i, addr_cells);
+            uint64_t size = fdt_read_cells(reg, i + addr_cells, size_cells);
+
             if (vblk_count >= VIRTIO_BLK_MAX)
                 break;
-            if (virtio_blk_probe(base, vblk_count) == 1)
+            if (virtio_blk_probe(base, size, irq, vblk_count) == 1)
             {
                 vblk_count++;
                 found++;

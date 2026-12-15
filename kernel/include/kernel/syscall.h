@@ -246,6 +246,33 @@
 #define SYS_NET_RECV       74
 #define SYS_NET_DISCONNECT 75
 
+/*
+ * Device capabilities (kernel/device/device.c, syscalls 76..81):
+ *   76 mmio_map(dev_fd, vaddr)              -> 0 or -errno
+ *   77 io_in(dev_fd, port, width)           -> value or -errno
+ *   78 io_out(dev_fd, port, value, width)   -> 0 or -errno
+ *   79 dma_create(size)                    -> fd or -errno
+ *   80 dma_phys(dma_fd)                     -> physical address or -errno
+ *   81 device_open(name, access)            -> fd or -errno
+ *
+ * A device capability is a handle to a /devices/<name> object; the window
+ * operations consume it.  mmio_map maps the device's register window into
+ * the user/device MMIO area (device.h, ABI.md 7.3) as a user-accessible,
+ * uncached VMA.  io_in/io_out are the x86 port accessors, range-checked
+ * against the window the device recorded (riscv64: -ENODEV).  dma_create
+ * allocates a root-owned, physical-address-queryable shm buffer (the
+ * counterpart of shm_create); dma_phys returns its first frame and refuses
+ * plain shm objects.  device_open resolves a name below /devices with the
+ * caller's uid, so non-root callers get -EACCES.  io_out uses four
+ * arguments (a0..a3).
+ */
+#define SYS_MMIO_MAP    76
+#define SYS_IO_IN       77
+#define SYS_IO_OUT      78
+#define SYS_DMA_CREATE  79
+#define SYS_DMA_PHYS    80
+#define SYS_DEVICE_OPEN 81
+
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)
 

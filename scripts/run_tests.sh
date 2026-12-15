@@ -156,6 +156,12 @@ echo "  Building test_partition..."
 clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_partition.c \
 	kernel/block/partition.c kernel/block/block.c -o "$BUILD_DIR/test_partition"
 
+# Test 27: device capability helpers (header-only pure functions in
+# kernel/device.h): the user/device MMIO area check and the I/O port range
+# check.  The object/mapping half is exercised by user/devtest in QEMU.
+echo "  Building test_device..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_device.c -o "$BUILD_DIR/test_device"
+
 echo ""
 echo "Running tests..."
 echo "================"
@@ -201,6 +207,7 @@ run_test "time helpers" "$BUILD_DIR/test_time"
 run_test "network stack" "$BUILD_DIR/test_net"
 run_test "input keymap" "$BUILD_DIR/test_input"
 run_test "partition scanner" "$BUILD_DIR/test_partition"
+run_test "device helpers" "$BUILD_DIR/test_device"
 
 echo ""
 echo "================"

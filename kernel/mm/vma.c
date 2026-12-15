@@ -322,8 +322,12 @@ int vma_clone(vma_t *src, vma_t **dst)
     {
         vma_t *copy;
 
-        /* A fork does not inherit shared-memory mappings. */
-        if (n->object)
+        /*
+         * A fork does not inherit shared-memory or device mappings.  A
+         * device node always carries its object, but check the kind too so
+         * a future object-less device node still stays out of the child.
+         */
+        if (n->object || n->kind == VMA_KIND_DEVICE)
             continue;
 
         copy = (vma_t *)kmalloc(sizeof(*copy));
