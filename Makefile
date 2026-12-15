@@ -348,6 +348,7 @@ endif
 
 BUILD_USER = $(addprefix $(BARCH)/, $(USER_PROGRAMS_SRC))
 BUILD_MK   = $(BUILD_DIR)/host/mkmupixfs
+# It's not a kernel/init ram fs, it's THE kernel/init ram fs.
 KERNEL_BIN = $(BARCH)/kernel.bin
 INITRD     = $(BARCH)/mupixfs.img
 
@@ -852,8 +853,8 @@ ifeq ($(ARCH),i386)
 iso: $(KERNEL_BIN) $(INITRD)
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/grub
-	@cp $(KERNEL_BIN) $(ISO_DIR)/boot/kernel.bin
-	@cp $(INITRD) $(ISO_DIR)/boot/mupixfs.img
+	@cp $(KERNEL_BIN) $(ISO_DIR)/boot/notakrnl.img
+	@cp $(INITRD) $(ISO_DIR)/boot/notarfs.img
 	@cp iso/boot/grub/grub.cfg $(ISO_DIR)/boot/grub/grub.cfg
 	@if command -v grub-mkrescue >/dev/null 2>&1; then \
 		grub-mkrescue -o mupix.iso $(ISO_DIR); \
