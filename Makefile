@@ -190,6 +190,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
+	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \
@@ -237,6 +238,7 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
+	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \

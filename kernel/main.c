@@ -7,9 +7,145 @@
 #include <kernel/fs.h>
 #include <kernel/mupixfs_vfs.h>
 #include <kernel/object.h>
+#include <kernel/partition.h>
 #include <kernel/time.h>
 #include <kernel/vfs.h>
 #include <arch/task.h>
+
+/* The window over the boot disk's FAT32 partition; it outlives the mount. */
+static partition_subdev_t disk_subdev;
+
+/*
+ * Decimal 64-bit LBA without 64-bit division (i386 has no __udivdi3 in the
+ * kernel): values above 4 GiB print as the high half followed by the low
+ * half zero-padded to ten digits.
+ */
+static void put_dec64(uint64_t value)
+{
+    char buf[10];
+    int i = 0;
+
+    if (value > 0xFFFFFFFFu)
+    {
+        uint32_t lo = (uint32_t)value;
+
+        console_putdec((uint32_t)(value >> 32));
+        for (int d = 9; d >= 0; d--)
+        {
+            buf[d] = (char)('0' + lo % 10);
+            lo /= 10;
+        }
+        for (int d = 0; d < 10; d++)
+            console_putc(buf[d]);
+        return;
+    }
+
+    {
+        uint32_t v = (uint32_t)value;
+
+        if (v == 0)
+        {
+            console_putc('0');
+            return;
+        }
+        while (v)
+        {
+            buf[i++] = (char)('0' + v % 10);
+            v /= 10;
+        }
+        while (i > 0)
+            console_putc(buf[--i]);
+    }
+}
+
+/* "MBR partition 1 at LBA 2048" / "GPT partition 2 (data) at LBA ..." */
+static void print_partition_name(const partition_t *part, size_t index)
+{
+    if (part->is_gpt)
+    {
+        console_puts("GPT partition ");
+        console_putdec((uint32_t)(index + 1));
+        if (part->label[0])
+        {
+            console_puts(" (");
+            console_puts(part->label);
+            console_putc(')');
+        }
+    }
+    else
+    {
+        console_puts("MBR partition ");
+        console_putdec((uint32_t)(index + 1));
+    }
+    console_puts(" at LBA ");
+    put_dec64(part->start_lba);
+}
+
+/*
+ * Mount /disk from the boot disk.
+ *
+ * A FAT BPB at LBA 0 keeps the old whole-disk (superfloppy) behaviour.
+ * Otherwise the partition table is scanned and the first FAT32 partition is
+ * mounted through a sub-device that presents it at sector 0, so the FAT32
+ * driver never learns about partitions.
+ *
+ * Returns non-zero when /disk was mounted.
+ */
+static int boot_mount_disk(block_device_t *dev)
+{
+    partition_t parts[PARTITION_MAX];
+    size_t count = 0;
+    int rc;
+
+    if (partition_bpb_at(dev, 0))
+    {
+        rc = vfs_mount("/disk", &fat32_fs_type, dev);
+        if (rc == VFS_OK)
+        {
+            console_puts("[OK] vfs: /disk (fat32)\n");
+            return 1;
+        }
+        console_puts("[--] vfs: /disk: not FAT32\n");
+        return 0;
+    }
+
+    rc = partition_scan(dev, parts, PARTITION_MAX, &count);
+    if (rc != PARTITION_OK)
+    {
+        console_puts("[--] vfs: /disk: unreadable partition table\n");
+        return 0;
+    }
+
+    for (size_t i = 0; i < count; i++)
+    {
+        const bool bpb = partition_bpb_at(dev, parts[i].start_lba);
+        int mount_rc = -1;
+
+        /* A FAT type hint or a BPB at the start makes it a candidate. */
+        if (!bpb && !partition_type_is_fat(parts[i].type))
+            continue;
+
+        if (bpb && partition_subdev_init(&disk_subdev, dev, &parts[i]) ==
+                        PARTITION_OK)
+            mount_rc = vfs_mount("/disk", &fat32_fs_type,
+                                 &disk_subdev.block);
+
+        if (mount_rc == VFS_OK)
+        {
+            console_puts("[OK] vfs: /disk (fat32, ");
+            print_partition_name(&parts[i], i);
+            console_puts(")\n");
+            return 1;
+        }
+
+        console_puts("[--] vfs: /disk: ");
+        print_partition_name(&parts[i], i);
+        console_puts(bpb ? ": not FAT32\n" : ": no FAT BPB\n");
+    }
+
+    console_puts("[--] vfs: /disk: no FAT32 partition\n");
+    return 0;
+}
 
 /*
  * Boot mounts: the initrd at "/" and, when a block device is present, the
@@ -44,15 +180,7 @@ static int boot_mounts(const boot_info_t *info)
         return 0;
     }
 
-    rc = vfs_mount("/disk", &fat32_fs_type, info->disk);
-    if (rc == VFS_OK)
-    {
-        console_puts("[OK] vfs: /disk (fat32)\n");
-        return 1;
-    }
-
-    console_puts("[--] vfs: /disk: not FAT32\n");
-    return 0;
+    return boot_mount_disk(info->disk);
 }
 
 void kernel_main(const boot_info_t *info)

@@ -37,6 +37,7 @@ change breaks a test:
 | `test_dag` | `tests/test_dag.c` + `kernel/dag/dag.c` | Real code: the pure fixed-size DAG core (readiness, pending counts, duplicate/self/cycle rejection, ready bitmask). |
 | `test_net` | `tests/test_net.c` + `kernel/net/*.c` | Real code: the IPv4 stack driven by a fake netdev with synthetic frames (checksums, header validation, ARP cache/replies, ICMP echo, ping RTT/timeout). |
 | `test_input` | `tests/test_input.c` + `kernel/input/keymap.c` | Real code: the pure evdev keycode -> console byte mapping (US layout, control keys, multi-byte arrow sequences, ignored releases). |
+| `test_partition` | `tests/test_partition.c` + `kernel/block/partition.c`, `kernel/block/block.c` | Real code: MBR (primaries, extended chain, loop protection), GPT (header/entries CRC, GUIDs), superfloppy and zeroed disks over in-memory images. |
 
 ## Adding a suite
 

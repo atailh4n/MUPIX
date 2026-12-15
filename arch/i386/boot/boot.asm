@@ -162,7 +162,7 @@ tss_flush:
 section .bss
 align 16
 boot_stack:
-    resb 16384                       ; 16 KiB bootstrap stack
+    resb 32768                       ; 32 KiB bootstrap stack
 boot_stack_top:
 
 align 4096

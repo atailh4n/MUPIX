@@ -1125,7 +1125,7 @@ work. The initrd is intrinsically read-only.
 | Path | Filesystem | Notes |
 |------|------------|-------|
 | `/` | MUPIXFS | initrd, read-only, flat (single directory) |
-| `/disk` | FAT32 | only when a block device is present |
+| `/disk` | FAT32 | only when a block device is present; the first FAT32 partition of an MBR/GPT disk, or the whole disk when it starts with a BPB |
 
 Mounts are attached by the kernel at boot; there is no mount syscall.
 
