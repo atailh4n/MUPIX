@@ -363,15 +363,13 @@ DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 	$(BARCH)/user/fssrv/fat32.d $(BARCH)/user/fssrv/block.d \
 	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
 
-# Default target
+# Default target.  No root symlinks: the tree stays source-only, and every
+# consumer (run targets, scripts, tests) uses the build/ paths directly.
 ifeq ($(ARCH),riscv64)
 # Kernel with the embedded initrd (userland is packed into it).
 all: $(KERNEL_BIN)
-	@ln -sf $(KERNEL_BIN) kernel.bin
 else
 all: $(KERNEL_BIN) $(INITRD)
-	@ln -sf $(KERNEL_BIN) kernel.bin
-	@ln -sf $(INITRD) mupixfs.img
 
 # Versions.  The kernel version and codename are defined once in
 # kernel/include/kernel/version.h; the ABI version lives in sdk/VERSION.

@@ -67,7 +67,7 @@ make usb              # copy the hybrid ISO to build/mupix-usb.img for dd
 Manual i386 launch:
 
 ```bash
-qemu-system-i386 -kernel kernel.bin -initrd mupixfs.img -serial stdio -display none -no-reboot
+qemu-system-i386 -kernel build/i386/kernel.bin -initrd build/i386/mupixfs.img -serial stdio -display none -no-reboot
 ```
 
 ## Tests

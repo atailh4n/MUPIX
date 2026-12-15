@@ -15,7 +15,7 @@ platform, complete userland) and **riscv64** (OpenSBI, Sv39, virtio, runs musl).
 - Toggles: `ENABLE_KMSG`, `ENABLE_EXEC_TRACE`, `ENABLE_EXIT_TRACE`,
   `ENABLE_DAG_DEMO`, `ENABLE_DISPLAY_DEMO` (all default off except KMSG).
 - Run: `make run` / `make run-headless` / `make run-disk`; manual i386:
-  `qemu-system-i386 -kernel kernel.bin -initrd mupixfs.img -serial stdio -display none -no-reboot`.
+  `qemu-system-i386 -kernel build/i386/kernel.bin -initrd build/i386/mupixfs.img -serial stdio -display none -no-reboot`.
   riscv64: `qemu-system-riscv64 -M virt -m 128M -nographic -kernel build/riscv64/kernel.bin`.
 - ISO (i386): `make iso` (needs grub-mkrescue). USB image: `make usb`.
 - Host tests: `make test-host` (runs `scripts/run_tests.sh`, host clang).
