@@ -10,9 +10,10 @@
  * procsrv is a normal user process that turns the kernel's process
  * primitives (kill 83, proc_list 84) into a service: process management
  * is policy in ring 3, while the scheduler mechanics stay in the kernel.
- * The shell starts it like the console/block/fs servers and keeps the
- * client end of one endpoint at PROC_IPC_SERVER_FD, so every program the
- * shell runs inherits it.
+ * The shell starts it like the console/block/fs servers; the server
+ * publishes its endpoint as /services/proc and clients discover it with
+ * service_open("proc", ...) (procclient.c does this).  Nothing is
+ * inherited from the shell.
  *
  * MESSAGE PAIR
  *   request  client -> server, send(ep, op, arg0, arg1, arg2, cap)
@@ -40,8 +41,6 @@
  * through IPC is future work; a client can always use the kernel
  * primitives directly, where its own uid is checked.
  */
-#define PROC_IPC_SERVER_FD 10
-
 /* One shared page carries the PROCLIST array. */
 #define PROC_IPC_BUF_SIZE 4096u
 
@@ -110,11 +109,11 @@ int proc_client_info(proc_client_t *client, int pid, uint32_t *state,
 int proc_client_kill(proc_client_t *client, int pid, int sig);
 
 /*
- * The same operations on the inherited PROC_IPC_SERVER_FD, for programs
- * that do not manage a client of their own.  proc_ipc_available() only
- * checks that the descriptor is open (the same heuristic the shell uses
- * for its recursion guards); a request can still fail and the caller
- * falls back to the kernel syscall.
+ * The same operations on the process service discovered by name, for
+ * programs that do not manage a client of their own.  proc_ipc_available()
+ * opens /services/proc once and caches the descriptor for the process
+ * lifetime; a request can still fail and the caller falls back to the kernel
+ * syscall.
  */
 int proc_ipc_available(void);
 int proc_list_client(mupix_proc_info_t *out, int max);

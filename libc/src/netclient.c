@@ -2,7 +2,6 @@
 #include <netclient.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <net_ipc.h>
 #include <stddef.h>
 #include <string.h>
@@ -38,17 +37,28 @@ static void *map_page(int fd)
     return hint;
 }
 
+/* Open the network service once and keep it for the process lifetime. */
+static int endpoint_get(void)
+{
+    if (g_ep < 0)
+    {
+        g_ep = service_open("net", ACCESS_READ | ACCESS_WRITE);
+        if (g_ep < 0)
+        {
+            errno = ENODEV;
+            return -1;
+        }
+    }
+    return g_ep;
+}
+
 static int client_init(void)
 {
     if (g_page)
         return 0;
 
-    if (fcntl(NET_IPC_SERVER_FD, F_GETFL, 0) < 0)
-    {
-        errno = ENODEV;
+    if (endpoint_get() < 0)
         return -1;
-    }
-    g_ep = NET_IPC_SERVER_FD;
 
     g_page_fd = shm_create(NET_IPC_BUF_SIZE);
     if (g_page_fd < 0)
@@ -96,9 +106,13 @@ static int check_status(const uintptr_t rep[4])
     return 0;
 }
 
+/*
+ * Is a network server reachable?  Opens (and caches) the endpoint on first
+ * use; the server's own replies still report whether it has a device.
+ */
 int netsrv_available(void)
 {
-    return fcntl(NET_IPC_SERVER_FD, F_GETFL, 0) >= 0;
+    return endpoint_get() >= 0;
 }
 
 int netsrv_socket(int domain, int type)

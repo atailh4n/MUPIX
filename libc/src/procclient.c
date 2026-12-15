@@ -2,7 +2,6 @@
 #include <proc_ipc.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -162,23 +161,40 @@ int proc_client_kill(proc_client_t *client, int pid, int sig)
 }
 
 /* ------------------------------------------------------------------ */
-/* Default client on the inherited descriptor                          */
+/* Default client, discovered by name                                  */
 /* ------------------------------------------------------------------ */
 
+/*
+ * /services/proc is opened once and kept for the process lifetime; the
+ * shared page is created only when a PROCLIST actually needs it.
+ */
+static int default_ep = -1;
+static int default_ep_state; /* 0 = not tried, 1 = open, -1 = failed */
 static proc_client_t default_client;
 static int default_state; /* 0 = not tried, 1 = ready, -1 = failed */
 
+static int default_ep_get(void)
+{
+    if (default_ep_state == 0)
+    {
+        default_ep = service_open("proc", ACCESS_READ | ACCESS_WRITE);
+        default_ep_state = default_ep >= 0 ? 1 : -1;
+    }
+    return default_ep_state == 1 ? default_ep : -1;
+}
+
 int proc_ipc_available(void)
 {
-    return fcntl(PROC_IPC_SERVER_FD, F_GETFL, 0) >= 0;
+    return default_ep_get() >= 0;
 }
 
 static proc_client_t *default_client_get(void)
 {
+    if (default_ep_get() < 0)
+        return 0;
     if (default_state == 0)
         default_state =
-            proc_client_init(&default_client, PROC_IPC_SERVER_FD) == 0 ? 1
-                                                                      : -1;
+            proc_client_init(&default_client, default_ep) == 0 ? 1 : -1;
     return default_state == 1 ? &default_client : 0;
 }
 

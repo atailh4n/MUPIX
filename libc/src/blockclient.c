@@ -51,6 +51,26 @@ static int block_exchange(block_client_t *client, uintptr_t op, uint64_t lba,
     return 0;
 }
 
+/*
+ * Discover the block server by name.  The descriptor stays open for the
+ * client's lifetime (the server protocol is a rendezvous on one endpoint);
+ * block_client_close() releases it.
+ */
+int block_client_init_service(block_client_t *client)
+{
+    int ep = service_open("block", ACCESS_READ | ACCESS_WRITE);
+
+    if (ep < 0)
+        return -1;
+    if (block_client_init(client, ep) < 0)
+    {
+        close(ep);
+        return -1;
+    }
+    client->owns_ep = 1;
+    return 0;
+}
+
 int block_client_init(block_client_t *client, int ep)
 {
     uintptr_t rep[4];
@@ -64,6 +84,7 @@ int block_client_init(block_client_t *client, int ep)
 
     memset(client, 0, sizeof(*client));
     client->ep = ep;
+    client->owns_ep = 0;
     client->buf_fd = -1;
     client->buf_size = BLOCK_IPC_MAX_BYTES;
 
@@ -186,5 +207,11 @@ void block_client_close(block_client_t *client)
     {
         close(client->buf_fd);
         client->buf_fd = -1;
+    }
+    if (client->owns_ep && client->ep >= 0)
+    {
+        close(client->ep);
+        client->ep = -1;
+        client->owns_ep = 0;
     }
 }

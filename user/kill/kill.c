@@ -3,8 +3,8 @@
  *
  *   kill [-0|-9|-15] pid
  *
- * Goes through the process server when it is reachable on the inherited
- * PROC_IPC_SERVER_FD, otherwise straight to the kernel's kill syscall (the
+ * Goes through the process server when it is reachable by name
+ * (/services/proc), otherwise straight to the kernel's kill syscall (the
  * server is policy, the primitive is always there).  The default signal is
  * 15 (TERM).  Exit status: 0 when the request succeeded, 1 when the kernel
  * or server refused it, 2 on a usage error.

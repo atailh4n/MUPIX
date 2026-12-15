@@ -14,9 +14,10 @@
  * (on riscv64; see user/netsrv/netsrv.c for the i386 limitation), runs the
  * generic IPv4 stack (the kernel/net sources) and serves socket-like
  * operations to clients over one IPC endpoint.  The shell starts it like
- * the console, block and filesystem servers (fork/exec) and keeps the
- * client end at NET_IPC_SERVER_FD, so every program the shell runs
- * inherits it.
+ * the console, block and filesystem servers (fork/exec); the server
+ * publishes its endpoint as /services/net and clients discover it with
+ * service_open("net", ...) (netclient.h does this).  The old fixed
+ * descriptor is gone: nothing is inherited.
  *
  * MESSAGE PAIR
  *   request  client -> server, send(ep, op, arg0, arg1, arg2, cap)
@@ -43,9 +44,6 @@
  *   connection is open - the stack has one), -ETIMEDOUT, -ECONNREFUSED,
  *   -ECONNRESET, -ENOTCONN.
  */
-
-/* Client end of the network server, inherited by every program. */
-#define NET_IPC_SERVER_FD 9
 
 /* One shared page per client. */
 #define NET_IPC_BUF_SIZE 4096u

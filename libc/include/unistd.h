@@ -132,6 +132,21 @@ void meminfo(void);
 int kill(int pid, int sig);
 int proc_list(struct mupix_proc_info *buf, int max);
 /*
+ * Service namespace (syscalls 85..87): servers are discovered by name under
+ * /services instead of through inherited fixed descriptors.
+ *
+ *   object_publish(fd, name)   name fd's object below /services (root only)
+ *   object_unpublish(name)     remove the name (root only)
+ *   service_open(name, access) descriptor for the named service
+ *
+ * A name is 1..63 bytes with no '/'.  access is an ACCESS_* mask; the
+ * service object's owner/mode decides what is granted (root gets ALL).
+ * Returns 0 / a descriptor, or -1 with errno set.
+ */
+int object_publish(int fd, const char *name);
+int object_unpublish(const char *name);
+int service_open(const char *name, unsigned int access);
+/*
  * Effective credentials.  setuid/setgid are the simplified kernel rule:
  * root may set anything, a non-root task may only re-set its own value
  * (so dropping root is irreversible).  They return 0 or -1.

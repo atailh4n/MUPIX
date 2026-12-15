@@ -2,7 +2,6 @@
 #include <fsclient.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stddef.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -327,18 +326,41 @@ int fs_client_truncate(fs_client_t *client, const char *path)
 }
 
 /* ------------------------------------------------------------------ */
-/* Default client on the inherited descriptor                           */
+/* Default client, discovered by name                                  */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The endpoint is opened once from /services/fs and kept for the process
+ * lifetime: the server protocol is a rendezvous on one endpoint and there is
+ * no per-request setup worth repeating.  The shared page is created by
+ * fs_client_init().
+ */
 static fs_client_t default_client;
 static int default_client_state; /* 0 = not tried, 1 = ready, -1 = failed */
 
 static fs_client_t *default_client_get(void)
 {
     if (default_client_state == 0)
-        default_client_state =
-            fs_client_init(&default_client, FS_IPC_SERVER_FD) == 0 ? 1 : -1;
+    {
+        const int ep = service_open("fs", ACCESS_READ | ACCESS_WRITE);
+
+        if (ep < 0)
+            default_client_state = -1;
+        else if (fs_client_init(&default_client, ep) == 0)
+            default_client_state = 1;
+        else
+        {
+            close(ep);
+            default_client_state = -1;
+        }
+    }
     return default_client_state == 1 ? &default_client : 0;
+}
+
+/* Is the filesystem service reachable?  Initialises the default client. */
+int fs_available(void)
+{
+    return default_client_get() != 0;
 }
 
 int fs_open(const char *path, int flags)

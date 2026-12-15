@@ -178,6 +178,25 @@ int proc_list(struct mupix_proc_info *buf, int max)
     return (int)syscall(84, (uintptr_t)buf, (uintptr_t)max, 0);
 }
 
+/*
+ * Service namespace (85..87).  Servers publish their endpoint under a name;
+ * clients resolve it.  See kernel/include/kernel/service.h.
+ */
+int object_publish(int fd, const char *name)
+{
+    return (int)syscall(85, (uintptr_t)fd, (uintptr_t)name, 0);
+}
+
+int object_unpublish(const char *name)
+{
+    return (int)syscall(86, (uintptr_t)name, 0, 0);
+}
+
+int service_open(const char *name, unsigned int access)
+{
+    return (int)syscall(87, (uintptr_t)name, (uintptr_t)access, 0);
+}
+
 int getuid(void)
 {
     return syscall(23, 0, 0, 0);

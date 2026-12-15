@@ -293,6 +293,27 @@
 #define SYS_KILL        83
 #define SYS_PROC_LIST   84
 
+/*
+ * Service namespace (kernel/object/service.c, kernel/include/kernel/service.h).
+ * Servers are discovered by NAME under /services instead of through
+ * inherited fixed descriptors:
+ *
+ *   85 object_publish(fd, const char *name)   -> 0 or -errno
+ *   86 object_unpublish(const char *name)      -> 0 or -errno
+ *   87 service_open(const char *name, uint32_t access) -> fd or -errno
+ *
+ * A name is at most 63 bytes and contains no '/'.  Publishing and
+ * unpublishing are root-only (-EACCES); publishing an object twice under
+ * the same name is idempotent, a different object under an existing name is
+ * -EEXIST.  service_open is the client entry point: it resolves the name and
+ * installs a descriptor for the requested ACCESS_* mask, subject to the
+ * service object's owner/mode (root gets ALL).  The name is a weak
+ * reference: when the server's last handle closes, the service disappears.
+ */
+#define SYS_OBJECT_PUBLISH   85
+#define SYS_OBJECT_UNPUBLISH 86
+#define SYS_SERVICE_OPEN     87
+
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)
 

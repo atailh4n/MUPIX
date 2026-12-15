@@ -99,6 +99,15 @@ int main(int argc, char **argv)
     }
 
     /*
+     * Name the output endpoint for clients: /services/console.  Programs
+     * normally reach the console through 0/1/2, but the name makes this
+     * server discoverable like the others (and a future client can open
+     * the console itself instead of inheriting it).
+     */
+    if (object_publish(out_ep, "console") < 0)
+        write(2, "consrv: cannot publish /services/console\n", 41);
+
+    /*
      * fds 0/1/2 are the real console here; the endpoints are extra fds.
      * A closed console (fd 0) only costs input, so keep serving output.
      */

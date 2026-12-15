@@ -68,7 +68,7 @@ echo "---- checks ----"
 grep -q 'nettest: PASS' "$LOG" || { echo "FAIL: nettest"; exit 1; }
 grep -q 'nettest: FAIL' "$LOG" && { echo "FAIL: nettest reported failures"; exit 1; }
 if [ "$ARCH" = "riscv64" ]; then
-    grep -q 'network server on fd 9' "$LOG" || { echo "FAIL: nettest did not use the server"; exit 1; }
+    grep -q 'network server (ring 3)' "$LOG" || { echo "FAIL: nettest did not use the server"; exit 1; }
     grep -q 'netsrv: /devices/virtio-net ' "$LOG" || { echo "FAIL: the server did not take the NIC"; exit 1; }
     # The kernel gave the NIC up: its ping must say so instead of timing out.
     grep -q 'ping: no network device' "$LOG" || { echo "FAIL: the kernel ping did not report the missing device"; exit 1; }

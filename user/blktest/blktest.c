@@ -1,8 +1,9 @@
 /*
  * user/blktest/blktest.c - round-trip test for the user-space block server.
  *
- * Talks to blksrv on BLOCK_IPC_SERVER_FD (the endpoint the shell started it
- * with) using the protocol in libc/include/block_ipc.h:
+ * Discovers blksrv by name (/services/block), or uses an explicit endpoint
+ * descriptor given as argv[1], speaking the protocol in
+ * libc/include/block_ipc.h:
  *
  *   - QUERY the geometry;
  *   - read sector 0 and verify the FAT BPB signature 0x55AA at offset 510;
@@ -111,25 +112,35 @@ int main(int argc, char **argv)
     int dma;
     uintptr_t dma_pa;
     static uint8_t pattern[4096];
-    int ep = BLOCK_IPC_SERVER_FD;
+    int ep;
 
-    /* Optional descriptor, for a shell that keeps the server elsewhere. */
+    /*
+     * No fixed descriptor is inherited any more: discover the server by
+     * name.  An explicit descriptor is still accepted (argv[1]) for a
+     * caller that holds one, e.g. a server.
+     */
     if (argc > 1) {
         ep = parse_fd(argv[1]);
         if (ep < 0) {
             printf("blktest: usage: blktest [endpoint-fd]\n");
             return 1;
         }
+        if (fcntl(ep, F_GETFL, 0) < 0) {
+            printf("blktest: no block server on fd %d "
+                   "(blksrv is started by the shell at boot)\n",
+                   ep);
+            return 1;
+        }
+    } else {
+        ep = service_open("block", ACCESS_READ | ACCESS_WRITE);
+        if (ep < 0) {
+            printf("blktest: no block service (errno %d; "
+                   "blksrv is started by the shell at boot)\n", errno);
+            return 1;
+        }
     }
 
     printf("blktest: block-server round trip\n");
-
-    if (fcntl(ep, F_GETFL, 0) < 0) {
-        printf("blktest: no block server on fd %d "
-               "(blksrv is started by the shell at boot)\n",
-               ep);
-        return 1;
-    }
     g_ep = ep;
 
     if (request(BLOCK_OP_QUERY, 0, 0, -1, rep) < 0) {

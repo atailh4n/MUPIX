@@ -11,10 +11,11 @@
  * message layout may change without notice.
  *
  * fssrv is a normal user process that owns a FAT32 volume: it mounts the
- * disk behind the block server (BLOCK_IPC_SERVER_FD) and serves VFS
- * operations to clients over one IPC endpoint.  The shell starts it like
- * the console and block servers and keeps the client end at
- * FS_IPC_SERVER_FD, so every program the shell runs inherits it.
+ * disk behind the block server (/services/block) and serves VFS operations
+ * to clients over one IPC endpoint.  The shell starts it like the console
+ * and block servers; the server publishes its endpoint as /services/fs and
+ * clients discover it with service_open("fs", ...) (fsclient.h does this).
+ * The old fixed descriptor is gone: nothing is inherited.
  *
  * MESSAGE PAIR
  *   request  client -> server, send(ep, op, arg0, arg1, arg2, cap)
@@ -50,9 +51,6 @@
  *   A negative errno with Linux numbers, e.g. -ENOENT, -EEXIST, -EISDIR,
  *   -ENOTDIR, -EINVAL, -EBADF, -ENOSPC, -EIO, -ENODEV (no volume).
  */
-
-/* Client end of the filesystem server, inherited by every program. */
-#define FS_IPC_SERVER_FD 8
 
 /* One shared page carries a request's path, data or result struct. */
 #define FS_IPC_BUF_SIZE 4096u

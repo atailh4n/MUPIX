@@ -21,6 +21,12 @@
  * Paths are '/'-separated and relative to the root passed to object_open();
  * a leading '/' is skipped.  Component comparison is byte-exact
  * (case-sensitive).  "" or "/" opens the root itself.
+ *
+ * The namespace used to be mutated only at boot.  With the /services
+ * directory a server can name its endpoint at run time, so every directory
+ * entry list (and every object's name_entry back pointer) is now protected
+ * by one namespace spinlock inside object.c; lookups take a reference on
+ * the resolved object before dropping it.  Callers never see the lock.
  */
 
 /* Status codes (all errors are negative). */
@@ -227,6 +233,18 @@ int object_insert(object_header_t *object, object_header_t *dir,
  * Returns OBJ_OK, OBJ_ERR_INVALID or OBJ_ERR_NOT_FOUND (already unnamed).
  */
 int object_remove(object_header_t *object);
+
+/**
+ * object_find - Resolve one exact name below @dir
+ * @dir:  directory to search
+ * @name: non-empty, byte-exact name (no path separators are interpreted)
+ *
+ * Returns a REFERENCED object (the caller must object_dereference it) or
+ * NULL when the name is not there.  Safe against concurrent naming and
+ * unlinking: the reference is taken while the namespace is locked, so the
+ * result cannot be destroyed under the caller.
+ */
+object_header_t *object_find(object_header_t *dir, const char *name);
 
 /**
  * object_open - Resolve @path and install a handle

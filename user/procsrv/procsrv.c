@@ -8,9 +8,9 @@
  *
  * USAGE: procsrv <endpoint-fd> [ready-fd]
  *
- * The shell creates an endpoint, forks, execs this program with the
- * server-side end, and keeps the client end at PROC_IPC_SERVER_FD (10) for
- * every program it runs.  The ready pipe gets one 'R' once the endpoint is
+ * The shell creates an endpoint, forks and execs this program with the
+ * server-side end; the server publishes it as /services/proc and clients
+ * discover it by name.  The ready pipe gets one 'R' once the endpoint is
  * served, the same handshake as blksrv/fssrv.
  *
  * PROTOCOL (libc/include/proc_ipc.h): request {op, arg0, arg1, arg2},
@@ -187,6 +187,13 @@ int main(int argc, char **argv)
         printf("procsrv: cannot reserve the shared-page window\n");
         return 1;
     }
+
+    /*
+     * Name the endpoint for clients: /services/proc.  A failure (non-root,
+     * name already taken) is reported but the server keeps serving.
+     */
+    if (object_publish(ep, "proc") < 0)
+        printf("procsrv: cannot publish /services/proc (errno %d)\n", errno);
 
     if (ready_fd >= 0)
     {

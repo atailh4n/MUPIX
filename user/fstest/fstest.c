@@ -1,7 +1,7 @@
 /*
  * user/fstest/fstest.c - round-trip test for the user-space filesystem server.
  *
- * Talks to fssrv on FS_IPC_SERVER_FD through libc/include/fsclient.h and
+ * Discovers fssrv by name (/services/fs) through libc/include/fsclient.h and
  * checks the served volume against the kernel's own /disk mount (the same
  * FAT32 core, two independent driver stacks: in-kernel ATA/virtio versus
  * blksrv + fssrv in ring 3).
@@ -182,11 +182,10 @@ int main(void)
 {
     printf("fstest: filesystem-server round trip\n");
 
-    if (fcntl(FS_IPC_SERVER_FD, F_GETFL, 0) < 0)
+    if (!fs_available())
     {
-        printf("fstest: no filesystem server on fd %d "
-               "(fssrv is started by the shell at boot)\n",
-               FS_IPC_SERVER_FD);
+        printf("fstest: no filesystem service (/services/fs, errno %d; "
+               "fssrv is started by the shell at boot)\n", errno);
         return 1;
     }
 

@@ -2,16 +2,16 @@
  * user/fssrv/fssrv.c - the user-space filesystem server.
  *
  * Owns a FAT32 volume: it mounts the disk behind the block server
- * (BLOCK_IPC_SERVER_FD, protocol in libc/include/block_ipc.h) using the
- * real kernel FAT32 core compiled into this process (kernel/fs/fat32.c),
- * then serves VFS operations to clients over one IPC endpoint.
+ * (/services/block, protocol in libc/include/block_ipc.h) using the real
+ * kernel FAT32 core compiled into this process (kernel/fs/fat32.c), then
+ * serves VFS operations to clients over one IPC endpoint.
  *
- * USAGE: fssrv <endpoint-fd> [block-endpoint-fd]
+ * USAGE: fssrv <endpoint-fd> [ready-fd]
  *
  * The shell starts it like the console and block servers: create an
- * endpoint, fork, exec fssrv with the server end, keep the client end at
- * FS_IPC_SERVER_FD (8) for every program the shell runs.  The block
- * endpoint defaults to BLOCK_IPC_SERVER_FD (7), inherited from the shell.
+ * endpoint, fork, exec fssrv with the server end.  The block server is
+ * discovered by name (service_open("block")), and this server publishes its
+ * own endpoint as /services/fs.
  *
  * SERVER FILE TABLE
  *   Open files are small integers indexing a fixed table (32 entries),
@@ -794,11 +794,11 @@ static int parse_fd(const char *s)
     return v;
 }
 
-static int mount_volume(int block_ep)
+static int mount_volume(void)
 {
     int rc;
 
-    if (block_client_init(&g_block, block_ep) < 0)
+    if (block_client_init_service(&g_block) < 0)
     {
         /*
          * ENODEV means the server answered but owns no block device:
@@ -835,31 +835,37 @@ static int mount_volume(int block_ep)
 int main(int argc, char **argv)
 {
     int ep;
-    int block_ep;
     int ready_fd = -1;
 
     if (argc < 2)
     {
-        write(2, "fssrv: usage: fssrv <endpoint-fd> [block-fd] [ready-fd]\n", 57);
+        write(2, "fssrv: usage: fssrv <endpoint-fd> [ready-fd]\n", 45);
         return 1;
     }
 
     ep = parse_fd(argv[1]);
-    block_ep = argc > 2 ? parse_fd(argv[2]) : BLOCK_IPC_SERVER_FD;
-    ready_fd = argc > 3 ? parse_fd(argv[3]) : -1;
-    if (ep < 0 || block_ep < 0 || (argc > 3 && ready_fd < 0))
+    ready_fd = argc > 2 ? parse_fd(argv[2]) : -1;
+    if (ep < 0 || (argc > 2 && ready_fd < 0))
     {
         write(2, "fssrv: bad endpoint fd\n", 23);
         return 1;
     }
 
-    g_mounted = mount_volume(block_ep) == 0;
+    g_mounted = mount_volume() == 0;
 
     if (reserve_window() < 0)
     {
         printf("fssrv: cannot reserve the shared-page window\n");
         return 1;
     }
+
+    /*
+     * Name the endpoint for clients: /services/fs.  A failure (non-root,
+     * name already taken) is reported but the server keeps serving the
+     * descriptor it was started with.
+     */
+    if (object_publish(ep, "fs") < 0)
+        printf("fssrv: cannot publish /services/fs (errno %d)\n", errno);
 
     /*
      * Mount decided (or failed cleanly) and the endpoint loop starts:

@@ -9,8 +9,8 @@
  * USAGE: blksrv <endpoint-fd>
  *
  * The shell starts it like consrv: create an endpoint, fork, pass the
- * server end to this program, keep the client end at BLOCK_IPC_SERVER_FD
- * (7) for every program the shell runs.  The protocol is
+ * server end to this program.  The server publishes that endpoint as
+ * /services/block and clients discover it by name.  The protocol is
  * libc/include/block_ipc.h (sdk/ABI.md section 6.7).
  *
  * DEVICE CHOICE: the server prefers a second disk (hdc/hdb on i386,
@@ -152,6 +152,14 @@ int main(int argc, char **argv)
     } else {
         printf("blksrv: no block device found; serving errors only\n");
     }
+
+    /*
+     * Name the endpoint for clients: /services/block.  A failure (non-root,
+     * name already taken) is reported but the server keeps serving the
+     * descriptor it was started with.
+     */
+    if (object_publish(ep, "block") < 0)
+        printf("blksrv: cannot publish /services/block (errno %d)\n", errno);
 
     /*
      * The endpoint is live now: every request gets an answer (data or an

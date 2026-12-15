@@ -7,8 +7,8 @@
  *   PING     10.0.2.2, three ICMP echoes
  *   TCP      connect to 10.0.2.2:8000 and GET /hello.txt
  *
- * When the shell has installed a network server (NET_IPC_SERVER_FD) every
- * check goes through netsrv over IPC (libc/include/netclient.h).  Without
+ * When a network server is reachable (/services/net) every check goes
+ * through netsrv over IPC (libc/include/netclient.h).  Without
  * one - i386, where the virtio-pci transport cannot be driven from ring 3,
  * or a boot where netsrv failed - the same checks use the kernel's
  * temporary net_*() syscalls instead, so the program still reports the
@@ -124,7 +124,7 @@ int main(void)
 
     server_mode = netsrv_available();
     printf("nettest: network server %s\n",
-           server_mode ? "on fd 9 (ring 3)" : "absent: kernel stack fallback");
+           server_mode ? "(ring 3)" : "absent: kernel stack fallback");
 
     /* 1. DNS. */
     if (do_resolve("google.com", &ip) == 0 && ip != 0)

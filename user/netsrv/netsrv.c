@@ -12,9 +12,9 @@
  * device can use.
  *
  * PROTOCOL: libc/include/net_ipc.h (sdk/ABI.md 6.9).  The shell starts this
- * server like consrv/blksrv/fssrv and keeps the client end at
- * NET_IPC_SERVER_FD (9).  Requests carry one shared page for data; the
- * replies are four ordinary endpoint words.
+ * server like consrv/blksrv/fssrv; the server publishes its endpoint as
+ * /services/net and clients discover it by name.  Requests carry one shared
+ * page for data; the replies are four ordinary endpoint words.
  *
  * DEVICE CHOICE: there is ONE NIC and ONE driver (see
  * kernel/include/kernel/config.h).  On riscv64 the kernel gives the NIC up
@@ -1167,7 +1167,14 @@ int main(int argc, char **argv)
     net_set_tick_source(server_ticks);
     dns_set_server(NET_IP4(10, 0, 2, 3));
 
-    /* Tell the shell the endpoint is served before it installs fd 9. */
+    /*
+     * Name the endpoint for clients: /services/net.  A failure (non-root,
+     * name already taken) is reported but the server keeps serving.
+     */
+    if (object_publish(ep, "net") < 0)
+        printf("netsrv: cannot publish /services/net (errno %d)\n", errno);
+
+    /* Tell the shell the endpoint is served before it moves on. */
     if (ready_fd >= 0)
     {
         const char ready = 'R';

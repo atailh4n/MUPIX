@@ -8,22 +8,22 @@
 /*
  * Client library for the network server (libc/include/net_ipc.h).
  *
- * The wrappers are lazy: the first call checks for the inherited endpoint
- * at NET_IPC_SERVER_FD, allocates one shared page (shm_create), maps it
- * and reuses it for every request.  On failure they follow the libc
- * convention: -1 with errno set.  Byte counts and server fds are returned
- * directly.
+ * The wrappers are lazy: the first call opens the network service by name
+ * (/services/net), allocates one shared page (shm_create), maps it and
+ * reuses both for every request.  The endpoint stays open for the process
+ * lifetime.  On failure they follow the libc convention: -1 with errno set.
+ * Byte counts and server fds are returned directly.
  *
  * These are not the kernel's temporary net_*() syscalls (libc/include/
  * net.h): with a net server running, the same work happens in ring 3.
- * netsrv_available() only tests for the descriptor; the server's own
+ * netsrv_available() opens the service (caching it); the server's own
  * replies report whether it has a usable network device.
  *
  * The endpoint has no request tag, so one process at a time may use it
  * (the shell runs programs sequentially).  Not thread-safe.
  */
 
-/* Is a network server reachable (the inherited descriptor exists)? */
+/* Is a network server reachable (/services/net opens)?  Caches the fd. */
 int netsrv_available(void);
 
 /* Create a server socket (NET_AF_INET, NET_SOCK_STREAM/DGRAM). */

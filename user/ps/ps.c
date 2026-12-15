@@ -1,7 +1,7 @@
 /*
  * user/ps/ps.c - list processes and threads.
  *
- * With a process server inherited on PROC_IPC_SERVER_FD the table comes
+ * With a process server reachable by name (/services/proc) the table comes
  * from the ring-3 server (proc_list through IPC); otherwise it falls back
  * to the kernel's own ps syscall.  The format is the kernel dump's:
  *

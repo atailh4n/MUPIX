@@ -23,6 +23,7 @@
 #include <kernel/pmm.h>
 #include <kernel/random.h>
 #include <kernel/sched.h>
+#include <kernel/service.h>
 #include <kernel/shmem.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
@@ -1775,6 +1776,45 @@ static intptr_t sys_proc_list(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return count;
 }
 
+/*
+ * Service namespace (85..87): publish an endpoint under a name, remove it,
+ * and resolve a name to a descriptor.  The strings are copied in with the
+ * usual bounded user-string helper; the policy lives in
+ * kernel/object/service.c.
+ */
+static intptr_t sys_object_publish(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                   uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    char name[256];
+
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    if (strncpy_from_user(name, (const char *)a1, sizeof(name)) < 0)
+        return -EFAULT;
+    return service_publish((int)a0, name);
+}
+
+static intptr_t sys_object_unpublish(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                     uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    char name[256];
+
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
+        return -EFAULT;
+    return service_unpublish(name);
+}
+
+static intptr_t sys_service_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                 uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    char name[256];
+
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
+        return -EFAULT;
+    return service_open(name, (uint32_t)a1);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1861,6 +1901,9 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     NULL,                // 82 - reserved
     sys_kill,            // 83 - signal a process
     sys_proc_list,       // 84 - snapshot the process/thread list
+    sys_object_publish,  // 85 - name an object under /services
+    sys_object_unpublish,// 86 - remove a /services name
+    sys_service_open,    // 87 - open a service by name
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

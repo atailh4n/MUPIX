@@ -25,6 +25,35 @@
 #include "line.h"
 
 /*
+ * Legacy client-endpoint slots.
+ *
+ * The shell keeps its own copies of the client ends here so the numbers
+ * stay recognizable, but each is marked FD_CLOEXEC as soon as it is
+ * installed: children never inherit them.  Clients discover their server
+ * through /services/<name> (service_open) instead.  These numbers are
+ * shell-private now; they used to be the public *_IPC_SERVER_FD ABI.
+ */
+#define SHELL_BLOCK_FD 7
+#define SHELL_FS_FD    8
+#define SHELL_NET_FD   9
+#define SHELL_PROC_FD  10
+
+/*
+ * Is a service published?  Opens it and closes the probe descriptor.  This
+ * works in a nested shell, which no longer inherits any server endpoint,
+ * unlike the old fcntl(fixed-fd) recursion guards.
+ */
+static int service_present(const char *name)
+{
+    int fd = service_open(name, ACCESS_READ | ACCESS_WRITE);
+
+    if (fd < 0)
+        return 0;
+    close(fd);
+    return 1;
+}
+
+/*
  * Direct-console spare.
  *
  * The console server is a separate process: if it cannot be started, or
@@ -285,23 +314,23 @@ static int start_console_server(void)
  * Block-server startup.
  *
  * Same shape as the console server: create an endpoint, fork, exec blksrv
- * with the server end, keep the client end.  The client end is dup2()ed to
- * the fixed BLOCK_IPC_SERVER_FD (7) so every program the shell runs
- * inherits it without extra arguments - the display fd convention.
+ * with the server end.  The shell keeps its own copy of the client end at
+ * SHELL_BLOCK_FD (7) and marks it FD_CLOEXEC: programs discover the server
+ * as /services/block instead of inheriting the descriptor.
  *
  * The server owns a data disk and serves the block protocol (see
  * libc/include/block_ipc.h).  It is optional: without it blktest reports
  * the missing server, and /disk keeps being served by the in-kernel driver.
  *
- * READINESS: after opening its device (or deciding it has none) blksrv
- * writes 'R' on the ready pipe.  Only then does the shell install fd 7 and
- * start fssrv: the filesystem server's first request (the device QUERY)
- * needs the block endpoint to be live, otherwise it reports errno 19.
+ * READINESS: after opening its device (or deciding it has none) and
+ * publishing /services/block, blksrv writes 'R' on the ready pipe.  Only
+ * then does the shell start fssrv: the filesystem server's first request
+ * (the device QUERY) needs the block service to be live, otherwise it
+ * reports errno 19.
  *
- * RECURSION GUARD: a nested shell inherits fd 7 (it is not close-on-exec),
- * so an already-open fd means a server is already reachable and a second one
- * would only take another device.  fcntl(F_GETFL) is the same heuristic the
- * console server uses.
+ * RECURSION GUARD: a nested shell does not inherit any endpoint, so the
+ * guard is a service_open probe (and a second server would only take
+ * another device).
  *
  * exec failure is detected with a CLOEXEC pipe exactly like consrv: the
  * write end closes on a successful exec, so EOF means the server is up.
@@ -323,8 +352,8 @@ static int start_block_server(void)
     char b;
     int execed;
 
-    if (fcntl(BLOCK_IPC_SERVER_FD, F_GETFL, 0) >= 0)
-        return 0; /* already served, or the descriptor is in use */
+    if (service_present("block"))
+        return 0; /* already served */
     if (stat(blksrv_path(), &st) < 0)
         return -1;
 
@@ -392,12 +421,14 @@ static int start_block_server(void)
     }
     close(ready_pipe[0]);
 
-    if (dup2(ep, BLOCK_IPC_SERVER_FD) < 0) {
+    if (dup2(ep, SHELL_BLOCK_FD) < 0) {
         close(ep);
         return -1;
     }
-    if (ep != BLOCK_IPC_SERVER_FD)
+    if (ep != SHELL_BLOCK_FD)
         close(ep);
+    /* The shell's copy only: never let a child inherit it. */
+    fcntl(SHELL_BLOCK_FD, F_SETFD, FD_CLOEXEC);
     return 0;
 }
 
@@ -405,10 +436,10 @@ static int start_block_server(void)
  * Filesystem-server startup.
  *
  * Same shape again: fssrv mounts the disk the block server owns and serves
- * VFS operations over one endpoint, kept at FS_IPC_SERVER_FD (8) so every
- * program inherits it.  It needs the block endpoint (fd 7) in its table, so
- * it runs only after the block server signalled ready; the descriptor is
- * inherited through exec like the display and block conventions.
+ * VFS operations over one endpoint, which it publishes as /services/fs.
+ * The shell keeps its own client-end copy at SHELL_FS_FD (8), marked
+ * FD_CLOEXEC.  fssrv discovers the block server by name, so it runs only
+ * after the block server signalled ready.
  *
  * READINESS: fssrv writes 'R' on its ready pipe once the volume is mounted
  * (or mounting failed and it serves errors) and the endpoint loop starts.
@@ -430,14 +461,13 @@ static int start_fs_server(void)
     int fail_pipe[2] = { -1, -1 };
     int ready_pipe[2] = { -1, -1 };
     char arg[16];
-    char block_arg[16];
     char ready_arg[16];
-    char *args[5];
+    char *args[4];
     char b;
     int execed;
 
-    if (fcntl(FS_IPC_SERVER_FD, F_GETFL, 0) >= 0)
-        return 0; /* already served, or the descriptor is in use */
+    if (service_present("fs"))
+        return 0; /* already served */
     if (stat(fssrv_path(), &st) < 0)
         return -1;
 
@@ -467,13 +497,11 @@ static int start_fs_server(void)
         close(ready_pipe[0]);
         close(ep); /* the client end stays with the shell */
         itoa(srv, arg);
-        itoa(BLOCK_IPC_SERVER_FD, block_arg);
         itoa(ready_pipe[1], ready_arg);
         args[0] = (char *)"fssrv";
         args[1] = arg;
-        args[2] = block_arg;
-        args[3] = ready_arg;
-        args[4] = 0;
+        args[2] = ready_arg;
+        args[3] = 0;
         execve(fssrv_path(), args, 0);
         write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
         exit(127);
@@ -507,12 +535,13 @@ static int start_fs_server(void)
     }
     close(ready_pipe[0]);
 
-    if (dup2(ep, FS_IPC_SERVER_FD) < 0) {
+    if (dup2(ep, SHELL_FS_FD) < 0) {
         close(ep);
         return -1;
     }
-    if (ep != FS_IPC_SERVER_FD)
+    if (ep != SHELL_FS_FD)
         close(ep);
+    fcntl(SHELL_FS_FD, F_SETFD, FD_CLOEXEC);
     return 0;
 }
 
@@ -522,10 +551,10 @@ static int start_fs_server(void)
  * Same fork/exec shape, with one difference: the server decides whether it
  * can serve at all (i386 cannot drive virtio-pci from ring 3, and a boot
  * without a NIC has nothing to serve), so the parent waits for a one-byte
- * readiness handshake on a pipe before installing the client end at
- * NET_IPC_SERVER_FD (9).  The server writes 'R' when it is ready and just
- * exits otherwise: EOF tells the shell to keep fd 9 closed and leave the
- * kernel stack as the fallback.  A CLOEXEC pipe could not report this -
+ * readiness handshake on a pipe before keeping its client-end copy at
+ * SHELL_NET_FD (9, FD_CLOEXEC).  The server writes 'R' when it is ready and
+ * just exits otherwise: EOF tells the shell to leave the slot closed and
+ * the kernel stack as the fallback.  A CLOEXEC pipe could not report this -
  * it closes on exec, before the server has decided anything.
  */
 static const char *netsrv_path(void)
@@ -542,8 +571,8 @@ static int start_net_server(void)
     char ready_arg[16];
     char *args[4];
 
-    if (fcntl(NET_IPC_SERVER_FD, F_GETFL, 0) >= 0)
-        return 0; /* already served, or the descriptor is in use */
+    if (service_present("net"))
+        return 0; /* already served */
     if (stat(netsrv_path(), &st) < 0)
         return -1;
 
@@ -590,30 +619,32 @@ static int start_net_server(void)
         return -1;
     }
     close(ready_pipe[0]);
-    if (dup2(ep, NET_IPC_SERVER_FD) < 0) {
+    if (dup2(ep, SHELL_NET_FD) < 0) {
         close(ep);
         return -1;
     }
-    if (ep != NET_IPC_SERVER_FD)
+    if (ep != SHELL_NET_FD)
         close(ep);
+    fcntl(SHELL_NET_FD, F_SETFD, FD_CLOEXEC);
     return 0;
 }
 
 /*
  * Process-server startup.
  *
- * Same shape again: ps and kill talk to procsrv over an endpoint kept at
- * PROC_IPC_SERVER_FD (10).  The server is policy (it calls the kernel's
- * kill/proc_list primitives for its clients); the primitives stay
- * available, so ps and kill fall back to them when fd 10 is not served.
+ * Same shape again: ps and kill talk to procsrv, which publishes its
+ * endpoint as /services/proc.  The shell keeps its own client-end copy at
+ * SHELL_PROC_FD (10, FD_CLOEXEC).  The server is policy (it calls the
+ * kernel's kill/proc_list primitives for its clients); the primitives stay
+ * available, so ps and kill fall back to them when the service is absent.
  *
  * READINESS: procsrv writes 'R' once its endpoint loop starts.  The shell
- * installs fd 10 only after that, so no client sends into an unserved
+ * keeps the slot only after that, so no client sends into an unserved
  * endpoint.
  *
- * RECURSION GUARD: a nested shell inherits fd 10, so an already-open
- * descriptor means a process server is reachable and a second one would
- * only be dead weight.
+ * RECURSION GUARD: a nested shell does not inherit the endpoint, so the
+ * guard is a service_open probe and a second server would only be dead
+ * weight.
  */
 static const char *procsrv_path(void)
 {
@@ -632,8 +663,8 @@ static int start_process_server(void)
     char b;
     int execed;
 
-    if (fcntl(PROC_IPC_SERVER_FD, F_GETFL, 0) >= 0)
-        return 0; /* already served, or the descriptor is in use */
+    if (service_present("proc"))
+        return 0; /* already served */
     if (stat(procsrv_path(), &st) < 0)
         return -1;
 
@@ -701,12 +732,13 @@ static int start_process_server(void)
     }
     close(ready_pipe[0]);
 
-    if (dup2(ep, PROC_IPC_SERVER_FD) < 0) {
+    if (dup2(ep, SHELL_PROC_FD) < 0) {
         close(ep);
         return -1;
     }
-    if (ep != PROC_IPC_SERVER_FD)
+    if (ep != SHELL_PROC_FD)
         close(ep);
+    fcntl(SHELL_PROC_FD, F_SETFD, FD_CLOEXEC);
     return 0;
 }
 

@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.17** (see `sdk/VERSION`)
+**ABI version: 0.18** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -294,6 +294,9 @@ libc keeps its `< 0` tests.
 | 81 | `device_open` | `device_open` | name, access | fd | `-errno` |
 | 83 | `kill` | `kill` | pid, sig | `0` | `-errno` |
 | 84 | `proc_list` | `proc_list` | `struct mupix_proc_info *`, max | rows | `-errno` |
+| 85 | `object_publish` | `object_publish` | fd, name | `0` | `-errno` |
+| 86 | `object_unpublish` | `object_unpublish` | name | `0` | `-errno` |
+| 87 | `service_open` | `service_open` | name, access | fd | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -466,8 +469,10 @@ which routes `open()` through `openat()`.
 
 **54 `uname(buf)`** fills the caller's `struct mupix_utsname` (section
 11.3) with static values: `sysname` "MUPIX", `nodename` "mupix",
-`release` "0.11", `version` "MUPIX kernel 0.11", `machine` the architecture
-name (`i386` or `riscv64`) and an empty `domainname`. The whole 390-byte
+`release` the kernel version string and `version` the full version with
+codename plus " kernel" (both from `kernel/include/kernel/version.h`),
+`machine` the architecture name (`i386` or `riscv64`) and an empty
+`domainname`. The whole 390-byte
 struct is written (padding is zero) and the buffer must be writable;
 otherwise `-EFAULT`. Added for the musl port, whose `uname()` uses it.
 
@@ -673,6 +678,12 @@ are a **temporary** network interface until a socket API exists
 
 **76..81 device capabilities** (`mmio_map`, `io_in`, `io_out`, `dma_create`,
 `dma_phys`, `device_open`) are specified in section 7.3.
+
+**85 `object_publish(fd, name)` / 86 `object_unpublish(name)` /
+87 `service_open(name, access)`** are the service namespace (6.11): a server
+names its endpoint below `/services`, a client resolves the name to its own
+descriptor. Names are 1..63 bytes without `/`; publish/unpublish are
+root-only; a name is a weak reference that disappears with its object.
 
 **83 `kill(pid, sig)` / 84 `proc_list(buf, max)`** are the process primitives
 behind the process server (6.10). `kill` accepts `0` (existence and
@@ -950,10 +961,10 @@ public header `libc/include/block_ipc.h`; the kernel-side client is
 The block server is a normal user process that owns a block-device
 capability (7.3) and drives the hardware itself: ATA PIO through the port
 window on i386, virtio-blk through the MMIO window on riscv64. The shell
-starts it like the console server (fork/exec with one endpoint) and keeps
-the client end at the fixed descriptor `BLOCK_IPC_SERVER_FD` (7), so every
-program the shell runs inherits it. There is no name service: fd 7 is the
-rendezvous, exactly like the display fd convention.
+starts it like the console server (fork/exec with one endpoint) and the
+server publishes that endpoint as `/services/block` (6.11); clients
+discover it with `service_open("block", ...)` -- `block_client_init_service`
+in `libc/include/blockclient.h` does exactly that.
 
 Messages use the ordinary endpoint words (6.2); `send` carries the data
 buffer as one capability and `recv` takes the reply. `call`/`reply` are not
@@ -1016,11 +1027,11 @@ The filesystem server runs the FAT32 and VFS work in ring 3:
   the real kernel FAT32 core (`kernel/fs/fat32.c`) and block layer
   (`kernel/block/block.c`) unchanged, compiled for user space; the block
   device's `read`/`write` are served by `blockclient` over
-  `BLOCK_IPC_SERVER_FD` (6.7).
+  `/services/block` (6.7, opened by name).
 * It serves VFS operations over one endpoint. The shell starts it after
-  the block server (fork/exec, like `consrv`/`blksrv`) and keeps the
-  client end at the fixed descriptor `FS_IPC_SERVER_FD` (8), which every
-  program inherits.
+  the block server (fork/exec, like `consrv`/`blksrv`); the server
+  publishes its endpoint as `/services/fs` and clients discover it with
+  `service_open("fs", ...)` (6.11).
 * The kernel keeps its own FAT32 mount at `/disk`: the server owns a
   second disk, so both stacks run in the same boot (on riscv64 the
   in-kernel virtio-blk queue must not be reset by a second driver).
@@ -1091,8 +1102,9 @@ The network server runs the IPv4 stack in ring 3:
   TCP, DNS) unchanged. The server process provides the stack's clock, tick
   and randomness hooks.
 * It serves socket-like operations over one endpoint. The shell starts it
-  like the block and filesystem servers and keeps the client end at the
-  fixed descriptor `NET_IPC_SERVER_FD` (9), inherited by every program.
+  like the block and filesystem servers; the server publishes the endpoint
+  as `/services/net` and clients discover it with
+  `service_open("net", ...)` (6.11).
 * On riscv64 the kernel publishes every virtio-mmio network window as
   `/devices/virtio-net`, `virtio-net1`, ... and the server prefers the second
   one, so the kernel's own stack (and the `ping` command) keeps working in
@@ -1160,9 +1172,9 @@ uses it, unmaps it and closes its copy.
 The process server moves process *management policy* to ring 3 while the
 kernel keeps the primitives (`kill` 83, `proc_list` 84; fork/exec/wait/clone
 stay kernel primitives of their own). The shell starts it like the other
-servers and keeps the client end at the fixed descriptor
-`PROC_IPC_SERVER_FD` (10), inherited by every program. `ps` uses it when it
-is there and falls back to the kernel's `ps` syscall otherwise; `kill` falls
+servers; the server publishes its endpoint as `/services/proc` and clients
+discover it with `service_open("proc", ...)` (6.11). `ps` uses it when it is
+there and falls back to the kernel's `ps` syscall otherwise; `kill` falls
 back to the `kill` syscall.
 
 Messages are the ordinary four endpoint words (6.2); `send` carries the
@@ -1198,6 +1210,80 @@ capability.
 * `ps` prints the same table as the kernel `ps` syscall except the CPU
   column, which is `-` through the server: `mupix_proc_info_t` carries no
   CPU field.
+
+### 6.11 Service namespace: /services
+
+Implemented in `kernel/object/service.c`; syscalls 85..87
+(`object_publish`, `object_unpublish`, `service_open`), libc wrappers in
+`libc/src/unistd.c`.
+
+Ring-3 servers are discovered by **name**, exactly like device objects are
+found under `/devices` (7.3). The object namespace has a `/services`
+directory, and a server names its endpoint there:
+
+| Name | Server | Endpoint |
+|------|--------|----------|
+| `/services/console` | `consrv` | console output endpoint |
+| `/services/block` | `blksrv` | block-server endpoint |
+| `/services/fs` | `fssrv` | filesystem-server endpoint |
+| `/services/net` | `netsrv` | network-server endpoint |
+| `/services/proc` | `procsrv` | process-server endpoint |
+
+| # | Call | Arguments | Success | Failure |
+|---|------|-----------|---------|---------|
+| 85 | `object_publish(fd, name)` | fd, name | `0` | `-errno` |
+| 86 | `object_unpublish(name)` | name | `0` | `-errno` |
+| 87 | `service_open(name, access)` | name, access | fd | `-errno` |
+
+* A name is NUL-terminated, 1..63 bytes, and contains no `/`. An empty name
+  or one with a separator is `-EINVAL`, an over-long one `-ENAMETOOLONG`.
+* `object_publish` resolves `fd` to its object and inserts a **weak** name
+  into `/services`. A weak name does not keep the object alive: when the
+  server closes its last handle (or exits) the object is destroyed and the
+  name disappears, so a stale service can never be opened. Publishing the
+  same object under the same name again is idempotent (`0`); a different
+  object under an existing name is `-EEXIST`. Publishing is **root-only**
+  for now (`-EACCES` otherwise), matching the mode-0 device objects.
+* `object_unpublish` removes the name (root only); the object lives on
+  through its handles. A missing name is `-ENOENT`.
+* `service_open` resolves `/services/<name>` with the caller's uid and
+  installs a descriptor granting the requested `ACCESS_*` mask, as allowed
+  by the object's owner/mode. Endpoints are owned by the uid that created
+  them with mode `ALL`, so any client can open them; root (the owner) gets
+  `ACCESS_ALL`. An unknown name is `-ENOENT`.
+
+**Access model.** `/services` is a root-owned directory created at boot
+with mode 0, like the device objects. Directory modes are not enforced while
+walking a path yet (the same holds for `/devices`): the *final* object's
+security decides the open. Per-service modes -- e.g. a console endpoint
+usable only by one session -- are future work. Today the namespace is
+trusted (publishing is root-only) and every client may open every published
+service.
+
+**LOCKING.** The namespace used to be mutated only at boot. It now has one
+spinlock in the object manager protecting every directory entry list and
+every object name back-pointer; `object_publish`/`object_unpublish` add a
+second lock for their check-then-insert, taken before the namespace lock.
+A lookup finds an entry and takes a reference in one critical section and
+never holds the lock while recursing, so a service can be published while
+another process opens one.
+
+**Client libraries** open the service lazily, once per process, and keep the
+descriptor for the process lifetime: `block_client_init_service`
+(`libc/include/blockclient.h`), the default client of `fsclient`, `netclient`
+and `procclient`.  `displib` is the exception: it is handed its server
+endpoint as an argument, and the display capability itself is installed by
+the kernel on fd 3 (7.2).
+
+**COMPATIBILITY NOTE.** Fds 7..10 are no longer installed in child
+processes. The shell keeps its own copies at those numbers and marks them
+`FD_CLOEXEC` as soon as they are installed, so nothing is inherited. Because
+those copies are handles, an endpoint survives a server crash until the shell
+exits; the weak name goes away when the last handle closes. The
+`BLOCK_IPC_SERVER_FD` / `FS_IPC_SERVER_FD` / `NET_IPC_SERVER_FD` /
+`PROC_IPC_SERVER_FD` constants are removed from the public headers; use
+`service_open` instead. The console is unchanged: the shell still `dup2`s
+the console endpoints onto 0/1/2, which every program inherits.
 
 ---
 
@@ -1731,13 +1817,10 @@ may change at any time.
 
 ### 12.1 FROZEN (no change without a major ABI bump)
 
-* Syscall numbers 1..69 and their argument order; number 0 is invalid;
-  numbering is append-only.  The thread/futex additions 59..64 (`clone`,
-  `gettid`, `exit_group`, `getcpu`, `futex`, `set_tid_address`), the time
-  additions 65..69 and the temporary network additions 70..75
-  (`net_resolve`, `net_ping`, `net_connect`, `net_send`, `net_recv`,
-  `net_disconnect`) follow the same rule but are EXPERIMENTAL
-  until their ABIs settle.
+* Syscall numbers 1..58 and their argument order; number 0 is invalid;
+  numbering is append-only.  Calls added later (59 and up) keep the same
+  numbering rule -- a number is never reused or renumbered -- but the ones
+  whose semantics are still settling are marked EXPERIMENTAL in 12.2.
 * The 16-byte two-int64 layout of the timespec/timeval arguments (11.4,
   11.5) and the clock id numbers 0/1/4/7.
 * The register conventions of section 2 (`int 0x80` / `ecall`, argument and
@@ -1748,13 +1831,10 @@ may change at any time.
   failure stays negative. The libc-level `-1` + `errno` presentation is
   part of the same convention.
 * The descriptor numbering: fds are small non-negative integers allocated
-  lowest-free-first from a 64-entry per-process table, reused after close.
-  The handle encoding behind them is kernel-internal and not part of the
-  ABI.
+  lowest-free-first and reused after close.  The handle encoding behind
+  them is kernel-internal and not part of the ABI.
 * `struct mupix_stat` field order, sizes, offsets and the type values 0/1.
 * `O_*` flag values.
-* Four machine words per IPC message and one capability per `send`.
-* `SHM_MAX_SIZE` = 1 MiB and the page granularity of shm.
 
 ### 12.2 EXPERIMENTAL (may change in a minor release)
 
@@ -1781,6 +1861,14 @@ may change at any time.
   `FUTEX_WAIT_BITSET` absolute deadlines on the monotonic tick clock.
 * The set of `clone` flags that are accepted-and-ignored
   (`CLONE_SYSVSEM`, `CLONE_DETACHED`).
+* Syscalls 59..69 (`clone`, `gettid`, `exit_group`, `getcpu`, `futex`,
+  `set_tid_address`, the five time calls): their numbers and argument order
+  are append-only, but the details above (clone flags, futex internals,
+  tick granularity, clock resolution) may still change in a minor release.
+* The display demo session (`ENABLE_DISPLAY_DEMO`, `user/dispsrv` and the
+  `user/displib` protocol, `MUPIX_DISPLAY_FD` = 3): a demonstration that
+  takes over the shell, not a system service.  The display object and
+  syscalls 55..58 are otherwise part of the frozen surface.
 * The temporary network syscalls 70..75 (`net_resolve`, `net_ping`,
   `net_connect`, `net_send`, `net_recv`, `net_disconnect`), their errno
   set, the single kernel-global TCP connection, the DNS server
@@ -1791,27 +1879,53 @@ may change at any time.
   published under `/devices` (and with which names), the exact MMIO area
   constants, the port ranges recorded per device, the root-only DMA rule
   and the physical-address return encoding of `dma_phys`.
-* The block-server protocol (6.7) and its fixed client descriptor
-  (`BLOCK_IPC_SERVER_FD` = 7), the 64 KiB transfer cap, the reply encoding
-  of QUERY and the device preference of the server. The kernel-side remote
-  block device is not part of the user ABI.
-* The filesystem-server protocol (6.8) and its fixed client descriptor
-  (`FS_IPC_SERVER_FD` = 8): the request/reply word layout, the shared-page
-  buffer convention, the 32-entry server file table and the operation
-  set. The server is a demo of a ring-3 filesystem stack, not yet a
-  replaceable system service.
-* The network-server protocol (6.9) and its fixed client descriptor
-  (`NET_IPC_SERVER_FD` = 9): the operation set, the shared-page layouts,
-  the 8-entry server socket table, the single TCP connection and the
-  device naming (`virtio-net`, `virtio-net1`, ...) the server selects from.
-  The server is a ring-3 network stack, not yet a replaceable system
-  service; the kernel's `net_*` syscalls stay the fallback.
-* The process-server protocol (6.10), its fixed client descriptor
-  (`PROC_IPC_SERVER_FD` = 10), and the `kill`/`proc_list` syscalls 83/84:
-  the operation set, the shared-page row layout and the `128 + sig` exit
-  status of a killed process. They will grow with a real signal layer.
+* The service namespace (6.11) and syscalls 85..87 (`object_publish`,
+  `object_unpublish`, `service_open`): the `/services` directory, the
+  root-only publish rule, the 63-byte name limit, the weak-name lifetime and
+  the exact errno set. Per-service modes and a capability-based access model
+  are future work. The fixed descriptors 7..10 are **removed**: they are no
+  longer installed in children (the shell's own copies are `FD_CLOEXEC`).
+* The block-server protocol (6.7) and the `/services/block` name, the
+  64 KiB transfer cap, the reply encoding of QUERY and the device preference
+  of the server. The kernel-side remote block device is not part of the user
+  ABI.
+* The filesystem-server protocol (6.8) and the `/services/fs` name: the
+  request/reply word layout, the shared-page buffer convention, the
+  32-entry server file table and the operation set. The server is a demo of
+  a ring-3 filesystem stack, not yet a replaceable system service.
+* The network-server protocol (6.9) and the `/services/net` name: the
+  operation set, the shared-page layouts, the 8-entry server socket table,
+  the single TCP connection and the device naming (`virtio-net`,
+  `virtio-net1`, ...) the server selects from. The server is a ring-3
+  network stack, not yet a replaceable system service; the kernel's `net_*`
+  syscalls stay the fallback.
+* The process-server protocol (6.10), the `/services/proc` name, and the
+  `kill`/`proc_list` syscalls 83/84: the operation set, the shared-page row
+  layout and the `128 + sig` exit status of a killed process. They will grow
+  with a real signal layer.
 
-### 12.3 UNSPECIFIED
+### 12.3 Limits (not contractual)
+
+These numbers describe the current implementation, not a promise.  They
+may grow in a minor release; a program must not depend on a limit being
+exactly this value (and must handle `-EMFILE`, `-E2BIG` or `-ENOMEM`).
+
+| Limit | Current value | Where |
+|-------|---------------|-------|
+| descriptors per process | 64 (`FD_MAX`) | `kernel/include/kernel/fd.h` |
+| handles per process | 64 (`OBJECT_HANDLE_TABLE_CAPACITY`) | `kernel/include/kernel/object.h` |
+| path at the syscall boundary | 255 bytes | 2.3 |
+| VFS path | 1024 bytes, 32 components | 10.2 |
+| shared-memory object | 1 MiB (`SHM_MAX_SIZE`), 4 KiB pages | 7 |
+| IPC message | 4 machine words, 1 capability per `send` | 6.2 |
+| exec vector | 16/32 entries, 2048 argument + 1024 environment bytes | 2.4 |
+| kernel stack per thread | 32 KiB | `kernel/include/kernel/sched.h` |
+
+The block-server transfer cap (64 KiB), the filesystem server's 32-entry
+file table, the network server's 8 sockets and the shared-page size
+(4096) are protocol limits listed with those protocols in 12.2.
+
+### 12.4 UNSPECIFIED
 
 Stack alignment at syscall entry, register state other than the result
 register, message contents across architectures, and anything not stated
@@ -1821,7 +1935,8 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.16`).
+* The ABI version is `MAJOR.MINOR`, the number declared in the header of
+  this document (also stored in `sdk/VERSION`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.

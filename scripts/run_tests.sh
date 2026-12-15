@@ -27,9 +27,11 @@ clang -O2 -Wall -Wextra -std=c11 -I. tests/test_pmm.c -o "$BUILD_DIR/test_pmm"
 # Test 5: object manager (compiles the real kernel/object/object.c)
 # Host-side test: uses the host libc headers, so libc/include is not on the
 # include path (it would shadow the host's stdio.h/stdlib.h). The kernel
-# build still compiles object.c against libc/include.
+# build still compiles object.c against libc/include. object.c takes the
+# namespace spinlock, whose header lives in the i386 tree (its irqsave path
+# is a documented no-op on x86-64 hosts).
 echo "  Building test_object..."
-clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include tests/test_object.c kernel/object/object.c -o "$BUILD_DIR/test_object"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include tests/test_object.c kernel/object/object.c -o "$BUILD_DIR/test_object"
 
 # Test 6: block layer (compiles the real kernel/block/block.c)
 echo "  Building test_block..."

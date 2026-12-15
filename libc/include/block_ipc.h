@@ -9,8 +9,9 @@
  *
  * The server is a normal user process that owns a block device capability
  * (/devices/hda on ATA, /devices/vda on virtio-blk).  The shell starts it and
- * keeps the client end of one endpoint at BLOCK_IPC_SERVER_FD; every program
- * the shell runs inherits that descriptor, exactly like the display fd.
+ * the server publishes its endpoint as /services/block; clients discover it
+ * with service_open("block", ...) (libc/include/blockclient.h does this for
+ * them).  The old fixed descriptor is gone: nothing is inherited.
  *
  * MESSAGE PAIR
  *   request  client -> server, send(ep, op, lba_hi, lba_lo, count, cap)
@@ -56,8 +57,6 @@
  *   -EIO      the device reported an error
  *   -ERANGE   count * sector size exceeds the transfer cap
  */
-#define BLOCK_IPC_SERVER_FD 7
-
 /* Operations. */
 #define BLOCK_OP_READ  1
 #define BLOCK_OP_WRITE 2

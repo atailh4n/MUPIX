@@ -260,8 +260,7 @@ int main(void)
     printf("proctest: process server and kill primitive\n");
 
     if (!proc_ipc_available()) {
-        printf("FAIL: process server not reachable on fd %d\n",
-               PROC_IPC_SERVER_FD);
+        printf("FAIL: process server not reachable (/services/proc)\n");
         return 1;
     }
 

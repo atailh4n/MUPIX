@@ -9,6 +9,7 @@
 #include <kernel/mupixfs_vfs.h>
 #include <kernel/object.h>
 #include <kernel/partition.h>
+#include <kernel/service.h>
 #include <kernel/time.h>
 #include <kernel/version.h>
 #include <kernel/vfs.h>
@@ -194,6 +195,16 @@ void kernel_main(const boot_info_t *info)
     else
     {
         console_puts("[OK] object manager init"); console_putc('\n');
+    }
+
+    /*
+     * Create /services, the name space servers publish their endpoints in
+     * (object_publish/service_open).  Needs the object manager and runs
+     * before any user task could ask for a service.
+     */
+    if (service_init() != 0)
+    {
+        console_puts("[ERR]: service namespace init failed"); console_putc('\n');
     }
 
     /*

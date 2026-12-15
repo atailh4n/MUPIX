@@ -1,13 +1,37 @@
 #include <kernel/object.h>
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
+#include <arch/spinlock.h>
 #include <string.h>
 
 /**
  * Object manager core.
  *
- * Generic kernel code: no architecture headers, no console output, and no
- * allocation other than kmalloc/kfree.
+ * Generic kernel code: no console output, and no allocation other than
+ * kmalloc/kfree.  The only architecture header is the spinlock, because
+ * the namespace is mutable at run time now (see NAMESPACE LOCKING below).
+ *
+ * NAMESPACE LOCKING
+ *   One global spinlock protects every directory entry list and every
+ *   object->name_entry back pointer.  It is taken by:
+ *
+ *     - object_insert / object_remove (naming and unlinking),
+ *     - object_find and the directory walk of object_lookup (find an
+ *       entry and take a reference on its object in one critical
+ *       section),
+ *     - the last-reference path of object_dereference (unlink the weak
+ *       name) and directory_destroy (free the entries).
+ *
+ *   A lookup never holds the lock while recursing into a type's parse
+ *   method: it references the resolved object, drops the lock and then
+ *   continues, so a nested directory lookup can take the lock again.
+ *
+ *   The last reference is special: ref_count is decremented to zero under
+ *   the lock (CAS), so a concurrent lookup either references the object
+ *   first (and the CAS fails, retrying) or sees the name already unlinked.
+ *   Without that, a lookup could resurrect an object whose destroy path
+ *   had already started.  Never call object_dereference while holding the
+ *   namespace lock.
  */
 
 /** Body of a directory object: head of its name-entry list. */
@@ -28,6 +52,9 @@ static object_type_t directory_object_type = {
 
 static object_header_t *root_object = NULL;
 static int object_manager_initialized = 0;
+
+/* Protects every directory entry list and every object->name_entry. */
+static spinlock_t namespace_lock = SPINLOCK_INIT;
 
 /* ------------------------------------------------------------------ */
 /* Header/body layout                                                  */
@@ -51,8 +78,11 @@ void *object_body(object_header_t *object)
 /* References                                                          */
 /* ------------------------------------------------------------------ */
 
-/* O(1) unlink of an object's name entry, then free it. */
-static void object_unlink_name(object_header_t *object)
+/*
+ * O(1) unlink of an object's name entry, then free it.
+ * The caller holds namespace_lock.
+ */
+static void object_unlink_name_locked(object_header_t *object)
 {
     object_name_entry_t *entry = object->name_entry;
 
@@ -75,9 +105,9 @@ static void object_unlink_name(object_header_t *object)
  * different CPUs hold handles to the same object, so a plain ++/-- would
  * lose updates.  Only the thread whose decrement reaches zero destroys.
  *
- * The object namespace (directories) is mutated only at boot today, so it
- * needs no runtime lock; lookups are read-only.  If runtime insert/remove
- * is ever added it must be guarded.
+ * The final 1 -> 0 transition is done under namespace_lock so a concurrent
+ * lookup cannot take a reference on an object that is already being
+ * destroyed (see the file comment).
  */
 void object_reference(object_header_t *object)
 {
@@ -95,21 +125,51 @@ void object_dereference(object_header_t *object)
     if (!object)
         return;
 
-    const uint32_t old =
-        __atomic_fetch_sub(&object->ref_count, 1, __ATOMIC_ACQ_REL);
-    if (old == 0)
-        panic("object: ref_count underflow");
-    if (old != 1)
-        return;
+    for (;;)
+    {
+        uint32_t current =
+            __atomic_load_n(&object->ref_count, __ATOMIC_ACQUIRE);
 
-    /* A name never keeps an object alive; drop it before destroying. */
-    if (object->name_entry)
-        object_unlink_name(object);
+        if (current == 0)
+            panic("object: ref_count underflow");
 
-    if (object->type && object->type->destroy)
-        object->type->destroy(object);
+        if (current > 1)
+        {
+            if (__atomic_compare_exchange_n(&object->ref_count, &current,
+                                            current - 1, 0,
+                                            __ATOMIC_ACQ_REL,
+                                            __ATOMIC_ACQUIRE))
+                return;
+            continue;
+        }
 
-    kfree(object);
+        /*
+         * Last reference.  Serialize with lookups: they hold the same lock
+         * while they find an entry and reference its object, so either
+         * they win (ref_count becomes 2 and this CAS fails) or the name is
+         * unlinked before they can see it.
+         */
+        uint32_t flags;
+        spin_lock_irqsave(&namespace_lock, &flags);
+        current = 1;
+        if (__atomic_compare_exchange_n(&object->ref_count, &current, 0,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+        {
+            /* A name never keeps an object alive; drop it first. */
+            if (object->name_entry)
+                object_unlink_name_locked(object);
+            spin_unlock_irqrestore(&namespace_lock, flags);
+
+            if (object->type && object->type->destroy)
+                object->type->destroy(object);
+
+            kfree(object);
+            return;
+        }
+        spin_unlock_irqrestore(&namespace_lock, flags);
+        /* Somebody referenced it while we waited: retry the decrement. */
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -166,14 +226,10 @@ int object_insert(object_header_t *object, object_header_t *dir,
         return OBJ_ERR_INVALID;
     if (dir->type != &directory_object_type)
         return OBJ_ERR_INVALID;
-    /* One name per object in 2.1; hard links are a later extension. */
-    if (object->name_entry)
-        return OBJ_ERR_EXISTS;
 
     const size_t len = strlen(name);
-    if (directory_find_entry(dir, name, len))
-        return OBJ_ERR_EXISTS;
 
+    /* Allocate before taking the lock: kmalloc is not part of the plan. */
     object_name_entry_t *entry = kmalloc(sizeof(*entry));
     if (!entry)
         return OBJ_ERR_NO_MEMORY;
@@ -184,6 +240,17 @@ int object_insert(object_header_t *object, object_header_t *dir,
         return OBJ_ERR_NO_MEMORY;
     }
     memcpy(copy, name, len + 1);
+
+    uint32_t flags;
+    spin_lock_irqsave(&namespace_lock, &flags);
+
+    /* One name per object in 2.1; hard links are a later extension. */
+    if (object->name_entry || directory_find_entry(dir, name, len)) {
+        spin_unlock_irqrestore(&namespace_lock, flags);
+        kfree(copy);
+        kfree(entry);
+        return OBJ_ERR_EXISTS;
+    }
 
     object_directory_t *directory = object_body(dir);
     entry->name = copy;
@@ -197,17 +264,44 @@ int object_insert(object_header_t *object, object_header_t *dir,
 
     /* Weak name: no object_reference() here, by design. */
     object->name_entry = entry;
+
+    spin_unlock_irqrestore(&namespace_lock, flags);
     return OBJ_OK;
 }
 
 int object_remove(object_header_t *object)
 {
+    uint32_t flags;
+
     if (!object)
         return OBJ_ERR_INVALID;
-    if (!object->name_entry)
+
+    spin_lock_irqsave(&namespace_lock, &flags);
+    if (!object->name_entry) {
+        spin_unlock_irqrestore(&namespace_lock, flags);
         return OBJ_ERR_NOT_FOUND;
-    object_unlink_name(object);
+    }
+    object_unlink_name_locked(object);
+    spin_unlock_irqrestore(&namespace_lock, flags);
     return OBJ_OK;
+}
+
+object_header_t *object_find(object_header_t *dir, const char *name)
+{
+    object_header_t *found = NULL;
+    uint32_t flags;
+
+    if (!dir || dir->type != &directory_object_type || !name || !name[0])
+        return NULL;
+
+    spin_lock_irqsave(&namespace_lock, &flags);
+    object_name_entry_t *entry = directory_find_entry(dir, name, strlen(name));
+    if (entry) {
+        found = entry->object;
+        object_reference(found);
+    }
+    spin_unlock_irqrestore(&namespace_lock, flags);
+    return found;
 }
 
 /* ------------------------------------------------------------------ */
@@ -238,28 +332,45 @@ static int object_lookup(object_header_t *dir, const char *path,
     while (component[len] != '\0' && component[len] != '/')
         len++;
 
+    /*
+     * Find the entry and take a reference in one critical section: after
+     * the unlock the entry may be unlinked, but the referenced object
+     * stays alive until we drop it again.
+     */
+    object_header_t *found;
+    uint32_t flags;
+
+    spin_lock_irqsave(&namespace_lock, &flags);
     object_name_entry_t *entry = directory_find_entry(dir, component, len);
-    if (!entry)
+    found = entry ? entry->object : NULL;
+    if (found)
+        object_reference(found);
+    spin_unlock_irqrestore(&namespace_lock, flags);
+
+    if (!found)
         return OBJ_ERR_NOT_FOUND;
 
-    object_header_t *found = entry->object;
     const char *remaining = component + len;
     if (*remaining == '/')
         remaining++;
 
     /* Trailing slash (or nothing left): the component itself is the target. */
     if (*remaining == '\0') {
-        object_reference(found);
         *out_object = found;
         return OBJ_OK;
     }
 
-    /* Let the resolved object's type consume the rest of the path. */
+    /* Let the resolved object's type consume the rest of the path.  The
+     * lock is not held across parse (it may look up again), so drop the
+     * reference the lookup took once the type is done with the object. */
+    int status;
     if (!found->type->parse)
-        return OBJ_ERR_NOT_FOUND;
-
-    return found->type->parse(found, remaining, access, requester_id,
-                              out_object);
+        status = OBJ_ERR_NOT_FOUND;
+    else
+        status = found->type->parse(found, remaining, access, requester_id,
+                                    out_object);
+    object_dereference(found);
+    return status;
 }
 
 static int directory_parse(object_header_t *object, const char *remaining_path,
@@ -273,7 +384,16 @@ static int directory_parse(object_header_t *object, const char *remaining_path,
 static void directory_destroy(object_header_t *object)
 {
     object_directory_t *directory = object_body(object);
+    uint32_t flags;
+
+    /*
+     * The directory is at ref_count == 0, so no lookup can be walking it,
+     * but a child object's own destroy path may be unlinking an entry
+     * concurrently.  Detach the list under the namespace lock.
+     */
+    spin_lock_irqsave(&namespace_lock, &flags);
     object_name_entry_t *entry = directory->entries;
+    directory->entries = NULL;
 
     while (entry) {
         object_name_entry_t *next = entry->next;
@@ -286,8 +406,7 @@ static void directory_destroy(object_header_t *object)
         kfree(entry);
         entry = next;
     }
-
-    directory->entries = NULL;
+    spin_unlock_irqrestore(&namespace_lock, flags);
 }
 
 /* ------------------------------------------------------------------ */

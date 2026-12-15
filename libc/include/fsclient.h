@@ -46,9 +46,12 @@ int fs_client_fstat(fs_client_t *client, int fd, fs_stat_t *out);
 int fs_client_truncate(fs_client_t *client, const char *path);
 
 /*
- * Convenience wrappers over one process-wide client on FS_IPC_SERVER_FD,
- * initialised on first use.  Same return conventions.
+ * Convenience wrappers over one process-wide client, initialised on first
+ * use by discovering the filesystem server under /services/fs.  The endpoint
+ * descriptor is kept for the process lifetime (there is nothing to inherit
+ * from the shell any more).  Same return conventions.
  */
+int fs_available(void);
 int fs_open(const char *path, int flags);
 int fs_read(int fd, void *buf, uint32_t len);
 int fs_write(int fd, const void *buf, uint32_t len);

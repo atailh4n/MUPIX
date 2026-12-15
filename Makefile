@@ -193,6 +193,7 @@ KERNEL_OBJS = \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
+	kernel/object/service.o \
 	kernel/device/device.o \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
@@ -245,6 +246,7 @@ KERNEL_OBJS = \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
+	kernel/object/service.o \
 	kernel/device/device.o \
 	kernel/ipc/ipc.o \
 	kernel/ipc/pipe.o \
@@ -321,7 +323,8 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
 	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
 	user/fssrv/fssrv user/fstest/fstest user/netsrv/netsrv \
-	user/nettest/nettest user/procsrv/procsrv user/kill/kill
+	user/nettest/nettest user/procsrv/procsrv user/kill/kill \
+	user/svctest/svctest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -396,7 +399,7 @@ PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
 	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
 	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1 netsrv:0.1 nettest:0.1 \
-	procsrv:0.1 kill:0.1
+	procsrv:0.1 kill:0.1 svctest:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -774,6 +777,14 @@ $(BARCH)/user/kill/kill.o: user/kill/kill.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/kill/kill: $(BARCH)/user/kill/kill.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/svctest/svctest.o: user/svctest/svctest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/svctest/svctest: $(BARCH)/user/svctest/svctest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
