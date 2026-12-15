@@ -7,6 +7,9 @@
 
 /* Fully defined below; the descriptor prototypes only need the tag. */
 struct mupix_stat;
+/* Defined in proc_ipc.h (the process-server protocol); proc_list(2)
+ * fills an array of them. */
+struct mupix_proc_info;
 
 int fork(void);
 int execve(const char *path, char *const argv[], char *const envp[]);
@@ -113,6 +116,21 @@ int fchdir(int fd);
 int dmesg(char *buf, int n);
 void ps(void);
 void meminfo(void);
+/*
+ * Process control and introspection (syscalls 83/84).
+ *
+ *   kill(pid, sig)  sig 0 checks existence and permission only; 9 and 15
+ *                   terminate the whole process (wait status 128+sig).
+ *                   The caller's uid must match the target's, or be root.
+ *                   pid 1 is refused with EPERM.
+ *   proc_list(buf, max)
+ *                   one row per thread into buf (struct mupix_proc_info
+ *                   from proc_ipc.h); returns the row count.
+ *
+ * Both return -1 and set errno on failure, like every libc wrapper.
+ */
+int kill(int pid, int sig);
+int proc_list(struct mupix_proc_info *buf, int max);
 /*
  * Effective credentials.  setuid/setgid are the simplified kernel rule:
  * root may set anything, a non-root task may only re-set its own value

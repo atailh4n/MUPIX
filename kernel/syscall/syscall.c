@@ -15,6 +15,7 @@
 #include <kernel/fd.h>
 #include <kernel/futex.h>
 #include <kernel/ipc.h>
+#include <kernel/kmalloc.h>
 #include <kernel/kmsg.h>
 #include <kernel/net.h>
 #include <kernel/object.h>
@@ -1715,6 +1716,65 @@ static intptr_t sys_device_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return device_open(name, (uint32_t)a1);
 }
 
+/*
+ * kill(pid, sig): signal a process (see sched_kill_process).
+ *
+ * The whole rule -- permission by uid (or root), pid 1 refused, sig 0 as a
+ * probe, sig 9/15 killing the thread group with status 128+sig -- lives in
+ * kernel/mm/sched.c, next to the task list it must touch under its lock.
+ */
+static intptr_t sys_kill(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                        uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    return sched_kill_process((int)a0, (int)a1);
+}
+
+/*
+ * proc_list(buf, max): snapshot the process/thread list.
+ *
+ * The user range is validated before anything is read from the kernel side,
+ * the count is capped at what one server page holds, and the snapshot is
+ * taken under the scheduler lock into a bounce buffer (the copy to user
+ * memory must happen outside that lock).  Returns the number of rows.
+ */
+static intptr_t sys_proc_list(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a2; (void)a3; (void)a4; (void)a5;
+
+    const int max = (int)a1;
+    int cap;
+    int count;
+    mupix_proc_info_t *snapshot;
+
+    if (max < 0)
+        return -EINVAL;
+    if (max == 0)
+        return 0;
+
+    cap = max > PROC_LIST_MAX ? PROC_LIST_MAX : max;
+    if (a0 == 0 || !paging_user_range_ok(a0, (uint32_t)(cap * sizeof(*snapshot)),
+                                        true))
+        return -EFAULT;
+
+    snapshot = (mupix_proc_info_t *)kmalloc((size_t)cap * sizeof(*snapshot));
+    if (!snapshot)
+        return -ENOMEM;
+
+    count = sched_snapshot_procs(snapshot, cap);
+
+    if (count > 0 && copy_to_user((void *)a0, snapshot,
+                                  (size_t)count * sizeof(*snapshot)) < 0)
+    {
+        kfree(snapshot);
+        return -EFAULT;
+    }
+
+    kfree(snapshot);
+    return count;
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1798,6 +1858,9 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_dma_create,      // 79 - allocate a DMA-capable buffer
     sys_dma_phys,        // 80 - physical address of a DMA buffer
     sys_device_open,     // 81 - open a /devices capability by name
+    NULL,                // 82 - reserved
+    sys_kill,            // 83 - signal a process
+    sys_proc_list,       // 84 - snapshot the process/thread list
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

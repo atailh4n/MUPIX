@@ -163,6 +163,21 @@ void meminfo(void)
     syscall(18, 0, 0, 0);
 }
 
+/*
+ * Process control and introspection (83/84).  The kernel returns a
+ * negative errno on failure; syscall() turns that into -1 + errno and
+ * leaves a success value (the proc_list count) unchanged.
+ */
+int kill(int pid, int sig)
+{
+    return (int)syscall(83, (uintptr_t)pid, (uintptr_t)sig, 0);
+}
+
+int proc_list(struct mupix_proc_info *buf, int max)
+{
+    return (int)syscall(84, (uintptr_t)buf, (uintptr_t)max, 0);
+}
+
 int getuid(void)
 {
     return syscall(23, 0, 0, 0);

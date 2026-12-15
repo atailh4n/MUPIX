@@ -367,6 +367,65 @@ uint32_t sched_alloc_pid(void);
 void sched_dump(void);
 
 /*
+ * Process introspection and signaling primitives (syscalls 83/84).
+ *
+ * These are the kernel half of the process server (user/procsrv): the
+ * server owns the policy, the kernel owns the task list and the
+ * exit_requested/run-queue mechanics that only it can touch safely.
+ */
+
+/*
+ * One row of the proc_list snapshot: one THREAD, like ps.
+ *
+ *   pid    thread-group id of the thread's process (the "process id")
+ *   tid    the thread's own id (== pid for the leader)
+ *   uid    effective uid owning the process
+ *   state  task_state_t as a number (0 RUNNING, 1 READY, 2 BLOCKED,
+ *          3 ZOMBIE; see the enum above)
+ *   comm   executable basename, shared by every thread of the process,
+ *          NUL-terminated
+ *
+ * The layout is ABI: libc/include/proc_ipc.h mirrors it for userland (the
+ * process-server test compares rows from both sides).  It is 32 bytes on
+ * both architectures.
+ */
+typedef struct mupix_proc_info
+{
+    int pid;
+    int tid;
+    uint32_t uid;
+    uint32_t state;
+    char comm[PROCESS_COMM_LEN];
+} mupix_proc_info_t;
+
+/* Largest snapshot a proc_list call can return (the server's page holds
+ * exactly this many entries). */
+#define PROC_LIST_MAX 128
+
+/*
+ * sched_snapshot_procs - Copy up to @max thread rows into @out
+ *
+ * Runs under the scheduler lock, so the snapshot is consistent: no task
+ * can be added, reaped or change state while it is taken.  Returns the
+ * number of rows written (the task list length capped at @max).
+ */
+int sched_snapshot_procs(mupix_proc_info_t *out, int max);
+
+/*
+ * sched_kill_process - Signal process @pid (syscall 83's primitive)
+ *
+ * sig 0 checks existence and permission only.  sig 9/15 terminate the
+ * whole process: every thread is asked to exit (exit_requested) and woken,
+ * and the process's waitable status becomes 128+sig.  Other signals are
+ * -EINVAL.
+ *
+ * Permission: the caller's uid must equal the target process's uid, or the
+ * caller must be root.  pid 1 is always -EPERM, and pid <= 0 (the POSIX
+ * process-group forms, which do not exist here) is -ESRCH.
+ */
+int sched_kill_process(int pid, int sig);
+
+/*
  * init_pid - PID of the first user process (init).
  *
  * arch_start_init() records it (sched_set_init_pid) when it spawns init,

@@ -987,6 +987,162 @@ int sched_wait_child(int *status)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Process signaling and introspection                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Unlink @t from the sleep list.  Caller holds sched_state_lock.  A task
+ * woken for exit must leave the list: the tick would otherwise wake it a
+ * second time and enqueue it twice.
+ */
+static void sleep_remove(sched_task_t *t)
+{
+    sched_task_t **pp = &sleep_head;
+
+    while (*pp && *pp != t)
+        pp = &(*pp)->sleep_next;
+    if (*pp)
+    {
+        *pp = t->sleep_next;
+        t->sleep_next = NULL;
+    }
+}
+
+/*
+ * Ask @t to die.  Caller holds sched_state_lock.
+ *
+ * The exit itself is cooperative: the thread runs sched_exit() at its next
+ * safe point (timer tick or syscall return), never in the middle of a
+ * locked kernel section.  A blocked thread must therefore be made
+ * runnable; a running one is already on a CPU and only needs the flag.
+ */
+static void wake_for_exit(sched_task_t *t)
+{
+    t->exit_requested = 1;
+
+    if (t->state != TASK_BLOCKED)
+        return;
+
+    if (t->wait_queue)
+        wq_remove(t->wait_queue, t);
+    else
+        sleep_remove(t);
+
+    t->state = TASK_READY;
+    if (t->on_cpu == 0)
+        enqueue_on(pick_cpu(), t);
+}
+
+int sched_kill_process(int pid, int sig)
+{
+    struct cpu *c = this_cpu();
+    sched_task_t *self = c->current;
+    process_t *target = NULL;
+    uint32_t flags;
+    int rc = 0;
+
+    if (!self || !self->proc)
+        return -ESRCH;
+    if (pid <= 0)
+        return -ESRCH; /* the process-group forms do not exist here */
+    /*
+     * pid 1 is the boot CPU's idle task (init and the shell run at higher
+     * pids) and is always refused, whatever the signal: there is no
+     * capability that could authorize killing the scheduler's idle.
+     */
+    if (pid == 1)
+        return -EPERM;
+    if (sig < 0 || (sig != 0 && sig != 9 && sig != 15))
+        return -EINVAL;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    /*
+     * @pid names a process (its thread-group id) or any of its threads; a
+     * tid is how Linux's kill() behaves too, and ps prints the process id
+     * on every thread row.  Either way the whole process is the target.
+     */
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        process_t *p = t->proc;
+
+        if (!p)
+            continue;
+        if (p->pid == (uint32_t)pid || t->pid == (uint32_t)pid)
+        {
+            target = p;
+            break;
+        }
+    }
+
+    if (!target)
+    {
+        rc = -ESRCH;
+        goto out;
+    }
+
+    if (self->proc->uid != 0 && self->proc->uid != target->uid)
+    {
+        rc = -EPERM;
+        goto out;
+    }
+
+    /* Existence/permission check only, or nothing left to change. */
+    if (sig == 0 || target->has_exited)
+        goto out;
+
+    /*
+     * The whole thread group dies with the signal's status.  group_exit
+     * makes sched_exit() keep this status instead of the last thread's own
+     * exit code.  128+sig is the shell convention for a signal death;
+     * POSIX wait-status encoding is not implemented.
+     */
+    target->group_exit = 1;
+    target->exit_status = 128 + sig;
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc != target || t->state == TASK_ZOMBIE)
+            continue;
+        wake_for_exit(t);
+    }
+
+out:
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return rc;
+}
+
+int sched_snapshot_procs(mupix_proc_info_t *out, int max)
+{
+    int n = 0;
+    uint32_t flags;
+
+    if (!out || max <= 0)
+        return 0;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    for (sched_task_t *t = all_tasks; t && n < max; t = t->all_next)
+    {
+        process_t *p = t->proc;
+
+        out[n].pid = (int)(p ? p->pid : t->pid);
+        out[n].tid = (int)t->pid;
+        out[n].uid = p ? p->uid : 0;
+        out[n].state = (uint32_t)t->state;
+        if (p)
+            memcpy(out[n].comm, p->comm, PROCESS_COMM_LEN);
+        else
+            out[n].comm[0] = '\0';
+        out[n].comm[PROCESS_COMM_LEN - 1] = '\0';
+        n++;
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return n;
+}
+
 void sched_sleep(uint32_t ticks)
 {
     struct cpu *c = this_cpu();

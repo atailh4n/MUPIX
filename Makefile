@@ -309,6 +309,7 @@ LIBC_USER_OBJS = \
 	libc/src/display.o \
 	libc/src/blockclient.o \
 	libc/src/fsclient.o \
+	libc/src/procclient.o \
 	libc/src/netclient.o
 
 # Userspace programs (source-relative).  dispsrv is the display server,
@@ -320,7 +321,7 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
 	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
 	user/fssrv/fssrv user/fstest/fstest user/netsrv/netsrv \
-	user/nettest/nettest
+	user/nettest/nettest user/procsrv/procsrv user/kill/kill
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -372,6 +373,7 @@ DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 	$(NETSRV_NET_OBJS:.o=.d) \
 	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
 	$(BARCH)/user/ping/ping.d \
+	$(BARCH)/user/proctest/proctest.d \
 	$(BARCH)/user/blksrv/ata.d $(BARCH)/user/blksrv/virtio_blk.d \
 	$(BARCH)/user/fssrv/fat32.d $(BARCH)/user/fssrv/block.d \
 	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
@@ -393,7 +395,8 @@ MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kern
 PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
 	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
-	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1 netsrv:0.1 nettest:0.1
+	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1 netsrv:0.1 nettest:0.1 \
+	procsrv:0.1 kill:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -414,6 +417,12 @@ $(KERNEL_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
 $(INITRD): $(BUILD_MK) $(BUILD_USER)
 	@mkdir -p $(dir $@)
 	$(BUILD_MK) $@ $(BUILD_USER)
+
+# Throwaway initrd for the process-server test (scripts/run_proctest.sh):
+# the normal userland plus proctest, which never ships in the real image.
+proctest-initrd: $(BUILD_MK) $(BUILD_USER) $(BARCH)/user/proctest/proctest
+	@mkdir -p $(dir $(BARCH)/proctest.img)
+	$(BUILD_MK) $(BARCH)/proctest.img $(BUILD_USER) $(BARCH)/user/proctest/proctest
 
 # Host tool
 $(BUILD_MK): tools/mkmupixfs.c
@@ -752,6 +761,32 @@ $(BARCH)/user/nettest/nettest: $(BARCH)/user/nettest/nettest.o $(BUILD_LIBC) $(U
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/procsrv/procsrv.o: user/procsrv/procsrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/procsrv/procsrv: $(BARCH)/user/procsrv/procsrv.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/kill/kill.o: user/kill/kill.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/kill/kill: $(BARCH)/user/kill/kill.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+# proctest is not part of USER_PROGRAMS_SRC: it only ever goes into the
+# throwaway initrd of the process-server test.
+$(BARCH)/user/proctest/proctest.o: user/proctest/proctest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/proctest/proctest: $(BARCH)/user/proctest/proctest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # crt0 assembly
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
 	@mkdir -p $(dir $@)
@@ -884,6 +919,10 @@ fstest:
 nettest:
 	@./scripts/run_nettest.sh $(ARCH)
 
+# Process server + kill test under QEMU (throwaway initrd, both arches).
+proctest:
+	@./scripts/run_proctest.sh $(ARCH)
+
 # Convenience alias: `make clean build` is the documented fresh build.
 build: all
 
@@ -945,4 +984,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest check sdk sdk-examples musl musl-run
+.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run

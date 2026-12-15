@@ -273,6 +273,26 @@
 #define SYS_DMA_PHYS    80
 #define SYS_DEVICE_OPEN 81
 
+/*
+ * Process control and introspection (kernel/mm/sched.c).  These are the
+ * kernel primitives behind the ring-3 process server (user/procsrv);
+ * fork/exec/wait/clone stay kernel primitives of their own.
+ *
+ *   83 kill(pid, sig) -> 0 or -errno
+ *        sig 0 checks existence and permission only.  sig 9/15 terminate
+ *        the whole process; its waitable status becomes 128+sig.  The
+ *        caller's uid must match the target's, or the caller is root.
+ *        pid 1 is always -EPERM; other unsupported signals are -EINVAL.
+ *   84 proc_list(struct mupix_proc_info *buf, int max) -> count or -errno
+ *        One row per THREAD (see kernel/sched.h).  The buffer is
+ *        validated, the request capped at PROC_LIST_MAX, the snapshot
+ *        taken under the scheduler lock and then copied out.
+ *
+ * Number 82 is reserved.
+ */
+#define SYS_KILL        83
+#define SYS_PROC_LIST   84
+
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)
 

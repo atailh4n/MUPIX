@@ -1,8 +1,6 @@
-# <img src="https://avatars.githubusercontent.com/u/87649216?v=4" width="32" height="32" /> MUPIX (Micro, Unified, PosIX)
+# <img src="mupix-docs.vercel.app/_astro/mupix-logo.DNq24hiZ_ZhAI7T.svg" width="32" height="32" /> MUPIX (Micro, Unified, POSIX)
 
 <p align="center">
-    <img src="https://mupix-docs.vercel.app/trademarks/type-dark.png" width="128" height="128" />
-    <br/>
     <img src="https://mupix-docs.vercel.app/images/mupix_screenshoot.png" width="640" height="360" />
 <p/>
 
@@ -10,6 +8,8 @@
   <img src="https://img.shields.io/github/license/atailh4n/mupix-kernel?style=flat-square" alt="GitHub License">
   <img src="https://img.shields.io/github/last-commit/atailh4n/mupix-kernel?display_timestamp=author&style=flat-square" alt="GitHub last commit">
 </p>
+
+## Support
 
 <p align="center">
   <a href="https://kreosus.com/atailh4n?utm_source=kreosus_embed&utm_medium=badge&utm_campaign=atailh4n">

@@ -292,6 +292,8 @@ libc keeps its `< 0` tests.
 | 79 | `dma_create` | `dma_create` | size | fd | `-errno` |
 | 80 | `dma_phys` | `dma_phys` | fd | physical address | `-errno` |
 | 81 | `device_open` | `device_open` | name, access | fd | `-errno` |
+| 83 | `kill` | `kill` | pid, sig | `0` | `-errno` |
+| 84 | `proc_list` | `proc_list` | `struct mupix_proc_info *`, max | rows | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -671,6 +673,18 @@ are a **temporary** network interface until a socket API exists
 
 **76..81 device capabilities** (`mmio_map`, `io_in`, `io_out`, `dma_create`,
 `dma_phys`, `device_open`) are specified in section 7.3.
+
+**83 `kill(pid, sig)` / 84 `proc_list(buf, max)`** are the process primitives
+behind the process server (6.10). `kill` accepts `0` (existence and
+permission probe), `9` and `15` (terminate the whole process; its waitable
+status becomes `128 + sig`); any other signal is `-EINVAL`. The caller's uid
+must equal the target process's uid, or the caller must be root
+(`-EPERM`). `pid` names a process or any of its threads; pid 1 is always
+`-EPERM` and pids `<= 0` are `-ESRCH` (the process-group forms do not
+exist). `proc_list` returns one row per thread
+(`{int pid; int tid; uint32_t uid; uint32_t state; char comm[16];}`, 32
+bytes), capped at 128 rows; the destination must be writable for the full
+capped request.
 
 #### Timekeeping semantics
 
@@ -1136,6 +1150,54 @@ uses it, unmaps it and closes its copy.
 * The server cannot learn the shared object's size (7) and trusts the
   declared lengths, like the filesystem server. There is no request tag:
   clients sharing the endpoint must not run concurrently.
+
+### 6.10 Process server protocol
+
+**EXPERIMENTAL.** Implemented by `user/procsrv` (server), `user/proctest`
+(test client) and `user/ps` / `user/kill` (clients); the public header is
+`libc/include/proc_ipc.h` and the client library is `libc/src/procclient.c`.
+
+The process server moves process *management policy* to ring 3 while the
+kernel keeps the primitives (`kill` 83, `proc_list` 84; fork/exec/wait/clone
+stay kernel primitives of their own). The shell starts it like the other
+servers and keeps the client end at the fixed descriptor
+`PROC_IPC_SERVER_FD` (10), inherited by every program. `ps` uses it when it
+is there and falls back to the kernel's `ps` syscall otherwise; `kill` falls
+back to the `kill` syscall.
+
+Messages are the ordinary four endpoint words (6.2); `send` carries the
+client's shared page as one capability for `PROCLIST` and `recv` takes the
+reply. `call`/`reply` are not used because `call` cannot transfer a
+capability.
+
+| Direction | Words |
+|-----------|-------|
+| request | `{op, arg0, arg1, arg2}` + capability |
+| reply | `{status, value0, value1, 0}` |
+
+| `op` | `arg0` | `arg1` | page | reply |
+|------|--------|--------|------|-------|
+| `PROC_OP_LIST` (1) | capacity | - | array out | `value0` = rows |
+| `PROC_OP_INFO` (2) | pid | - | - | `value0` = state, `value1` = uid |
+| `PROC_OP_KILL` (3) | pid | signal | - | - |
+
+* `PROCLIST` fills the shared page with an array of `mupix_proc_info_t`
+  (one row per thread, the same layout as `proc_list`). The capacity is
+  capped at 128 (`PROC_IPC_MAX_ENTRIES`); the server cannot learn the
+  object's size, so it trusts the declared capacity like the filesystem
+  server.
+* `PROCINFO` reports the first row matching the pid or one of its threads.
+* `status` is 0 or a negative errno (Linux numbers): `-ESRCH`, `-EPERM`,
+  `-EINVAL`.
+* The server runs with the credentials it was started with (root in a
+  normal boot), so it acts as a trusted policy process: the kernel's
+  permission check applies to the server, not to the client that asked it.
+  Passing client credentials through IPC is not part of this ABI yet; a
+  program that needs its own uid checked calls the kernel primitive
+  directly.
+* `ps` prints the same table as the kernel `ps` syscall except the CPU
+  column, which is `-` through the server: `mupix_proc_info_t` carries no
+  CPU field.
 
 ---
 
@@ -1744,6 +1806,10 @@ may change at any time.
   device naming (`virtio-net`, `virtio-net1`, ...) the server selects from.
   The server is a ring-3 network stack, not yet a replaceable system
   service; the kernel's `net_*` syscalls stay the fallback.
+* The process-server protocol (6.10), its fixed client descriptor
+  (`PROC_IPC_SERVER_FD` = 10), and the `kill`/`proc_list` syscalls 83/84:
+  the operation set, the shared-page row layout and the `128 + sig` exit
+  status of a killed process. They will grow with a real signal layer.
 
 ### 12.3 UNSPECIFIED
 

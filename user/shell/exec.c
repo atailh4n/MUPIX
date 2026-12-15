@@ -413,6 +413,7 @@ static int b_help(int argc, char **argv)
     (void)argv;
     out_str("Builtins: cd pwd export unset exit help version echo true false\n");
     out_str("          mkdir rm touch clear reboot shutdown\n");
+    out_str("Programs: ps kill ls cat id ed install dmesg mem ...\n");
     out_str("Programs are found through PATH (default \"/\").\n");
     out_str("Operators: | > >> < && || ;  and $(...) substitution.\n");
     return 0;

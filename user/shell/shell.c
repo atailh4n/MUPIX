@@ -15,6 +15,7 @@
 #include <block_ipc.h>
 #include <fs_ipc.h>
 #include <net_ipc.h>
+#include <proc_ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -598,8 +599,118 @@ static int start_net_server(void)
     return 0;
 }
 
-static const char *build_prompt(char *buf, int cap)
+/*
+ * Process-server startup.
+ *
+ * Same shape again: ps and kill talk to procsrv over an endpoint kept at
+ * PROC_IPC_SERVER_FD (10).  The server is policy (it calls the kernel's
+ * kill/proc_list primitives for its clients); the primitives stay
+ * available, so ps and kill fall back to them when fd 10 is not served.
+ *
+ * READINESS: procsrv writes 'R' once its endpoint loop starts.  The shell
+ * installs fd 10 only after that, so no client sends into an unserved
+ * endpoint.
+ *
+ * RECURSION GUARD: a nested shell inherits fd 10, so an already-open
+ * descriptor means a process server is reachable and a second one would
+ * only be dead weight.
+ */
+static const char *procsrv_path(void)
 {
+    return sizeof(void *) == 4 ? "procsrv" : "/procsrv";
+}
+
+static int start_process_server(void)
+{
+    struct mupix_stat st;
+    int ep, srv, pid;
+    int fail_pipe[2] = { -1, -1 };
+    int ready_pipe[2] = { -1, -1 };
+    char arg[16];
+    char ready_arg[16];
+    char *args[4];
+    char b;
+    int execed;
+
+    if (fcntl(PROC_IPC_SERVER_FD, F_GETFL, 0) >= 0)
+        return 0; /* already served, or the descriptor is in use */
+    if (stat(procsrv_path(), &st) < 0)
+        return -1;
+
+    ep = endpoint_create();
+    if (ep < 0)
+        return -1;
+    srv = dup(ep);
+    if (srv < 0 || pipe2(fail_pipe, 0) < 0 || pipe2(ready_pipe, 0) < 0) {
+        if (fail_pipe[0] >= 0) {
+            close(fail_pipe[0]);
+            close(fail_pipe[1]);
+        }
+        if (ready_pipe[0] >= 0) {
+            close(ready_pipe[0]);
+            close(ready_pipe[1]);
+        }
+        if (srv >= 0)
+            close(srv);
+        close(ep);
+        return -1;
+    }
+    fcntl(fail_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    pid = fork();
+    if (pid == 0) {
+        close(fail_pipe[0]);
+        close(ready_pipe[0]);
+        close(ep); /* the client end stays with the shell */
+        itoa(srv, arg);
+        itoa(ready_pipe[1], ready_arg);
+        args[0] = (char *)"procsrv";
+        args[1] = arg;
+        args[2] = ready_arg;
+        args[3] = 0;
+        execve(procsrv_path(), args, 0);
+        write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
+        exit(127);
+    }
+    close(fail_pipe[1]);
+    close(ready_pipe[1]);
+    close(srv);
+    if (pid < 0) {
+        close(fail_pipe[0]);
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+
+    { /* Bounded by the child's exec: EOF means it succeeded. */
+        execed = read(fail_pipe[0], &b, 1) <= 0;
+    }
+    close(fail_pipe[0]);
+
+    if (!execed) {
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+
+    /* The endpoint must be served before a client can use fd 10. */
+    if (wait_server_ready(ready_pipe[0]) < 0) {
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+    close(ready_pipe[0]);
+
+    if (dup2(ep, PROC_IPC_SERVER_FD) < 0) {
+        close(ep);
+        return -1;
+    }
+    if (ep != PROC_IPC_SERVER_FD)
+        close(ep);
+    return 0;
+}
+
+static const char *build_prompt(char *buf, int cap){
     char cwd[512];
     const char *prefix = "mupix:";
     const char *suffix = "$ ";
@@ -663,6 +774,7 @@ int main(int argc, char *argv[])
     if (start_block_server() == 0)
         start_fs_server();
     start_net_server();
+    start_process_server();
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");
