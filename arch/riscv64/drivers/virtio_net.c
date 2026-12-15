@@ -292,6 +292,41 @@ static void put_ip(uint32_t ip)
 /* Probe / init                                                        */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Device-object names for the network windows, in discovery order:
+ * /devices/virtio-net, /devices/virtio-net1, ...  The first window is the
+ * one the kernel driver itself uses; the others exist for ring-3 network
+ * servers (user/netsrv), which prefer the second so the kernel stack keeps
+ * working in the same boot.
+ */
+static const char *const vnet_device_names[] = {
+    "virtio-net", "virtio-net1", "virtio-net2", "virtio-net3"
+};
+static unsigned vnet_device_name_next;
+
+/* Publish one net window; returns 0 when it got a name. */
+static int vnet_publish(uint64_t base, uint64_t size, uint32_t irq)
+{
+    device_desc_t desc;
+
+    if (vnet_device_name_next >=
+        sizeof(vnet_device_names) / sizeof(vnet_device_names[0]))
+        return -1;
+
+    desc.name = vnet_device_names[vnet_device_name_next];
+    desc.kind = DEVICE_KIND_NET;
+    desc.mmio_base = (phys_addr_t)base;
+    desc.mmio_size = (size_t)size;
+    desc.io_base = 0;
+    desc.io_size = 0;
+    desc.irq = irq;
+
+    if (device_register(&desc) != 0)
+        return -1;
+    vnet_device_name_next++;
+    return 0;
+}
+
 int virtio_net_probe(void)
 {
     memset(&vnet, 0, sizeof(vnet));
@@ -303,26 +338,22 @@ int virtio_net_probe(void)
         vnet.pci_probed = true;
 
         /* Publish the device's MMIO BAR as /devices/virtio-net. */
-        {
-            device_desc_t desc = {
-                .name = "virtio-net",
-                .kind = DEVICE_KIND_NET,
-                .mmio_base = (phys_addr_t)vnet.pci.mmio_phys,
-                .mmio_size = (size_t)vnet.pci.mmio_size,
-                .irq = vnet.pci.irq_line,
-            };
-
-            (void)device_register(&desc);
-        }
+        (void)vnet_publish((uint64_t)vnet.pci.mmio_phys,
+                           (uint64_t)vnet.pci.mmio_size, vnet.pci.irq_line);
         return 0;
     }
     return -1;
 }
 
-/* Find the first virtio-mmio slot holding a network device. */
+/*
+ * Scan every virtio-mmio slot: publish each network window (the kernel
+ * driver takes the first, ring-3 servers the rest) and point vnet.mmio at
+ * the first one.  Returns 0 when at least one net device exists.
+ */
 static int vnet_find_mmio(void)
 {
     uint32_t soc, node, len, addr_cells, size_cells;
+    int found = 0;
 
     fdt_cells(&addr_cells, &size_cells);
     if (fdt_find_path("/soc", &soc) != 0)
@@ -351,24 +382,13 @@ static int vnet_find_mmio(void)
                 continue;
             if (probe.device_id != VIRTIO_ID_NET)
                 continue;
-            vnet.mmio = probe;
-
-            /* Publish the virtio-mmio window as /devices/virtio-net
-             * (fails harmlessly if the PCI transport already did). */
-            {
-                device_desc_t desc = {
-                    .name = "virtio-net",
-                    .kind = DEVICE_KIND_NET,
-                    .mmio_base = (phys_addr_t)base,
-                    .mmio_size = (size_t)size,
-                };
-
-                (void)device_register(&desc);
-            }
-            return 0;
+            if (!found)
+                vnet.mmio = probe;
+            (void)vnet_publish(base, size, 0);
+            found = 1;
         }
     }
-    return -1;
+    return found ? 0 : -1;
 }
 
 static void vnet_read_mac(uint8_t mac[NET_MAC_LEN])
@@ -402,9 +422,15 @@ int virtio_net_init(uint32_t ip, uint32_t netmask, uint32_t gateway)
     uint8_t mac[NET_MAC_LEN];
     int rc;
 
+    /*
+     * Publish every virtio-mmio net window even when the kernel itself
+     * drives a PCI NIC: the extra windows are for ring-3 network servers.
+     */
+    const int have_mmio = vnet_find_mmio() == 0;
+
     if (!vnet.pci_probed)
     {
-        if (vnet_find_mmio() != 0)
+        if (!have_mmio)
         {
             console_puts("[--] net: no network device\n");
             return 0;

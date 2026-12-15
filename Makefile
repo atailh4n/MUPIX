@@ -295,7 +295,8 @@ LIBC_USER_OBJS = \
 	libc/src/device.o \
 	libc/src/display.o \
 	libc/src/blockclient.o \
-	libc/src/fsclient.o
+	libc/src/fsclient.o \
+	libc/src/netclient.o
 
 # Userspace programs (source-relative).  dispsrv is the display server,
 # term its demo client; both link the shared displib objects below.
@@ -305,11 +306,17 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/thtest/thtest user/futextest/futextest user/ping/ping \
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
 	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
-	user/fssrv/fssrv user/fstest/fstest
+	user/fssrv/fssrv user/fstest/fstest user/netsrv/netsrv \
+	user/nettest/nettest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
 BUILD_OBJS = $(addprefix $(BARCH)/, $(OBJS))
+
+# The network server compiles the real kernel network stack into user
+# space (see the rules below): the same sources the kernel links.
+NETSRV_NET_SRCS = net ethernet arp ipv4 icmp udp tcp dns
+NETSRV_NET_OBJS = $(addprefix $(BARCH)/user/netsrv/netstack_,$(addsuffix .o,$(NETSRV_NET_SRCS)))
 
 # On i386 the user libc objects are the same objects the kernel links
 # (ILP32, no ABI split).  riscv64 builds the userland as lp64d while the
@@ -349,6 +356,7 @@ BUILD_OBJS += $(R64_INITRD_OBJ)
 endif
 
 DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
+	$(NETSRV_NET_OBJS:.o=.d) \
 	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
 	$(BARCH)/user/ping/ping.d \
 	$(BARCH)/user/blksrv/ata.d $(BARCH)/user/blksrv/virtio_blk.d \
@@ -374,7 +382,7 @@ MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kern
 PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
 	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
-	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1
+	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1 netsrv:0.1 nettest:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -705,6 +713,34 @@ $(BARCH)/user/fstest/fstest: $(BARCH)/user/fstest/fstest.o $(BUILD_LIBC) $(USER_
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+# The network server runs the real generic network stack (kernel/net/*.c)
+# in ring 3.  Those sources are arch-free C; -Ikernel/include makes
+# <kernel/net.h> reachable next to the in-tree libc.  The stack's clock and
+# randomness hooks are provided by netsrv.c.
+$(BARCH)/user/netsrv/netstack_%.o: kernel/net/%.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/netsrv/netsrv.o: user/netsrv/netsrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
+
+# The stack defines net_ping()/net_ticks(), which the libc's temporary net_*
+# syscall wrappers also define: the server links everything except
+# libc/src/net.o (it talks to the NIC, not to the kernel network syscalls).
+$(BARCH)/user/netsrv/netsrv: $(BARCH)/user/netsrv/netsrv.o $(NETSRV_NET_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(filter-out %/libc/src/net.o,$(BUILD_LIBC)) \
+		$(BARCH)/user/netsrv/netsrv.o $(NETSRV_NET_OBJS)
+
+$(BARCH)/user/nettest/nettest.o: user/nettest/nettest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/nettest/nettest: $(BARCH)/user/nettest/nettest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # crt0 assembly
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
 	@mkdir -p $(dir $@)
@@ -832,6 +868,14 @@ blocktest:
 fstest:
 	@./scripts/run_fstest.sh $(ARCH)
 
+# Network-server round trip under QEMU (netsrv + nettest + a host HTTP
+# server; see the script for the per-arch setup).
+nettest:
+	@./scripts/run_nettest.sh $(ARCH)
+
+# Convenience alias: `make clean build` is the documented fresh build.
+build: all
+
 test-build: all
 	@echo "Build test passed"
 
@@ -890,4 +934,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest check sdk sdk-examples musl musl-run
+.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest check sdk sdk-examples musl musl-run

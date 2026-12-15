@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.16** (see `sdk/VERSION`)
+**ABI version: 0.17** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -1063,6 +1063,80 @@ The kernel-side "remote fs" object is not implemented; switching the
 kernel's `/disk` mount (or any kernel path) onto this server is a
 follow-up. The user-space stack is complete on its own.
 
+### 6.9 Network server protocol
+
+**EXPERIMENTAL.** Implemented by `user/netsrv` (server), `user/nettest`
+(test client) and the public headers `libc/include/net_ipc.h` /
+`libc/include/netclient.h`; the client library is `libc/src/netclient.c`.
+
+The network server runs the IPv4 stack in ring 3:
+
+* `user/netsrv` owns a virtio-net device capability (7.3), implements the
+  virtio-net transport over the mapped MMIO window, and links the real
+  generic stack (the `kernel/net` sources: Ethernet, ARP, IPv4, ICMP, UDP,
+  TCP, DNS) unchanged. The server process provides the stack's clock, tick
+  and randomness hooks.
+* It serves socket-like operations over one endpoint. The shell starts it
+  like the block and filesystem servers and keeps the client end at the
+  fixed descriptor `NET_IPC_SERVER_FD` (9), inherited by every program.
+* On riscv64 the kernel publishes every virtio-mmio network window as
+  `/devices/virtio-net`, `virtio-net1`, ... and the server prefers the second
+  one, so the kernel's own stack (and the `ping` command) keeps working in
+  the same boot. With a single NIC the server takes it, and the kernel
+  stack loses that device.
+* i386 cannot drive its virtio-pci network device from ring 3: the virtio
+  capability list lives in PCI configuration space (ports 0xCF8/0xCFC) and
+  user space has no PCI configuration authority, only the mapped MMIO BAR.
+  The server prints a message and exits cleanly; the kernel network stack
+  remains the fallback.
+
+Messages are the ordinary four endpoint words (6.2); `send` carries the
+client's shared page as one capability and `recv` takes the reply.
+`call`/`reply` are not used because `call` cannot transfer a capability.
+
+| Direction | Words |
+|-----------|-------|
+| request | `{op, arg0, arg1, arg2}` + capability |
+| reply | `{status, value0, value1, 0}` |
+
+The capability is one shared page (`NET_IPC_BUF_SIZE` = 4096) that the
+client allocates once (`shm_create`), maps and reuses. Data starts at
+offset 0; the sender address of `RECVFROM` is written as a `net_addr_t` at
+`NET_IPC_ADDR_OFFSET` (2048), after the datagram. The server maps the page,
+uses it, unmaps it and closes its copy.
+
+| `op` | `arg0` | `arg1` | `arg2` | page in | page out / `value0` |
+|------|--------|--------|--------|---------|---------------------|
+| `NET_OP_SOCKET` (1) | domain | type | - | - | `value0` = server fd |
+| `NET_OP_BIND` (2) | fd | port | - | - | - |
+| `NET_OP_CONNECT` (3) | fd | ip | port | - | - |
+| `NET_OP_SEND` (4) | fd | length | - | data | `value0` = bytes sent |
+| `NET_OP_RECV` (5) | fd | max length | - | data | `value0` = bytes |
+| `NET_OP_SENDTO` (6) | ip | port | length | data | - |
+| `NET_OP_RECVFROM` (7) | fd | max length | - | data | `value0` = bytes, `value1` = sender ip |
+| `NET_OP_CLOSE` (8) | fd | - | - | - | - |
+| `NET_OP_RESOLVE` (9) | name length | - | - | name | `value0` = ip |
+| `NET_OP_PING` (10) | ip | sequence | - | - | `value0` = RTT ns |
+
+* `domain` is `NET_AF_INET` (2); `type` is `NET_SOCK_STREAM` (1) or
+  `NET_SOCK_DGRAM` (2). The returned fds index the server's socket table
+  (8 entries), not the caller's descriptor table.
+* `ip` values are host-order 32-bit IPv4 addresses, as everywhere in this
+  ABI. `RESOLVE`'s name must be NUL-terminated and its length includes the
+  NUL.
+* The stack has ONE TCP connection: `CONNECT` on a second stream socket
+  fails with `-EBUSY` until the first is closed. `BIND` on a stream socket
+  is a no-op (the stack picks an ephemeral local port); on a datagram
+  socket it registers the port used by `RECVFROM`.
+* `RECV` returns 0 on an orderly close. `RECVFROM` requires a bound socket
+  and waits (bounded, 10 s) for one datagram.
+* `status` is 0 or a negative errno (Linux numbers): `-ENODEV`, `-EINVAL`,
+  `-EBADF`, `-EMFILE`, `-EBUSY`, `-EADDRINUSE`, `-ENOTCONN`,
+  `-ETIMEDOUT`, `-ECONNREFUSED`, `-ECONNRESET`.
+* The server cannot learn the shared object's size (7) and trusts the
+  declared lengths, like the filesystem server. There is no request tag:
+  clients sharing the endpoint must not run concurrently.
+
 ---
 
 ## 7. Shared memory
@@ -1664,6 +1738,12 @@ may change at any time.
   buffer convention, the 32-entry server file table and the operation
   set. The server is a demo of a ring-3 filesystem stack, not yet a
   replaceable system service.
+* The network-server protocol (6.9) and its fixed client descriptor
+  (`NET_IPC_SERVER_FD` = 9): the operation set, the shared-page layouts,
+  the 8-entry server socket table, the single TCP connection and the
+  device naming (`virtio-net`, `virtio-net1`, ...) the server selects from.
+  The server is a ring-3 network stack, not yet a replaceable system
+  service; the kernel's `net_*` syscalls stay the fallback.
 
 ### 12.3 UNSPECIFIED
 
@@ -1786,3 +1866,5 @@ so the staging directory contains exactly those public headers. Arch headers
 | mounts | `kernel/main.c` |
 | platform flags | `arch/i386/make.config`, `arch/riscv64/make.config` |
 | network stack (Ethernet/ARP/IPv4/ICMP/UDP/TCP/DNS) | `kernel/include/kernel/net.h`, `kernel/net/*.c` |
+| network server protocol | `libc/include/net_ipc.h`, `libc/include/netclient.h`, `user/netsrv/`, `user/nettest/` |
+| network client library | `libc/include/netclient.h`, `libc/src/netclient.c` |

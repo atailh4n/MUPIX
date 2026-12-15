@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <block_ipc.h>
 #include <fs_ipc.h>
+#include <net_ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -420,6 +421,92 @@ static int start_fs_server(void)
     return 0;
 }
 
+/*
+ * Network-server startup.
+ *
+ * Same fork/exec shape, with one difference: the server decides whether it
+ * can serve at all (i386 cannot drive virtio-pci from ring 3, and a boot
+ * without a NIC has nothing to serve), so the parent waits for a one-byte
+ * readiness handshake on a pipe before installing the client end at
+ * NET_IPC_SERVER_FD (9).  The server writes 'R' when it is ready and just
+ * exits otherwise: EOF tells the shell to keep fd 9 closed and leave the
+ * kernel stack as the fallback.  A CLOEXEC pipe could not report this -
+ * it closes on exec, before the server has decided anything.
+ */
+static const char *netsrv_path(void)
+{
+    return sizeof(void *) == 4 ? "netsrv" : "/netsrv";
+}
+
+static int start_net_server(void)
+{
+    struct mupix_stat st;
+    int ep, srv, pid;
+    int ready_pipe[2] = { -1, -1 };
+    char ep_arg[16];
+    char ready_arg[16];
+    char status = 0;
+    char *args[4];
+    int n;
+
+    if (fcntl(NET_IPC_SERVER_FD, F_GETFL, 0) >= 0)
+        return 0; /* already served, or the descriptor is in use */
+    if (stat(netsrv_path(), &st) < 0)
+        return -1;
+
+    ep = endpoint_create();
+    if (ep < 0)
+        return -1;
+    srv = dup(ep);
+    if (srv < 0 || pipe2(ready_pipe, 0) < 0) {
+        if (ready_pipe[0] >= 0) {
+            close(ready_pipe[0]);
+            close(ready_pipe[1]);
+        }
+        if (srv >= 0)
+            close(srv);
+        close(ep);
+        return -1;
+    }
+
+    pid = fork();
+    if (pid == 0) {
+        close(ready_pipe[0]);
+        close(ep); /* the client end stays with the shell */
+        itoa(srv, ep_arg);
+        itoa(ready_pipe[1], ready_arg);
+        args[0] = (char *)"netsrv";
+        args[1] = ep_arg;
+        args[2] = ready_arg;
+        args[3] = 0;
+        execve(netsrv_path(), args, 0);
+        exit(127);
+    }
+    close(ready_pipe[1]);
+    close(srv);
+    if (pid < 0) {
+        close(ready_pipe[0]);
+        close(ep);
+        return -1;
+    }
+
+    /* Bounded by the server's decision: 'R', or EOF when it exited. */
+    n = read(ready_pipe[0], &status, 1);
+    close(ready_pipe[0]);
+
+    if (n != 1 || status != 'R') {
+        close(ep);
+        return -1;
+    }
+    if (dup2(ep, NET_IPC_SERVER_FD) < 0) {
+        close(ep);
+        return -1;
+    }
+    if (ep != NET_IPC_SERVER_FD)
+        close(ep);
+    return 0;
+}
+
 static const char *build_prompt(char *buf, int cap)
 {
     char cwd[512];
@@ -484,6 +571,7 @@ int main(int argc, char *argv[])
      * block server to mount its volume, so it starts only after one. */
     if (start_block_server() == 0)
         start_fs_server();
+    start_net_server();
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

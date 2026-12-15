@@ -65,6 +65,7 @@ int *__errno_location(void);
 #define ELOOP   40
 #define ENOTSUP 95
 
+#define EADDRINUSE 98
 #define ECONNRESET 104
 #define ENOTCONN 107
 #define ETIMEDOUT 110
