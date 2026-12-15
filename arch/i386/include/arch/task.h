@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <arch/gdt.h>
+#include <kernel/fb_console.h>
 
 /*
  * Context switch entry point (arch/i386/boot/switch.asm).
@@ -34,6 +35,11 @@ void arch_fpu_exec(struct sched_task *t);
  * loops).  i386 needs STI before HLT or a masked interrupt cannot wake it. */
 static inline void arch_idle_wait(void)
 {
+    /*
+     * Flush a pending partial line (a prompt without a newline) to the
+     * framebuffer before sleeping, exactly like riscv64 does before wfi.
+     */
+    fb_console_flush();
     __asm__ volatile("sti; hlt");
 }
 

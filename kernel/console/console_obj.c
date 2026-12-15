@@ -1,4 +1,5 @@
 #include <kernel/console.h>
+#include <kernel/fb_console.h>
 
 #include <kernel/errno.h>
 #include <kernel/object.h>
@@ -66,6 +67,12 @@ int console_input_read(void *buf, size_t len, size_t *done)
             *done = 1;
             return 0;
         }
+        /*
+         * About to wait for the next key: push any pending partial line
+         * (the prompt, the last echoed character) to the framebuffer.
+         * Complete lines flush on their own; a no-op without a display.
+         */
+        fb_console_flush();
         task_yield();
     }
 }
