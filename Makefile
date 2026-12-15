@@ -135,6 +135,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/console.o \
 	arch/riscv64/kernel/time.o \
 	arch/riscv64/kernel/percpu.o \
+	arch/riscv64/kernel/smp.o \
 	arch/riscv64/kernel/switch.o \
 	arch/riscv64/kernel/task.o \
 	arch/riscv64/kernel/user.o \

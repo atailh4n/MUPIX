@@ -345,13 +345,41 @@ static void check_direct_map(void)
 
 static void switch_root(void)
 {
-    uint64_t satp = SATP_SV39 | (root_pa >> 12);
+    uint64_t satp = paging_satp();
 
     asm volatile("csrw satp, %0" : : "r"(satp) : "memory");
     tlb_flush();
 }
 
-void paging_init(uint64_t dtb_va)
+/*
+ * Identity-map the boot region in the final root.
+ *
+ * A hart started through SBI HSM enters the boot stub with paging off and
+ * writes satp itself.  The fetch immediately after that write is still at
+ * the stub's identity address, so that address must be translated by the
+ * new root or the hart faults on its own next instruction.  Only the boot
+ * region is mapped (R+X, kernel-only); it is reserved in the PMM and holds
+ * no live kernel data after boot.
+ */
+static void map_boot_trampoline(uint64_t boot_phys_base)
+{
+    uint64_t pa;
+
+    if (boot_phys_base == 0)
+        return;
+
+    for (pa = boot_phys_base & ~(PAGE_SIZE - 1); pa < kernel_phys_base;
+         pa += PAGE_SIZE)
+        map_page(pa, pa, PTE_R | PTE_X);
+
+    console_puts("[paging] AP trampoline identity-mapped ");
+    console_puthex(boot_phys_base);
+    console_puts(" - ");
+    console_puthex(kernel_phys_base);
+    console_putc('\n');
+}
+
+void paging_init(uint64_t dtb_va, uint64_t boot_phys_base)
 {
     uint64_t ram_base = 0, ram_size = 0;
     uint64_t dtb_pa = dtb_va - DIRECT_MAP_BASE;
@@ -393,6 +421,7 @@ void paging_init(uint64_t dtb_va)
 
     map_kernel();
     map_devices();
+    map_boot_trampoline(boot_phys_base);
 
     check_direct_map();
 
@@ -431,6 +460,11 @@ void paging_lock_down(void)
 uint64_t paging_root_pa(void)
 {
     return root_pa;
+}
+
+uint64_t paging_satp(void)
+{
+    return SATP_SV39 | (root_pa >> 12);
 }
 
 phys_addr_t paging_current_dir_phys(void)

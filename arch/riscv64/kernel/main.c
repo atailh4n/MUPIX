@@ -8,6 +8,7 @@
 #include <arch/pci.h>
 #include <arch/percpu.h>
 #include <arch/sbi.h>
+#include <arch/smp.h>
 #include <arch/timer.h>
 #include <arch/trap.h>
 #include <arch/user.h>
@@ -30,11 +31,23 @@
 #include <kernel/stack_chk.h>
 #include <string.h>
 
-/* Hart that reached riscv64_main; secondary harts are parked in head.S. */
+/* Hart that reached riscv64_main (the cold boot hart, not necessarily 0). */
 uint64_t boot_hartid;
 
 /* Physical load address of the kernel image (see paging.h). */
 uint64_t kernel_phys_base;
+
+/*
+ * Boot-stub hand-off addresses (see boot/head.S).  The higher half cannot
+ * take a PC-relative reference to the identity-linked boot region, so the
+ * stub passes these in registers:
+ *   ap_boot_params_pa - AP parameter table, written here through the
+ *                        direct map and read by the AP stub with paging
+ *                        off;
+ *   ap_stub_pa         - physical entry point for SBI HSM hart_start.
+ */
+uint64_t ap_boot_params_pa;
+uint64_t ap_stub_pa;
 
 /* Physical address of the device tree, handed over by OpenSBI. */
 static uint64_t boot_dtb_pa;
@@ -354,10 +367,17 @@ static void higher_half_main(void)
     console_putdec64(sizeof(size_t));
     console_putc('\n');
 
-    trap_init();
+    /*
+     * tp = &cpus[0].  The boot hart is CPU index 0 by choice; the mapping
+     * from hart ids (the boot hart is not necessarily hart 0, nor is it
+     * necessarily the first /cpus child) is the explicit table built
+     * here, never hartid == index.
+     */
+    smp_hart_map_init(boot_hartid);
 
-    /* tp = &cpus[0] (the boot hart is CPU index 0). */
-    percpu_init((uint32_t)boot_hartid);
+    /* stvec is per-hart and indexes a stub table by CPU index, so tp
+     * must be installed first. */
+    trap_init();
 
     /* The final Sv39 root is already active (paging_init ran earlier). */
     this_cpu()->page_dir = (uint64_t *)phys_to_virt(paging_root_pa());
@@ -495,6 +515,15 @@ static void higher_half_main(void)
      */
     random_init();
 
+    /*
+     * Bring up the secondary harts now: the heap, the PMM, the scheduler
+     * (with this hart's idle task) and the per-hart timer are ready, and
+     * the stack-protector canary above is installed, so AP code can use
+     * it.  Each AP only initializes itself and enters sched_ap_start();
+     * global init stays here on the boot hart.
+     */
+    smp_init();
+
     boot_info_t info = {
         .memmap = NULL, /* pmm_init() already consumed it above */
         .disk = block_first(),
@@ -527,13 +556,20 @@ static void enter_higher_half(void)
  * The C entry reached from head.S.  It runs before rdtime is known to be
  * usable, so it is compiled without the stack protector: the guard is
  * still zero here (see higher_half_main).
+ *
+ * a3-a5 are the boot-stub hand-off addresses (see boot/head.S and the
+ * globals above); they are consumed before paging_init() drops the
+ * bootstrap identity map.
  */
 __attribute__((no_stack_protector))
-void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
+void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base,
+                  uint64_t boot_base, uint64_t ap_params, uint64_t ap_stub)
 {
     boot_hartid = hartid;
     boot_dtb_pa = dtb;
     kernel_phys_base = phys_base;
+    ap_boot_params_pa = ap_params;
+    ap_stub_pa = ap_stub;
 
     console_init();
     console_puts("MUPIX riscv64 (OpenSBI) hart ");
@@ -552,8 +588,9 @@ void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base)
         sbi_shutdown();
     }
 
-    /* Build the final Sv39 tables and switch to them. */
-    paging_init(dtb_va);
+    /* Build the final Sv39 tables and switch to them.  The boot region
+     * stays identity-mapped for the AP trampoline. */
+    paging_init(dtb_va, boot_base);
 
     /* The final root is active: continue in the higher half. */
     enter_higher_half();

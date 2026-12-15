@@ -21,6 +21,12 @@
 
 static uint64_t timebase = 10000000;
 static int time_available = -1;
+/*
+ * Timer events, shared by every hart's interrupt: this is a count of
+ * interrupts, not wall time (with N harts it advances N times per tick
+ * period).  Timekeeping anchors on rdtime (time_note_tick_counter), and
+ * the scheduler charges tasks per hart; this mirrors i386 SMP.
+ */
 static uint64_t ticks;
 
 volatile int timer_probe_active;
@@ -75,6 +81,12 @@ static void timer_arm(void)
     sbi_set_timer(read_time() + timebase / TIMER_HZ);
 }
 
+void timer_hart_start(void)
+{
+    timer_arm();
+    asm volatile("csrs sie, %0" : : "r"(1ULL << 5) : "memory");     /* STIE */
+}
+
 void timer_enable(void)
 {
     int i;
@@ -91,14 +103,13 @@ void timer_enable(void)
         sbi_shutdown();
     }
 
-    timer_arm();
-    asm volatile("csrs sie, %0" : : "r"(1ULL << 5) : "memory");     /* STIE */
+    timer_hart_start();
     asm volatile("csrs sstatus, %0" : : "r"(1ULL << 1) : "memory"); /* SIE  */
 }
 
 void timer_tick(void)
 {
-    ticks++;
+    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
     /* Anchor the monotonic clock's sub-tick fraction to this instant. */
     time_note_tick_counter();
 
@@ -121,5 +132,5 @@ uint64_t timer_frequency(void)
 
 uint64_t timer_ticks(void)
 {
-    return ticks;
+    return __atomic_load_n(&ticks, __ATOMIC_RELAXED);
 }

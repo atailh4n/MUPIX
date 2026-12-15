@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <arch/console.h>
+#include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <arch/trap.h>
 #include <arch/timer.h>
@@ -9,13 +10,19 @@
 #include <kernel/syscall.h>
 #include <kernel/task.h>
 
-extern void trap_entry(void);
-extern uint64_t boot_hartid;
+extern uint64_t trap_entry_table[];
 
 void trap_init(void)
 {
-    /* Direct mode: the low two bits of stvec are zero. */
-    asm volatile("csrw stvec, %0" : : "r"((uint64_t)trap_entry) : "memory");
+    /*
+     * Direct mode (the low two bits of stvec are zero).  Each hart gets
+     * its own stub: the stub carries the CPU index that a trap from
+     * U-mode needs to restore tp (see trap_entry.S).
+     */
+    asm volatile("csrw stvec, %0"
+                 :
+                 : "r"(trap_entry_table[this_cpu()->index])
+                 : "memory");
 }
 
 static const char *exception_name(uint64_t code)
@@ -42,7 +49,7 @@ static const char *exception_name(uint64_t code)
 static void print_trap(struct trap_frame *f)
 {
     console_puts("[trap] hart ");
-    console_putdec64(boot_hartid);
+    console_putdec64(this_cpu()->hartid);
     console_puts(", from ");
     /* sstatus.SPP: 1 = trapped from S-mode, 0 = from U-mode. */
     console_puts((f->sstatus & SSTATUS_SPP) ? "S-mode" : "U-mode");

@@ -68,6 +68,22 @@ int sbi_hart_start(unsigned long hartid, unsigned long start_addr,
                    unsigned long opaque)
 {
     struct sbi_ret ret =
-        sbi_call(SBI_EXT_HSM, 0, hartid, start_addr, opaque, 0, 0, 0);
+        sbi_call(SBI_EXT_HSM, SBI_HSM_HART_START, hartid, start_addr, opaque,
+                 0, 0, 0);
     return ret.error == 0 ? 0 : -1;
+}
+
+long sbi_probe_extension(long ext)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_BASE, SBI_BASE_PROBE_EXT, (unsigned long)ext, 0, 0, 0,
+                 0, 0);
+    return (long)ret.value;
+}
+
+long sbi_hart_get_status(unsigned long hartid)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_HSM, SBI_HSM_HART_GET_STATUS, hartid, 0, 0, 0, 0, 0);
+    return ret.error == 0 ? (long)ret.value : (long)ret.error;
 }

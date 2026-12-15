@@ -25,6 +25,18 @@
 /* Debug console functions. */
 #define SBI_DBCN_WRITE_BYTE 2
 
+/* Hart State Management (HSM) functions and states. */
+#define SBI_HSM_HART_START      0
+#define SBI_HSM_HART_GET_STATUS 2
+
+#define SBI_HSM_STATE_STARTED         0
+#define SBI_HSM_STATE_STOPPED         1
+#define SBI_HSM_STATE_START_PENDING   2
+#define SBI_HSM_STATE_STOP_PENDING    3
+#define SBI_HSM_STATE_SUSPENDED       4
+#define SBI_HSM_STATE_SUSPEND_PENDING 5
+#define SBI_HSM_STATE_RESUME_PENDING  6
+
 /* System reset types. */
 #define SBI_SRST_TYPE_SHUTDOWN    0
 #define SBI_SRST_TYPE_COLD_REBOOT 1
@@ -74,9 +86,22 @@ int sbi_console_getchar(void);
 /* System control */
 void sbi_shutdown(void);
 
-/* Helpers for later bring-up stages (unused today). */
+/* Timer, hart bring-up and extension probing. */
 int sbi_set_timer(uint64_t stime_value);
 int sbi_hart_start(unsigned long hartid, unsigned long start_addr,
                    unsigned long opaque);
+
+/*
+ * sbi_probe_extension - Value of an extension, 0 when it is not available.
+ *
+ * The SBI base extension returns the extension id (or a version) in a1.
+ */
+long sbi_probe_extension(long ext);
+
+/*
+ * sbi_hart_get_status - HSM state of @hartid (SBI_HSM_STATE_*), or a
+ * negative error code (-2 = invalid hart id, -3 = invalid state...).
+ */
+long sbi_hart_get_status(unsigned long hartid);
 
 #endif /* __ARCH_RISCV64_SBI_H */

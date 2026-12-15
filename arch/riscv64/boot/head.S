@@ -1,3 +1,5 @@
+#include <arch/smp.h>
+
 /*
  * MUPIX riscv64 entry point.
  *
@@ -20,11 +22,12 @@
  * direct-map hop gives us a working translation to run the final switch
  * from.
  *
- * Secondary harts must be parked before touching the stack or .bss:
- * they share the same initial state as the boot hart and would
- * otherwise corrupt the boot hart's stack.  They keep running with
- * satp = 0 (paging is per hart), so the boot hart's mappings do not
- * affect them.  (Bringing them up is R3.)
+ * Cold-boot secondary harts (if the firmware hands them the payload at
+ * all) must be parked before touching the stack or .bss: they share the
+ * same initial state as the boot hart and would otherwise corrupt its
+ * stack.  They keep running with satp = 0 (paging is per hart), so the
+ * boot hart's mappings do not affect them.  They are brought up later
+ * through SBI HSM (ap_entry_stub below), not from here.
  */
 
     .section .text.boot
@@ -111,11 +114,17 @@ _start:
     sfence.vma
 
     /*
-     * Enter the kernel through the direct-map alias of its first
-     * instruction.  a2 carries the physical load address of the kernel
-     * image: a PC-relative reference from higher-half code to a 0x802...
-     * symbol would not fit in a 32-bit relocation.
+     * Boot hand-off values the higher half cannot compute for itself
+     * (it cannot take a PC-relative reference to this identity-linked
+     * region):
+     *   a3 = physical base of the boot region   (for the AP trampoline map)
+     *   a4 = AP boot parameter table            (written by the BSP)
+     *   a5 = AP entry stub                     (HSM start address)
+     *   a2 = physical load address of the kernel image
      */
+    la      a3, _start
+    la      a4, ap_boot_params
+    la      a5, ap_entry_stub
     la      a2, __boot_end
     li      t0, 0xFFFFFFC000000000
     add     t0, t0, a2
@@ -124,6 +133,57 @@ _start:
 .Lpark:
     wfi
     j       .Lpark
+
+/*
+ * ap_entry_stub - secondary-hart entry, reached through SBI HSM
+ * hart_start(hartid, ap_entry_stub, 0).
+ *
+ * The hart is in S-mode with paging OFF (satp = 0), interrupts off,
+ * a0 = hartid and a1 = opaque (unused).  Registers only until satp is
+ * loaded: every address touched here is a physical one.
+ *
+ * Sequence:
+ *   1. bounds-check the hart id against the parameter table,
+ *   2. read {satp, stack top, C entry} for this hart from .boot.data,
+ *   3. write satp and flush the TLB (and the instruction cache),
+ *   4. from now on the hart executes at this same identity address, which
+ *      paging_init() maps in the kernel root for exactly this hand-off,
+ *   5. switch to the kernel stack and jump to the higher-half C entry.
+ *
+ * Nothing is shared between harts: each one reads its own table slot.
+ */
+    .balign 4
+    .globl ap_entry_stub
+ap_entry_stub:
+    li      t0, AP_PARAM_HARTS
+    bgeu    a0, t0, .Lap_park
+
+    /* t1 = &ap_boot_params[hartid] (32-byte stride, AP_PARAM_SHIFT). */
+    slli    t1, a0, AP_PARAM_SHIFT
+    la      t0, ap_boot_params
+    add     t1, t0, t1
+
+    ld      t0, AP_PARAM_SATP(t1)
+    ld      a2, AP_PARAM_STACK_TOP(t1)   /* higher-half VA */
+    ld      a3, AP_PARAM_ENTRY(t1)       /* higher-half VA */
+
+    /*
+     * The next fetch after this write still happens at the identity
+     * address above: the final root keeps the boot region mapped so the
+     * switch can complete.  sfence.vma drops stale translations;
+     * fence.i makes the new instruction stream visible.
+     */
+    csrw    satp, t0
+    sfence.vma
+    fence.i
+
+    mv      sp, a2
+    andi    sp, sp, -16
+    jr      a3
+
+.Lap_park:
+    wfi
+    j       .Lap_park
 
     /*
      * Kernel entry, first executed through the direct-map alias.
@@ -145,8 +205,8 @@ higher_half_entry:
     la      sp, kernel_stack_top
     andi    sp, sp, -16
 
-    /* riscv64_main(hartid, dtb, kernel physical base): a0/a1/a2 pass
-     * through unchanged. */
+    /* riscv64_main(hartid, dtb, kernel physical base, boot base,
+     * AP parameter table, AP stub): a0-a5 pass through unchanged. */
     call    riscv64_main
 
 .Lhang:
@@ -166,6 +226,16 @@ boot_stack_top:
     .balign 4096
 boot_root:
     .space 4096
+
+    /*
+     * AP boot parameter table, one 32-byte slot per hart id (see
+     * arch/smp.h).  The BSP fills it through the direct map just before
+     * SBI HSM hart_start; the stub reads it with paging off.
+     */
+    .balign 32
+    .globl ap_boot_params
+ap_boot_params:
+    .space AP_PARAM_HARTS * AP_PARAM_STRIDE
 
     .section .bss
     .balign 16

@@ -40,9 +40,15 @@ extern uint64_t kernel_phys_base;
  * the bootstrap identity map.  dtb_va is the direct-map address of the
  * device tree, used to read /memory and the device ranges.
  *
+ * boot_phys_base is the physical address of the identity-linked boot
+ * stub (head.S).  The boot region [boot_phys_base, kernel_phys_base) is
+ * kept identity-mapped in the final root: a secondary hart started
+ * through SBI HSM runs there with paging off and must still fetch the
+ * instruction right after it writes satp (see boot/head.S).
+ *
  * Must be called from the higher half with the bootstrap tables active.
  */
-void paging_init(uint64_t dtb_va);
+void paging_init(uint64_t dtb_va, uint64_t boot_phys_base);
 
 /*
  * Called once the kernel runs from the higher half: clears execute
@@ -71,6 +77,14 @@ void paging_map_mmio(uint64_t phys, uint64_t len);
 
 /* Physical address of the active root table. */
 uint64_t paging_root_pa(void);
+
+/*
+ * paging_satp - satp value selecting the kernel root (Sv39, ASID 0).
+ *
+ * Used by the boot hart to hand the kernel address space to secondary
+ * harts started through SBI HSM.
+ */
+uint64_t paging_satp(void);
 
 /* Physical address of the active root table for this CPU (0 for none). */
 phys_addr_t paging_current_dir_phys(void);

@@ -19,6 +19,15 @@ extern volatile int timer_probe_active;
 void timer_init(uint64_t timebase_freq);
 void timer_enable(void);
 
+/*
+ * timer_hart_start - Arm this hart's timer and unmask STIE
+ *
+ * The per-hart half of timer_enable(), used by the AP entry: each hart has
+ * its own mtimecmp behind SBI, so every hart must arm its own timer.  The
+ * caller still enables sstatus.SIE.
+ */
+void timer_hart_start(void);
+
 /* Called from the trap handler on an S-mode timer interrupt. */
 void timer_tick(void);
 

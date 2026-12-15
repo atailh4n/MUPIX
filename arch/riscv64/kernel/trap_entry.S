@@ -3,10 +3,20 @@
 /*
  * Supervisor trap entry / exit.
  *
- * stvec is programmed in direct mode (low two bits zero), so this must
- * be 4-byte aligned.  Every GPR except x0 is saved, then the four CSRs,
- * then C runs with a pointer to the frame.  sret restores sepc and
+ * stvec is programmed in direct mode (low two bits zero), so the stubs
+ * must be 4-byte aligned.  Every GPR except x0 is saved, then the four
+ * CSRs, then C runs with a pointer to the frame.  sret restores sepc and
  * sstatus from the frame.
+ *
+ * Per-hart entry stubs
+ * --------------------
+ * tp is the per-CPU pointer in S-mode, but U-mode owns tp (the user
+ * thread pointer / TLS).  A trap from U therefore has to restore the
+ * kernel tp before any C code reads this_cpu().  At that moment no GPR is
+ * free yet, so the hart identity cannot come from a register: stvec is
+ * per-hart, and trap_entry_table gives each hart its own stub whose
+ * instruction stream carries that hart's CPU index.  The stub builds the
+ * frame first, and only then loads tp from cpu_by_index[index].
  *
  * sscratch invariant
  * ------------------
@@ -29,23 +39,22 @@
  * that pointer and the user t0 is safe in sscratch.  From S, sscratch is
  * zero, so t0 becomes zero and the swap is undone immediately -- no GPR
  * value is ever lost.  SPP is still what the C handler uses (it is saved
- * in the frame) to decide user vs kernel semantics.
+ * in the frame) to decide user vs. kernel semantics.
  *
  * The frame is 16-byte aligned: kernel stack tops are 16-byte aligned
  * and TF_SIZE is a multiple of 16.
- *
- * tp is the per-CPU pointer in S-mode (arch/percpu.h).  U-mode owns tp,
- * so a U trap saves it in the frame and reloads the boot hart's CPU
- * descriptor.  Only one hart runs the kernel in this bring-up (the
- * secondaries are parked in head.S), so &cpus[0] is the running CPU.
  */
 
-    .section .text
-    .globl trap_entry
+/*
+ * One hart's entry point.  The U-mode prologue differs per hart only in
+ * the final two instructions that reload tp; everything else is shared
+ * with the S-mode path and the restore code.
+ */
+.macro TRAP_ENTRY_STUB n
     .balign 4
-trap_entry:
+trap_entry_\n:
     csrrw   t0, sscratch, t0
-    bnez    t0, .Lfrom_u
+    bnez    t0, .Lfrom_u_\n
 
     /* ---- from S-mode: undo the probe swap, t0 is intact ---- */
     csrrw   t0, sscratch, t0
@@ -56,7 +65,7 @@ trap_entry:
     sd      t0, TF_SP(sp)
     j       .Lsave
 
-.Lfrom_u:
+.Lfrom_u_\n:
     /*
      * t0 = kernel stack pointer, sscratch = user t0, sp = user sp.
      * Park the user sp just below the stack top (the slot is reused for
@@ -72,7 +81,18 @@ trap_entry:
     csrr    t0, sscratch            /* user t0 */
     sd      t0, TF_T0(sp)
     csrw    sscratch, zero         /* canonical while in S-mode */
-    la      tp, cpus               /* kernel tp = &cpus[0] */
+
+    /* tp is free now: load this hart's descriptor (cpu_by_index[n]). */
+    la      tp, cpu_by_index + (\n * 8)
+    ld      tp, 0(tp)
+
+    j       .Lsave
+.endm
+
+    .section .text
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    TRAP_ENTRY_STUB \n
+    .endr
 
 .Lsave:
     sd      x1, TF_RA(sp)
@@ -218,6 +238,20 @@ trap_entry:
     addi    sp, sp, TF_SIZE
     sret
 
+    /*
+     * Per-hart entry points, indexed by CPU index.  Each hart's stvec is
+     * set to its own stub (trap_init / ap_entry); the table is what makes
+     * the index available to the stub.
+     */
+    .section .rodata
+    .balign 8
+    .globl trap_entry_table
+trap_entry_table:
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7
+    .dword trap_entry_\n
+    .endr
+
+    .section .text
 /*
  * arch_enter_user(entry, user_sp, kernel_sp)
  *
