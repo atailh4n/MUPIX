@@ -62,8 +62,14 @@ void fb_console_clear(void);
 void fb_console_set_flush_hook(void (*flush)(uint32_t x, uint32_t y,
                                             uint32_t w, uint32_t h));
 
-/* Hand the accumulated damage to the hook, if any.  Never blocks on a
- * console lock: it is also called from the idle loop. */
+/*
+ * Hand the accumulated damage to the hook, if any.
+ *
+ * Safe to call from any context (it is also called from the idle loop and
+ * the input path, which do not hold the generic console lock): the
+ * console's own irqsave lock serializes the damage state, the cursor and
+ * the hook with concurrent drawing.
+ */
 void fb_console_flush(void);
 
 /* Columns and rows of the current text grid (0 when inactive). */

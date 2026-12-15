@@ -1,6 +1,8 @@
 #include <kernel/fb_console.h>
 #include <kernel/fb.h>
 
+#include <arch/spinlock.h>
+
 /*
  * Framebuffer text console (see kernel/fb_console.h).
  *
@@ -9,11 +11,16 @@
  * size.  Scrolling is the driver's fb_scroll(), which shifts whole pixel
  * lines and therefore keeps the pitch intact.
  *
- * The console is a pure output sink: it never blocks, never reads input
- * and holds no lock of its own.  The generic console (kernel/console/
- * console.c) already serializes every call with its spinlock, so the
- * framebuffer path runs under that lock exactly like the VGA text path.
+ * The console is a pure output sink: it never blocks and never reads
+ * input.  The generic console (kernel/console/console.c) serializes
+ * complete-line writes with its own spinlock, but fb_console_flush() is
+ * also called from the input path and the idle loops, which do NOT hold
+ * that lock.  The damage rectangle and the cursor are therefore protected
+ * by the console's own lock: drawing, scrolling and handing the damage to
+ * the flush hook are one atomic step, so a concurrent flush can never
+ * clear damage that was added while its (slow) GPU transfer was in flight.
  */
+static spinlock_t fb_lock = SPINLOCK_INIT;
 
 static bool active;
 static uint32_t cols;
@@ -35,10 +42,14 @@ static uint32_t dirty_x0, dirty_y0, dirty_x1, dirty_y1;
 void fb_console_set_flush_hook(void (*flush)(uint32_t x, uint32_t y,
                                             uint32_t w, uint32_t h))
 {
+    uint32_t flags;
+
+    spin_lock_irqsave(&fb_lock, &flags);
     flush_hook = flush;
+    spin_unlock_irqrestore(&fb_lock, flags);
 }
 
-/* Grow the dirty rectangle by one region. */
+/* Grow the dirty rectangle by one region.  Caller holds fb_lock. */
 static void damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
     if (!flush_hook || w == 0 || h == 0)
@@ -64,7 +75,13 @@ static void damage(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
         dirty_y1 = y + h;
 }
 
-void fb_console_flush(void)
+/*
+ * Hand the accumulated damage over.  Caller holds fb_lock: the hook runs
+ * while the lock is held so that a concurrent draw cannot dirty pixels
+ * that this flush has already accounted for, and so that two flushes
+ * cannot reorder their transfers.
+ */
+static void flush_locked(void)
 {
     if (!dirty)
         return;
@@ -75,26 +92,40 @@ void fb_console_flush(void)
     dirty = false;
 }
 
+void fb_console_flush(void)
+{
+    uint32_t flags;
+
+    spin_lock_irqsave(&fb_lock, &flags);
+    flush_locked();
+    spin_unlock_irqrestore(&fb_lock, flags);
+}
+
 
 bool fb_console_init(void)
 {
     const struct fb_info *fb = fb_active();
+    uint32_t flags;
 
+    spin_lock_irqsave(&fb_lock, &flags);
     active = false;
     cursor_col = 0;
     cursor_row = 0;
     cols = 0;
     rows = 0;
 
-    if (!fb)
+    if (fb)
+    {
+        cols = fb->width / FB_FONT_WIDTH;
+        rows = fb->height / FB_FONT_HEIGHT;
+        if (cols != 0 && rows != 0)
+            active = true;
+    }
+    spin_unlock_irqrestore(&fb_lock, flags);
+
+    if (!active)
         return false;
 
-    cols = fb->width / FB_FONT_WIDTH;
-    rows = fb->height / FB_FONT_HEIGHT;
-    if (cols == 0 || rows == 0)
-        return false;
-
-    active = true;
     fb_console_clear();
     return true;
 }
@@ -106,9 +137,13 @@ bool fb_console_active(void)
 
 void fb_console_detach(void)
 {
+    uint32_t flags;
+
+    spin_lock_irqsave(&fb_lock, &flags);
     active = false;
     dirty = false;
     flush_hook = NULL;
+    spin_unlock_irqrestore(&fb_lock, flags);
 }
 
 uint32_t fb_console_cols(void)
@@ -123,13 +158,21 @@ uint32_t fb_console_rows(void)
 
 void fb_console_clear(void)
 {
+    uint32_t flags;
+
+    spin_lock_irqsave(&fb_lock, &flags);
+
     if (!active)
+    {
+        spin_unlock_irqrestore(&fb_lock, flags);
         return;
+    }
 
     const struct fb_info *fb = fb_active();
     if (!fb)
     {
         active = false;
+        spin_unlock_irqrestore(&fb_lock, flags);
         return;
     }
 
@@ -137,11 +180,14 @@ void fb_console_clear(void)
     cursor_col = 0;
     cursor_row = 0;
     damage(0, 0, fb->width, fb->height);
-    fb_console_flush();
+    flush_locked();
+
+    spin_unlock_irqrestore(&fb_lock, flags);
 }
 
-/* Move to the next line, scrolling when the last one is full. */
-static void newline(void)
+/* Move to the next line, scrolling when the last one is full.  Caller
+ * holds fb_lock. */
+static void newline_locked(void)
 {
     cursor_col = 0;
 
@@ -159,10 +205,11 @@ static void newline(void)
             damage(0, 0, fb->width, fb->height);
     }
 
-    fb_console_flush();
+    flush_locked();
 }
 
-void fb_console_putc(char c)
+/* Caller holds fb_lock. */
+static void putc_locked(char c)
 {
     if (!active)
         return;
@@ -170,7 +217,7 @@ void fb_console_putc(char c)
     switch (c)
     {
     case '\n':
-        newline();
+        newline_locked();
         return;
     case '\r':
         cursor_col = 0;
@@ -191,7 +238,7 @@ void fb_console_putc(char c)
     case '\t':
         do
         {
-            fb_console_putc(' ');
+            putc_locked(' ');
         } while (cursor_col % 8 != 0);
         return;
     default:
@@ -208,7 +255,16 @@ void fb_console_putc(char c)
 
     cursor_col++;
     if (cursor_col >= cols)
-        newline();
+        newline_locked();
+}
+
+void fb_console_putc(char c)
+{
+    uint32_t flags;
+
+    spin_lock_irqsave(&fb_lock, &flags);
+    putc_locked(c);
+    spin_unlock_irqrestore(&fb_lock, flags);
 }
 
 void fb_console_puts(const char *s)
