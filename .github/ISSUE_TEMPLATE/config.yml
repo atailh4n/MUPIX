@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://mupix-docs.vercel.app
+    about: Architecture, ABI and getting-started guides
