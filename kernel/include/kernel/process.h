@@ -8,6 +8,12 @@
 #include <kernel/types.h>
 #include <kernel/vfs.h>
 
+#if defined(__i386__)
+#include <arch/gdt.h>
+#include <arch/spinlock.h>
+#include <arch/tls.h>
+#endif
+
 /*
  * Command name length (including the NUL), Linux's TASK_COMM_LEN.  The
  * name is shared by every thread of the process: a thread row in ps
@@ -86,6 +92,20 @@ typedef struct process
     uintptr_t brk_current;
     uintptr_t brk_limit;
     uintptr_t mmap_hint;
+
+#if defined(__i386__)
+    /*
+     * i386 per-process LDT (arch/i386/kernel/tls.c): entries 0..2 are the
+     * null/code/data descriptors, 3.. are TLS slots shared by the threads
+     * of this process.  ldt_lock serializes writes, ldt_tls_refs counts the
+     * threads using each TLS slot and ldt_generation changes on every
+     * modification so a CPU's cached LLDT state can be invalidated.
+     */
+    struct gdt_entry ldt[LDT_ENTRY_COUNT];
+    spinlock_t ldt_lock;
+    uint8_t ldt_tls_refs[LDT_TLS_COUNT];
+    uint32_t ldt_generation;
+#endif
 } process_t;
 
 /*

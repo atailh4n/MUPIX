@@ -187,6 +187,16 @@ typedef struct sched_task
 
     uint32_t wake_tick;
 
+#if defined(__i386__)
+    /*
+     * %gs TLS selector for this THREAD (an LDT selector, 0 = none: the
+     * user data selector is loaded instead).  The descriptors live in the
+     * process's LDT; threads of one process each use a TLS slot, and this
+     * thread holds one reference on the slot its selector names.
+     */
+    uint16_t tls_selector;
+#endif
+
     struct sched_task *next;      /* run-queue link */
 
     /*
@@ -420,8 +430,9 @@ int sched_snapshot_procs(mupix_proc_info_t *out, int max);
  * -EINVAL.
  *
  * Permission: the caller's uid must equal the target process's uid, or the
- * caller must be root.  pid 1 is always -EPERM, and pid <= 0 (the POSIX
- * process-group forms, which do not exist here) is -ESRCH.
+ * caller must be root.  PID 1 and the first user process (init) are always
+ * -EPERM, and pid <= 0 (the POSIX process-group forms, which do not exist
+ * here) is -ESRCH.
  */
 int sched_kill_process(int pid, int sig);
 

@@ -192,8 +192,22 @@ Thread-local storage is not part of the kernel ABI yet; the two ports differ:
   `.tdata`/`.tbss` inside the data `PT_LOAD`; the kernel does not
   interpret it, but a libc finds it through `AT_PHDR` and sets `tp`
   itself (musl does exactly that, see `musl/README.md`).
-* **i386**: there is no thread pointer and no TLS. `set_thread_area` with
-  per-process LDTs is future work; `errno` is a plain global until then.
+* **i386**: TLS is `%gs` through a per-process LDT. Every process owns an
+  LDT (fork copies it, the threads of one process share it) with a fixed
+  layout: entry 0 null, 1 user code, 2 user data, then 8 thread-local
+  storage slots (entries 3..10). The LDT itself is GDT entry 6, so `lldt`
+  takes selector `0x30`; LDT entry `n` is loaded with selector
+  `n<<3 | 4 | 3 = n*8 + 7` (TI=1 selects the LDT, RPL=3), so the first TLS
+  entry (3) is `0x1F`, then `0x27`, ... `0x57`. A thread's `%gs` is its TLS
+  entry's selector, or `0x23` (user data) when it has none.
+  `set_thread_area` (88) and `get_thread_area` (89) manage the entries
+  (section 3.1) using the 16-byte Linux `struct user_desc` (section 11.6).
+  The GDT's LDT descriptor is per CPU and is rewritten when a CPU switches
+  to another process; because the CPU caches segment descriptors, the
+  kernel reloads `%gs` on every return to user mode.
+  `clone(CLONE_SETTLS, ..., tls)` takes a `struct user_desc *` (what musl
+  builds on the child stack) and installs it as a fresh entry of the
+  child's LDT.
 
 ---
 
@@ -297,6 +311,8 @@ libc keeps its `< 0` tests.
 | 85 | `object_publish` | `object_publish` | fd, name | `0` | `-errno` |
 | 86 | `object_unpublish` | `object_unpublish` | name | `0` | `-errno` |
 | 87 | `service_open` | `service_open` | name, access | fd | `-errno` |
+| 88 | `set_thread_area` | `set_thread_area` | `struct user_desc *` | `0` | `-errno` |
+| 89 | `get_thread_area` | `get_thread_area` | `struct user_desc *` | `0` | `-errno` |
 
 ### 3.1 Per-syscall details
 
@@ -525,8 +541,11 @@ means the same thing here.
 * `stack` is the child's user stack pointer; the kernel stack is always
   allocated fresh, so two threads never share one.
 * `CLONE_SETTLS`: on riscv64 the child's `tp` is set to `tls` (the kernel
-  preserves the user `tp` across traps). i386 has no thread pointer and
-  ignores it.
+  preserves the user `tp` across traps). On i386 `tls` is a pointer to a
+  `struct user_desc` (section 11.6), as in Linux's i386 clone ABI -- musl
+  builds one on the child's stack -- and the kernel installs it as a fresh
+  TLS entry of the child's LDT; a null `tls` inherits the parent's `%gs`
+  entry.
 * `CLONE_PARENT_SETTID` writes the child tid to `*ptid` in the parent
   (before the child can run, so a fast-exiting child cannot clear it
   afterwards); `CLONE_CHILD_SETTID` writes it to `*ctid` when the child
@@ -685,6 +704,18 @@ names its endpoint below `/services`, a client resolves the name to its own
 descriptor. Names are 1..63 bytes without `/`; publish/unpublish are
 root-only; a name is a weak reference that disappears with its object.
 
+**88 `set_thread_area(u_info)` / 89 `get_thread_area(u_info)`** manage the
+caller's TLS descriptor (i386, section 2.4.2) and take the user pointer to a
+`struct user_desc` (11.6). `set_thread_area` installs the descriptor as a TLS
+entry of the caller's per-process LDT: `entry_number` selects the slot
+(3..10) or is `-1` to take the first free one, and the chosen number is
+written back into the structure. A thread keeps its own entry across calls;
+an entry owned by another thread is refused (`-EINVAL`), a full LDT is
+`-ESRCH`. An all-zero descriptor clears the entry. `get_thread_area` reads
+one back: `entry_number` selects it and the descriptor fields are filled in.
+Any process may manage the entries of its own LDT. riscv64 has no LDT and
+returns `-ENOSYS`.
+
 **83 `kill(pid, sig)` / 84 `proc_list(buf, max)`** are the process primitives
 behind the process server (6.10). `kill` accepts `0` (existence and
 permission probe), `9` and `15` (terminate the whole process; its waitable
@@ -734,8 +765,10 @@ capped request.
   `errno = -result` and returns `-1`; anything else is returned
   unchanged. Existing programs that test `< 0` keep working, and new
   ones can inspect `errno` (`libc/include/errno.h`).
-* `errno` is currently a plain global: per process, not per thread. A
-  thread-local errno needs TLS and is future work.
+* `errno` in the in-tree libc is currently a plain global: per process,
+  not per thread. The kernel provides the i386 `%gs` TLS mechanism
+  (section 2.4.2), but this libc does not use it yet; musl does, so its
+  `errno` is per thread.
 * An unknown syscall number prints one diagnostic line to the console and
   returns `-ENOSYS`.
 * Success values that are not `0` are documented per syscall: descriptors,
@@ -1806,6 +1839,42 @@ The same 16-byte two-int64 layout as `struct futex_timespec` (11.4) on both
 architectures. `libc/include/time.h` names them `struct timespec` and
 `struct timeval` for POSIX source compatibility; the fields are
 `tv_sec`/`tv_nsec` and `tv_sec`/`tv_usec`.
+
+### 11.6 `struct user_desc` (set/get_thread_area, i386)
+
+Defined in `kernel/include/kernel/tls.h` and mirrored in
+`libc/include/unistd.h`. It is Linux's 16-byte i386 layout
+(`asm/ldt.h`), bitfield packing included:
+
+```c
+struct user_desc {
+    unsigned int entry_number;
+    unsigned int base_addr;
+    unsigned int limit;
+    unsigned int seg_32bit : 1;      /* bit 0  of the flags word */
+    unsigned int contents : 2;       /* bits 1-2 */
+    unsigned int read_exec_only : 1; /* bit 3 */
+    unsigned int limit_in_pages : 1; /* bit 4 */
+    unsigned int seg_not_present : 1;/* bit 5 */
+    unsigned int useable : 1;        /* bit 6 */
+};
+```
+
+| Field | Offset | Size |
+|-------|--------|------|
+| `entry_number` | 0 | 4 |
+| `base_addr` | 4 | 4 |
+| `limit` | 8 | 4 |
+| flags (the six bitfields) | 12 | 4 |
+| **total** | | **16** (alignment 4) |
+
+Little-endian bitfield packing: `seg_32bit` is the least significant bit of
+the word at offset 12. musl's i386 `__set_thread_area` builds
+`{entry_number = -1, base_addr = thread pointer, limit = 0xfffff,
+seg_32bit = 1, limit_in_pages = 1, useable = 1}` (flags `0x51`). The kernel
+encodes it like Linux's `fill_ldt`: a data descriptor with DPL 3, present
+unless `seg_not_present`, `read_exec_only` clearing the write bit,
+`contents` selecting data/code, and `limit_in_pages` setting G.
 
 Other kernel structures (task descriptors, inodes, object headers) are
 internal and are **not** part of the ABI. Their layout is EXPERIMENTAL and

@@ -1,20 +1,32 @@
 #!/bin/sh
-# musl/build.sh - build musl for riscv64 MUPIX and the example programs.
+# musl/build.sh - build musl for MUPIX and the example programs.
+#
+# Two ports share this script, one per MUPIX architecture:
+#
+#   riscv64  static musl for RV64GC (lp64d); the thread pointer is tp,
+#            which the kernel preserves across traps (user-managed)
+#   i386     static musl for i386; TLS is %gs through a per-process LDT,
+#            installed with set_thread_area (syscalls 88/89)
 #
 # Layout (everything generated lives under build/):
-#   build/tools/musl      musl 1.2.5 checkout (fetched on demand, patched)
-#   build/musl-rv64       objects, examples, the MUPIXFS image and a kernel
-#                         built against it
+#   build/tools/musl          musl 1.2.5 checkout (fetched on demand,
+#                             patched; shared by both ports, reconfigured
+#                             when the architecture changes)
+#   build/musl-rv64           riscv64 objects, examples, initrd and kernel
+#   build/musl-i386           i386    objects, examples, initrd and kernel
 #
-# Usage: ./musl/build.sh [--run]
-#   (no option)  build libc.a, crt files and musl/examples/* into
-#                build/musl-rv64/bin
+# Usage: ./musl/build.sh [--arch=riscv64|i386] [--run]
+#   --arch=...   target architecture (default riscv64, the original port)
+#   (no --run)   build libc.a, the crt files and musl/examples/* into
+#                build/musl-<arch>/bin
 #   --run        also build a kernel whose initrd carries the examples and
 #                start it in QEMU
 #
-# Nothing outside build/ is written: the Makefile target is
-#   musl:     ./musl/build.sh
-#   musl-run: ./musl/build.sh --run
+# Nothing outside build/ is written.  The Makefile targets are:
+#   musl:          ./musl/build.sh                    (riscv64)
+#   musl-run:      ./musl/build.sh --run              (riscv64)
+#   musl-i386:     ./musl/build.sh --arch=i386
+#   musl-run-i386: ./musl/build.sh --arch=i386 --run
 
 set -eu
 
@@ -28,23 +40,56 @@ MUSL_SRC=${MUSL_SRC:-$ROOT/build/tools/musl}
 LLVM_TAG=llvmorg-23.1.6
 LLVM_REPO=https://github.com/llvm/llvm-project
 LLVM_SRC=$ROOT/build/tools/llvm-project
-OUT=$ROOT/build/musl-rv64
-REL_OUT=build/musl-rv64
-BIN=$OUT/bin
 PATCH_DIR=$ROOT/musl/patches
 MAP=$ROOT/musl/syscalls.mupix
 
-CC_TARGET="clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
-CFLAGS_TARGET="--target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
+ARCH=riscv64
+RUN=0
+for arg in "$@"; do
+    case "$arg" in
+        --arch=*) ARCH=${arg#--arch=} ;;
+        --run) RUN=1 ;;
+        -h|--help)
+            sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0 ;;
+        *)
+            echo "usage: $0 [--arch=riscv64|i386] [--run]" >&2
+            exit 2 ;;
+    esac
+done
+
 EXAMPLES="hello printf fileio pthreads clocktime"
 
-RUN=0
-case "${1:-}" in
-    --run) RUN=1 ;;
-    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    "") ;;
-    *) echo "usage: $0 [--run]" >&2; exit 2 ;;
+case "$ARCH" in
+riscv64)
+    OUT=$ROOT/build/musl-rv64
+    REL_OUT=build/musl-rv64
+    ARCH_INC=arch/riscv64
+    CFLAGS_TARGET="--target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d"
+    CC_TARGET="clang $CFLAGS_TARGET"
+    CONFIGURE_TARGET=riscv64-unknown-elf
+    LDEMU=elf64lriscv
+    LDSCRIPT=user/user64.ld
+    BUILTINS=riscv
+    ;;
+i386)
+    OUT=$ROOT/build/musl-i386
+    REL_OUT=build/musl-i386
+    ARCH_INC=arch/i386
+    CFLAGS_TARGET="--target=i386-unknown-elf"
+    CC_TARGET="clang $CFLAGS_TARGET"
+    CONFIGURE_TARGET=i386-unknown-elf
+    LDEMU=elf_i386
+    LDSCRIPT=user/user.ld
+    BUILTINS=i386
+    ;;
+*)
+    echo "unsupported architecture: $ARCH (use riscv64 or i386)" >&2
+    exit 2
+    ;;
 esac
+
+BIN=$OUT/bin
 
 log() { printf '==> %s\n' "$*"; }
 
@@ -62,20 +107,20 @@ fetch_musl() {
 }
 
 # ---------------------------------------------------------------------
-# 2. configure (once per configuration)
+# 2. configure (once per architecture; the tree is shared)
 # ---------------------------------------------------------------------
-CONFIGURE_CMD="CC=\"$CC_TARGET\" AR=llvm-ar RANLIB=llvm-ranlib ./configure --target=riscv64-unknown-elf --disable-shared"
+CONFIGURE_CMD="CC=\"$CC_TARGET\" AR=llvm-ar RANLIB=llvm-ranlib ./configure --target=$CONFIGURE_TARGET --disable-shared"
 configure_musl() {
     stamp=$OUT/.configure
     if [ -f "$MUSL_SRC/config.mak" ] && [ -f "$stamp" ] &&
        [ "$(cat "$stamp")" = "$CONFIGURE_CMD" ]; then
         return
     fi
-    log "configuring musl for riscv64 (static, clang/lld)"
+    log "configuring musl for $ARCH (static, clang/lld)"
     mkdir -p "$OUT"
     ( cd "$MUSL_SRC" &&
       CC="$CC_TARGET" AR=llvm-ar RANLIB=llvm-ranlib \
-        ./configure --target=riscv64-unknown-elf --disable-shared >/dev/null )
+        ./configure --target="$CONFIGURE_TARGET" --disable-shared >/dev/null )
     printf '%s\n' "$CONFIGURE_CMD" > "$stamp"
     # A fresh configuration invalidates the objects.
     rm -f "$OUT/.patches"
@@ -146,19 +191,10 @@ build_musl() {
 }
 
 # ---------------------------------------------------------------------
-# 5b. compiler runtime (quad-precision soft float)
+# 5b. compiler runtime
 # ---------------------------------------------------------------------
-# musl's printf does its float formatting in `long double`, which is
-# binary128 on riscv64, so clang emits calls to __addtf3, __multf3,
-# __divtf3, ... -- the compiler runtime.  The installed clang has no
-# riscv64 builtins archive, so build just the needed functions from the
-# compiler-rt sources (fetched into build/tools, never vendored).
-# compiler-rt/lib/builtins is sparse-checked-out from a pinned LLVM tag.
-BUILTINS_SRCS="addtf3.c subtf3.c multf3.c divtf3.c comparetf2.c \
-    extenddftf2.c extendsftf2.c trunctfdf2.c trunctfsf2.c \
-    fixtfsi.c fixtfdi.c fixunstfsi.c floatsitf.c floatditf.c \
-    floatunsitf.c fp_mode.c"
-
+# Fetched into build/tools, never vendored: compiler-rt/lib/builtins is
+# sparse-checked-out from a pinned LLVM tag.
 fetch_llvm() {
     if [ -d "$LLVM_SRC/compiler-rt/lib/builtins" ]; then
         return
@@ -171,6 +207,19 @@ fetch_llvm() {
     git -C "$LLVM_SRC" sparse-checkout set compiler-rt/lib/builtins
 }
 
+# riscv64: musl's printf formats floats through binary128 long double,
+# which lowers to __addtf3/... and clang ships no riscv64 builtins here.
+BUILTINS_SRCS_riscv="addtf3.c subtf3.c multf3.c divtf3.c comparetf2.c \
+    extenddftf2.c extendsftf2.c trunctfdf2.c trunctfsf2.c \
+    fixtfsi.c fixtfdi.c fixunstfsi.c floatsitf.c floatditf.c \
+    floatunsitf.c fp_mode.c"
+# i386: 64-bit integer division and shifts lower to compiler-rt calls and
+# the installed clang has no i386 builtins archive either.
+BUILTINS_SRCS_i386="udivdi3.c umoddi3.c divdi3.c moddi3.c udivmoddi4.c \
+    muldi3.c ashldi3.c ashrdi3.c lshrdi3.c"
+
+eval "BUILTINS_SRCS=\$BUILTINS_SRCS_$BUILTINS"
+
 build_builtins() {
     B=$LLVM_SRC/compiler-rt/lib/builtins
     stamp=$OUT/.builtins
@@ -178,7 +227,7 @@ build_builtins() {
        [ "$(cat "$stamp")" = "$BUILTINS_SRCS" ]; then
         return
     fi
-    log "building the riscv64 compiler runtime (quad soft-float)"
+    log "building the $ARCH compiler runtime"
     mkdir -p "$OUT/builtins"
     rm -f "$OUT/builtins"/*.o "$OUT/libbuiltins.a"
     for s in $BUILTINS_SRCS; do
@@ -195,7 +244,7 @@ build_builtins() {
 # ---------------------------------------------------------------------
 build_examples() {
     M=$MUSL_SRC
-    inc="-I$M/arch/riscv64 -I$M/arch/generic -I$M/obj/src/internal \
+    inc="-I$M/$ARCH_INC -I$M/arch/generic -I$M/obj/src/internal \
          -I$M/src/include -I$M/src/internal -I$M/obj/include -I$M/include"
 
     mkdir -p "$BIN"
@@ -205,7 +254,7 @@ build_examples() {
         clang $CFLAGS_TARGET -O2 -fno-pie $inc \
             -c musl/examples/$ex.c -o "$OUT/$ex.o"
         # shellcheck disable=SC2086
-        ld.lld -m elf64lriscv -T user/user64.ld -o "$BIN/$ex" \
+        ld.lld -m $LDEMU -T $LDSCRIPT -o "$BIN/$ex" \
             "$M/lib/crt1.o" "$M/lib/crti.o" "$OUT/$ex.o" \
             "$M/lib/libc.a" "$OUT/libbuiltins.a" "$M/lib/crtn.o"
     done
@@ -224,19 +273,32 @@ fetch_llvm
 build_builtins
 build_examples
 
-log "musl $MUSL_VERSION for riscv64 built: $BIN/{$(echo $EXAMPLES | tr ' ' ',')}"
+log "musl $MUSL_VERSION for $ARCH built: $BIN/{$(echo $EXAMPLES | tr ' ' ',')}"
 
 if [ "$RUN" = 1 ]; then
-    log "building a riscv64 kernel with the musl examples in its initrd"
     INITRD_EXTRAS=
     for ex in $EXAMPLES; do
         INITRD_EXTRAS="$INITRD_EXTRAS $BIN/$ex"
     done
-    make -C "$ROOT" ARCH=riscv64 BUILD_DIR=$REL_OUT \
-        R64_EXTRA_INITRD="$INITRD_EXTRAS" \
-        "$REL_OUT/riscv64/kernel.bin"
 
-    log "starting QEMU (Ctrl-A x quits)"
-    exec qemu-system-riscv64 -M virt -m 128M -nographic \
-        -kernel "$OUT/riscv64/kernel.bin"
+    if [ "$ARCH" = "riscv64" ]; then
+        log "building a riscv64 kernel with the musl examples in its initrd"
+        make -C "$ROOT" ARCH=riscv64 BUILD_DIR=$REL_OUT \
+            R64_EXTRA_INITRD="$INITRD_EXTRAS" \
+            "$REL_OUT/riscv64/kernel.bin"
+
+        log "starting QEMU (Ctrl-A x quits)"
+        exec qemu-system-riscv64 -M virt -m 128M -nographic \
+            -kernel "$OUT/riscv64/kernel.bin"
+    else
+        log "building an i386 kernel with the musl examples in its initrd"
+        make -C "$ROOT" ARCH=i386 BUILD_DIR=$REL_OUT \
+            I386_EXTRA_INITRD="$INITRD_EXTRAS" \
+            "$REL_OUT/i386/kernel.bin" "$REL_OUT/i386/mupixfs.img"
+
+        log "starting QEMU (Ctrl-A x quits)"
+        exec qemu-system-i386 -kernel "$OUT/i386/kernel.bin" \
+            -initrd "$OUT/i386/mupixfs.img" -serial stdio -display none \
+            -no-reboot
+    fi
 fi

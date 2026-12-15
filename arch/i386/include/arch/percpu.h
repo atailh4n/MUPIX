@@ -51,6 +51,15 @@ struct cpu
     uint32_t *page_dir;
     phys_addr_t page_dir_phys;
 
+    /*
+     * LDT currently loaded in this CPU's LDTR, with the generation of the
+     * process LDT at load time (arch/i386/kernel/tls.c).  A mismatch means
+     * GDT entry 6 and LDTR must be refreshed before returning to user
+     * mode.  Zero-initialized: no process pointer is ever 0.
+     */
+    struct process *ldt_proc;
+    uint32_t ldt_generation;
+
     /* ---- per-CPU scheduler state (kernel/mm/sched.c) ---- */
     struct sched_task *current;   /* running right now */
     struct sched_task *idle;      /* always-runnable task, never queued */

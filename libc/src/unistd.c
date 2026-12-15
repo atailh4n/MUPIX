@@ -274,6 +274,22 @@ int getrandom(void *buf, size_t len)
     return syscall(37, (uintptr_t)buf, (uintptr_t)len, 0);
 }
 
+/*
+ * Thread-local storage descriptors (i386 LDT, sdk/ABI.md): set installs a
+ * TLS entry (%gs), get reads one back.  entry_number == -1 asks the kernel
+ * for the first free entry and the chosen number is written back into the
+ * structure.
+ */
+int set_thread_area(struct user_desc *u_info)
+{
+    return syscall(88, (uintptr_t)u_info, 0, 0);
+}
+
+int get_thread_area(struct user_desc *u_info)
+{
+    return syscall(89, (uintptr_t)u_info, 0, 0);
+}
+
 int lseek(int fd, int offset, int whence)
 {
     return syscall(42, (uintptr_t)fd, (uintptr_t)offset, (uintptr_t)whence);

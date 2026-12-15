@@ -282,7 +282,8 @@
  *        sig 0 checks existence and permission only.  sig 9/15 terminate
  *        the whole process; its waitable status becomes 128+sig.  The
  *        caller's uid must match the target's, or the caller is root.
- *        pid 1 is always -EPERM; other unsupported signals are -EINVAL.
+ *        pid 1 and init are always -EPERM; other unsupported signals are
+ *        -EINVAL.
  *   84 proc_list(struct mupix_proc_info *buf, int max) -> count or -errno
  *        One row per THREAD (see kernel/sched.h).  The buffer is
  *        validated, the request capped at PROC_LIST_MAX, the snapshot
@@ -313,6 +314,19 @@
 #define SYS_OBJECT_PUBLISH   85
 #define SYS_OBJECT_UNPUBLISH 86
 #define SYS_SERVICE_OPEN     87
+
+/*
+ * Thread-local storage descriptors (i386, arch/i386/kernel/tls.c):
+ *   88 set_thread_area(struct user_desc *u_info)  -> 0 or -errno
+ *   89 get_thread_area(struct user_desc *u_info)  -> 0 or -errno
+ *
+ * The descriptor layout is kernel/tls.h (Linux's asm/ldt.h, 16 bytes).
+ * set_thread_area installs a TLS entry in the caller's per-process LDT;
+ * entry_number == -1 allocates the first free one and the chosen number
+ * is written back.  riscv64 has no LDT and returns -ENOSYS.
+ */
+#define SYS_SET_THREAD_AREA 88
+#define SYS_GET_THREAD_AREA 89
 
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)
@@ -365,5 +379,14 @@ void arch_syscall_shutdown(void);
  * -ENODEV instead of spinning forever).
  */
 int arch_syscall_getchar(void);
+
+/*
+ * Thread-local storage descriptors (i386 only, syscalls 88/89): @u_info is
+ * the user pointer to a struct user_desc (kernel/tls.h).  The i386
+ * implementation lives in arch/i386/kernel/tls.c; an architecture without
+ * an LDT returns -ENOSYS.
+ */
+int arch_syscall_set_thread_area(uintptr_t u_info);
+int arch_syscall_get_thread_area(uintptr_t u_info);
 
 #endif /* KERNEL_SYSCALL_H */

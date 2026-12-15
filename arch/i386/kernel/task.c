@@ -25,6 +25,7 @@
 #include <kernel/errno.h>
 #include <kernel/syscall.h>
 #include <arch/paging.h>
+#include <arch/tls.h>
 
 /*
  * execve argument limits (i386).  They bound the copy out of the old
@@ -94,7 +95,7 @@ struct object_handle_table *task_handle_table(void)
  * task_create - Create a new kernel-mode task
  * @entry: Function to start execution at
  */
-void task_create(void (*entry)(void))
+uint32_t task_create(void (*entry)(void))
 {
     sched_task_t *new_task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
     if (!new_task)
@@ -105,6 +106,7 @@ void task_create(void (*entry)(void))
     if (!stack_mem)
         panic("TASK: out of memory for kernel stack");
     new_task->pid = sched_alloc_pid();
+    const uint32_t pid = new_task->pid;
     /* Kernel tasks run as root with no address space of their own. */
     new_task->proc = process_create(new_task->pid);
     if (!new_task->proc)
@@ -126,6 +128,7 @@ void task_create(void (*entry)(void))
     new_task->entry = entry;
 
     sched_add_task(new_task);
+    return pid;
 }
 
 /*
@@ -149,6 +152,13 @@ struct user_entry_frame
  */
 static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
 {
+    sched_task_t *current = sched_get_current();
+
+    /* Make this process's LDT active and pick the thread's %gs. */
+    if (current && current->proc)
+        arch_ldt_activate(current->proc);
+    const uint16_t gs_sel = arch_tls_selector(current);
+
     const struct user_entry_frame frame = {
         .edi = r->edi,
         .esi = r->esi,
@@ -171,10 +181,10 @@ static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
         "mov %%ax, %%ds \n"
         "mov %%ax, %%es \n"
         "mov %%ax, %%fs \n"
-        "mov %%ax, %%gs \n"
+        "movw %1, %%gs \n"
         "popal \n"
         "iret \n"
-        : : "r"(&frame) : "memory");
+        : : "r"(&frame), "r"(gs_sel) : "memory");
     __builtin_unreachable();
 }
 
@@ -496,12 +506,16 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
      * user stack is deterministic at _start and the i386 SysV ABI's
      * 16-byte call-site expectation holds for main.
      */
+    if (current && current->proc)
+        arch_ldt_activate(current->proc);
+    const uint16_t gs_sel = arch_tls_selector(current);
+
     asm volatile(
         "mov $0x23, %%ax \n"
         "mov %%ax, %%ds  \n"
         "mov %%ax, %%es  \n"
         "mov %%ax, %%fs  \n"
-        "mov %%ax, %%gs  \n"
+        "movw %2, %%gs  \n"
         "push $0x23      \n"
         "push %1         \n"
         "pushf           \n"
@@ -511,7 +525,7 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
         "push $0x1B      \n"
         "push %0         \n"
         "iret            \n"
-        : : "r"(entry_point), "r"(user_esp) : "eax");
+        : : "r"(entry_point), "r"(user_esp), "r"(gs_sel) : "eax");
 }
 /**
  * task_clone - clone(2) core (see kernel/include/kernel/task.h)
@@ -520,7 +534,9 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
  * @stack:       child user stack pointer, 0 = inherit
  * @ptid:        parent-side tid output (CLONE_PARENT_SETTID)
  * @ctid:        child-side tid word (CLONE_CHILD_SETTID/CLEARTID)
- * @tls:         thread pointer (CLONE_SETTLS; i386 has no TLS, ignored)
+ * @tls:         CLONE_SETTLS argument: on i386 a pointer to a struct
+ *               user_desc (the Linux clone ABI, what musl passes), on
+ *               riscv64 the thread pointer itself
  *
  * With CLONE_THREAD the child is a new thread of the caller's process: it
  * shares the address space, handle table, cwd and credentials (the process
@@ -539,8 +555,6 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
     uint8_t *stack_mem;
     uint32_t tid;
     const int is_thread = (flags & CLONE_THREAD) != 0;
-
-    (void)tls; /* i386 has no thread pointer (no TLS yet) */
 
     if (!parent || !parent->proc || !parent_regs)
         return -1;
@@ -606,6 +620,38 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
             kfree(child);
             return -1;
         }
+    }
+
+    /*
+     * TLS: with CLONE_SETTLS the child gets its own LDT entry (threads of
+     * one process share the LDT, so the parent's entry must not be
+     * overwritten).  Without it the child inherits the parent's %gs entry
+     * but does not own it: nothing is freed when it exits.
+     */
+    if ((flags & CLONE_SETTLS) && tls)
+    {
+        const int tls_rc = arch_clone_tls(child, parent, tls);
+
+        if (tls_rc < 0)
+        {
+            if (is_thread)
+            {
+                process_detach_thread(child->proc);
+            }
+            else
+            {
+                process_detach_thread(child->proc);
+                process_dereference(child->proc);
+            }
+            kfree(child_regs);
+            kfree(stack_mem);
+            kfree(child);
+            return tls_rc;
+        }
+    }
+    else
+    {
+        child->tls_selector = parent->tls_selector;
     }
 
     /*
@@ -791,6 +837,12 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
      */
     fd_close_cloexec();
 
+    /*
+     * exec replaces the image: its TLS entries pointed into the old
+     * address space and the new image's runtime sets up its own.
+     */
+    arch_exec_reset_tls(current);
+
     enter_user_mode(entry_point, image_end, path, kargv, argc, kenvp, envc,
                     &aux);
 
@@ -849,16 +901,12 @@ void init_wrapper(void)
 /*
  * Boot hook called by kernel_main(): spawn init on this kernel.
  *
- * The PID the spawn will use is read from the counter FIRST; the task's
- * own sched_alloc_pid() in task_create() then consumes exactly that
- * value, so init_pid() is known without task_create() returning a
- * descriptor (sys_exit() reports only init's exit).
+ * Record the PID assigned by task_create() so the kill path can protect
+ * the first user process from termination.
  */
 void arch_start_init(void)
 {
-    const uint32_t pid = sched_alloc_pid();
-
-    task_create(init_wrapper);
+    const uint32_t pid = task_create(init_wrapper);
     sched_set_init_pid(pid);
 }
 

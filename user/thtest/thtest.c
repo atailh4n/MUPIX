@@ -752,7 +752,7 @@ int main(int argc, char **argv)
 #if defined(__riscv)
     test_tls();
 #else
-    say("SKIP TLS (i386 has no thread pointer)\n");
+    say("SKIP TLS through tp (i386 uses %gs: see tlstest)\n");
 #endif
     test_fork_from_thread();
     test_cleartid();

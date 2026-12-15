@@ -3,10 +3,13 @@
  *
  * Four threads increment a shared counter under a mutex, a condition
  * variable handshake holds them until main releases them, and main joins
- * every one.  Each thread also writes a thread-local variable and returns
- * it, so the join results prove the TLS blocks are distinct.
+ * every one.  Each thread also writes a thread-local variable and sets a
+ * distinct errno value before yielding, so the join results and the
+ * errno checks prove per-thread TLS (errno lives there too).
  */
 #include <pthread.h>
+#include <sched.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -21,14 +24,29 @@ static int counter;
 static int done;
 static int release;
 
-/* One copy per thread (musl TLS, set up through tp on riscv64). */
+/* One copy per thread (musl TLS, set up through tp on riscv64 and %gs on
+ * i386). */
 static __thread int tls_value;
+
+/* Per-thread errno proof: every worker sets a distinct errno, waits until
+ * all of them did, then checks that it still reads its own value.  With a
+ * shared errno at least one thread would see somebody else's. */
+static volatile int errno_ready;
+static int errno_ok[NTHREADS];
+static int tls_ok[NTHREADS];
 
 static void *worker(void *arg)
 {
     const int id = (int)(long)arg;
 
     tls_value = id * 100 + 7;
+
+    errno = 1000 + id;
+    __sync_fetch_and_add(&errno_ready, 1);
+    while (errno_ready < NTHREADS)
+        sched_yield();
+    errno_ok[id] = (errno == 1000 + id);
+    tls_ok[id] = (tls_value == id * 100 + 7);
 
     for (int i = 0; i < INCREMENTS; i++)
     {
@@ -58,6 +76,7 @@ int main(void)
 
     /* The main thread's TLS block is its own. */
     tls_value = 999;
+    errno = 777;
 
     for (long i = 0; i < NTHREADS; i++)
     {
@@ -96,8 +115,9 @@ int main(void)
 
     for (int i = 0; i < NTHREADS; i++)
     {
-        printf("pthreads: thread %d tls = %d\n", i, tls_seen[i]);
-        if (tls_seen[i] != i * 100 + 7)
+        printf("pthreads: thread %d tls = %d errno-own = %d\n",
+               i, tls_seen[i], errno_ok[i]);
+        if (tls_seen[i] != i * 100 + 7 || !tls_ok[i] || !errno_ok[i])
             failed = 1;
         for (int j = 0; j < i; j++)
             if (tls_seen[j] == tls_seen[i])
@@ -107,6 +127,11 @@ int main(void)
     if (tls_value != 999)
     {
         printf("pthreads: main TLS was clobbered (%d)\n", tls_value);
+        failed = 1;
+    }
+    if (errno != 777)
+    {
+        printf("pthreads: main errno was clobbered (%d)\n", errno);
         failed = 1;
     }
 

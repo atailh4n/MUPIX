@@ -89,7 +89,7 @@ void task_bootstrap(void)
     task_exit(0);
 }
 
-void task_create(void (*entry)(void))
+uint32_t task_create(void (*entry)(void))
 {
     sched_task_t *task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
     uint8_t *stack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
@@ -98,6 +98,7 @@ void task_create(void (*entry)(void))
 
     memset(task, 0, sizeof(*task));
     task->pid = sched_alloc_pid();
+    const uint32_t pid = task->pid;
     task->proc = process_create(task->pid);
     if (!task->proc)
         panic("TASK: out of memory for process descriptor");
@@ -116,6 +117,7 @@ void task_create(void (*entry)(void))
 
     task->esp = prepare_switch_frame(task->kernel_stack_top);
     sched_add_task(task);
+    return pid;
 }
 
 void task_yield(void)

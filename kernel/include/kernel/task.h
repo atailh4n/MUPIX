@@ -22,7 +22,7 @@ struct object_handle_table *task_handle_table(void);
 
 void task_init(void);
 void task_bootstrap(void);
-void task_create(void (*entry)(void));
+uint32_t task_create(void (*entry)(void));
 void task_yield(void);
 void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
                      const char *path, char *const argv[], int argc,
@@ -37,7 +37,9 @@ int task_fork(struct regs *parent_regs);
  * pointer (0 = inherit the parent's), @ptid receives the child tid in the
  * parent (CLONE_PARENT_SETTID), @ctid is stored for the child
  * (CLONE_CHILD_SETTID / CLONE_CHILD_CLEARTID) and @tls becomes the child's
- * thread pointer (CLONE_SETTLS, riscv64).  Returns the child tid or -1.
+ * thread pointer (CLONE_SETTLS, riscv64) or a user_desc pointer (i386).
+ * Returns the child tid, or a negative value: -1 for a resource failure,
+ * or the arch TLS error (-EFAULT / -ESRCH) on i386.
  */
 int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
                int *ptid, int *ctid, uintptr_t tls);

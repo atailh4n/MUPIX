@@ -348,7 +348,7 @@ static intptr_t sys_clone(uintptr_t a0, uintptr_t a1, uintptr_t a2,
      * parent's saved user frame into the child. */
     ret = task_clone(current->user_regs, flags, a1, (int *)a2, (int *)a3, a4);
     if (ret < 0)
-        return -ENOMEM;
+        return ret == -1 ? -ENOMEM : ret;
     return ret;
 }
 
@@ -1720,9 +1720,10 @@ static intptr_t sys_device_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 /*
  * kill(pid, sig): signal a process (see sched_kill_process).
  *
- * The whole rule -- permission by uid (or root), pid 1 refused, sig 0 as a
- * probe, sig 9/15 killing the thread group with status 128+sig -- lives in
- * kernel/mm/sched.c, next to the task list it must touch under its lock.
+ * The whole rule -- permission by uid (or root), pid 1 and init refused,
+ * sig 0 as a probe, sig 9/15 killing the thread group with status 128+sig --
+ * lives in kernel/mm/sched.c, next to the task list it must touch under its
+ * lock.
  */
 static intptr_t sys_kill(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                         uintptr_t a3, uintptr_t a4, uintptr_t a5)
@@ -1815,6 +1816,24 @@ static intptr_t sys_service_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return service_open(name, (uint32_t)a1);
 }
 
+/*
+ * Thread-local storage descriptors (i386, kernel/tls.h): the architecture
+ * owns the LDT and validates the user_desc with the copy helpers.
+ */
+static intptr_t sys_set_thread_area(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                    uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return arch_syscall_set_thread_area(a0);
+}
+
+static intptr_t sys_get_thread_area(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                                    uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    return arch_syscall_get_thread_area(a0);
+}
+
 // Syscall table - index = syscall number
 static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_print,      // 1  - print string
@@ -1904,6 +1923,8 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_object_publish,  // 85 - name an object under /services
     sys_object_unpublish,// 86 - remove a /services name
     sys_service_open,    // 87 - open a service by name
+    sys_set_thread_area, // 88 - install a TLS descriptor (i386 LDT)
+    sys_get_thread_area, // 89 - read a TLS descriptor back
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

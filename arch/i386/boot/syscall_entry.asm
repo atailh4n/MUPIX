@@ -4,6 +4,7 @@
 
 global isr_syscall
 extern syscall_handler
+extern arch_user_return_gs
 
 isr_syscall:
     push 0          ; Dummy error code
@@ -24,6 +25,13 @@ isr_syscall:
 
     push esp        ; Pass pointer to registers to syscall_handler
     call syscall_handler
+    add esp, 4
+
+    ; set_thread_area/clone may have changed this thread's LDT entry:
+    ; activate the current process LDT and refresh the saved %gs before
+    ; it is restored (the CPU caches descriptors).
+    push esp
+    call arch_user_return_gs
     add esp, 4
 
     ; Restore registers. EAX might have been changed by syscall_handler in the regs struct on stack.

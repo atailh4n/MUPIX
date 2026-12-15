@@ -9,6 +9,7 @@
 #include <kernel/sched.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
+#include <arch/tls.h>
 
 /*
  * i386 syscall glue.
@@ -99,4 +100,18 @@ int arch_syscall_getchar(void)
 {
     /* Serial first, then the keyboard ring; 0 means "nothing yet". */
     return (int)(unsigned char)console_getc();
+}
+
+/*
+ * set_thread_area / get_thread_area (i386): the per-process LDT and the
+ * %gs TLS entries are managed in arch/i386/kernel/tls.c.
+ */
+int arch_syscall_set_thread_area(uintptr_t u_info)
+{
+    return arch_set_thread_area(u_info);
+}
+
+int arch_syscall_get_thread_area(uintptr_t u_info)
+{
+    return arch_get_thread_area(u_info);
 }

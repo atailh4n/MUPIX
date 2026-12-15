@@ -13,9 +13,10 @@
  * the kernel's kernel/include/kernel/errno.h on purpose: userland builds
  * against libc/include only and never sees a kernel header.
  *
- * errno is currently a plain global, i.e. per PROCESS, not per thread.
- * A thread-local errno (TLS) is future work; until then two threads
- * sharing errno can overwrite each other's error.
+ * errno is a plain global in this libc, i.e. per PROCESS, not per thread.
+ * The kernel now offers %gs-based TLS on i386 (set_thread_area, see
+ * sdk/ABI.md), but this libc does not build a TLS block yet; musl does,
+ * and there errno is per thread.
  */
 
 extern int errno;

@@ -52,3 +52,19 @@ int arch_syscall_getchar(void)
      */
     return (int)(unsigned char)console_getc();
 }
+
+/*
+ * Thread-local storage descriptors: riscv64 keeps its thread pointer in
+ * tp (user-owned) and has no LDT, so the i386 calls do not exist.
+ */
+int arch_syscall_set_thread_area(uintptr_t u_info)
+{
+    (void)u_info;
+    return -38; /* -ENOSYS */
+}
+
+int arch_syscall_get_thread_area(uintptr_t u_info)
+{
+    (void)u_info;
+    return -38; /* -ENOSYS */
+}

@@ -9,6 +9,7 @@
 #include <arch/percpu.h>
 #include <arch/spinlock.h>
 #include <arch/task.h>
+#include <arch/tls.h>
 #include <kernel/console.h>
 #include <kernel/syscall.h>
 #include <string.h>
@@ -1047,9 +1048,8 @@ int sched_kill_process(int pid, int sig)
     if (pid <= 0)
         return -ESRCH; /* the process-group forms do not exist here */
     /*
-     * pid 1 is the boot CPU's idle task (init and the shell run at higher
-     * pids) and is always refused, whatever the signal: there is no
-     * capability that could authorize killing the scheduler's idle.
+     * PID 1 is the boot CPU's idle task, not user-space init, and is always
+     * refused: there is no capability that could authorize killing it.
      */
     if (pid == 1)
         return -EPERM;
@@ -1079,6 +1079,13 @@ int sched_kill_process(int pid, int sig)
     if (!target)
     {
         rc = -ESRCH;
+        goto out;
+    }
+
+    /* Protect init even when addressed through one of its thread IDs. */
+    if (target->pid == init_pid())
+    {
+        rc = -EPERM;
         goto out;
     }
 
@@ -1199,6 +1206,13 @@ void sched_exit(int status)
     process_t *proc = cur->proc;
 
     task_cleanup_ipc(cur);
+
+    /*
+     * Thread-local storage (i386 %gs): the LDT entry of this thread is
+     * dead with it.  Before the process reference is dropped below --
+     * the last thread's exit frees the process and its LDT.
+     */
+    arch_thread_exit_tls(cur);
 
     /*
      * CLONE_CHILD_CLEARTID / set_tid_address: clear the tid word the

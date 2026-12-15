@@ -196,12 +196,36 @@ static void test_kill_permission(void)
     check("the root parent survived the attempt", getpid() == parent);
 }
 
-/* pid 1 (the boot CPU's idle task) is never killable, even by root. */
+/* PID 1 (the boot CPU's idle task) and user-space init cannot be killed. */
 static void test_pid1(void)
 {
     errno = 0;
     check("kill pid 1 is refused (EPERM)",
           kill(1, 15) < 0 && errno == EPERM);
+}
+
+static void test_init_protected(void)
+{
+    mupix_proc_info_t rows[PROC_IPC_MAX_ENTRIES];
+    int n = proc_list_client(rows, PROC_IPC_MAX_ENTRIES);
+    int init = -1;
+
+    if (n >= 0) {
+        for (int i = 0; i < n; i++) {
+            if (rows[i].pid == rows[i].tid &&
+                strcmp(rows[i].comm, "shell") == 0) {
+                init = rows[i].pid;
+                break;
+            }
+        }
+    }
+
+    check("find init (the shell exec'd by init)", init > 0);
+    if (init > 0) {
+        errno = 0;
+        check("kill init is refused (EPERM)",
+              kill(init, 15) < 0 && errno == EPERM);
+    }
 }
 
 /* The server's snapshot must agree with the kernel's own proc_list. */
@@ -268,6 +292,7 @@ int main(void)
     test_kill_probe();
     test_kill_permission();
     test_pid1();
+    test_init_protected();
     test_proc_list_matches();
 
     if (g_failed)

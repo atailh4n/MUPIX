@@ -324,18 +324,10 @@ static void init_task(void)
     }
 }
 
-/* Architecture hook: start the first user process.
- *
- * The PID the spawn will use is read from the counter FIRST; the task's
- * own sched_alloc_pid() in task_create() then consumes exactly that
- * value, so init_pid() is known without task_create() returning a
- * descriptor (sys_exit() reports only init's exit).
- */
+/* Architecture hook: start the first user process and record its assigned PID. */
 void arch_start_init(void)
 {
-    const uint32_t pid = sched_alloc_pid();
-
-    task_create(init_task);
+    const uint32_t pid = task_create(init_task);
     sched_set_init_pid(pid);
 }
 

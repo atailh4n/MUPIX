@@ -7,6 +7,7 @@
 #include <kernel/vma.h>
 
 #include <arch/paging.h>
+#include <arch/tls.h>
 
 #include <string.h>
 
@@ -40,6 +41,9 @@ static void process_init_common(process_t *p, uint32_t pid)
      * exec replaces it with the executable's basename.
      */
     strcpy(p->comm, "kthread");
+
+    /* Per-process LDT (i386): base entries, no TLS yet. */
+    arch_process_init_tls(p);
 }
 
 process_t *process_create(uint32_t pid)
@@ -86,6 +90,12 @@ process_t *process_fork(process_t *parent, uint32_t pid)
     child->brk_current = parent->brk_current;
     child->brk_limit = parent->brk_limit;
     child->mmap_hint = parent->mmap_hint;
+
+    /*
+     * The LDT is part of the process, so fork copies it: the TLS blocks are
+     * copied with the address space and their base addresses stay valid.
+     */
+    arch_process_clone_tls(child, parent);
 
     /* Eagerly copy the user half of the address space (no COW). */
     child->page_dir = paging_clone_dir(parent->page_dir);

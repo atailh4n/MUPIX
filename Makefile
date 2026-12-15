@@ -104,6 +104,7 @@ ARCH_OBJS = \
 	arch/i386/kernel/percpu.o \
 	arch/i386/kernel/time.o \
 	arch/i386/kernel/gdt.o \
+	arch/i386/kernel/tls.o \
 	arch/i386/kernel/idt.o \
 	arch/i386/kernel/paging.o \
 	arch/i386/kernel/mmio.o \
@@ -319,7 +320,7 @@ LIBC_USER_OBJS = \
 USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
 	user/ls/ls user/cat/cat user/id/id user/ed/ed user/install/install \
 	user/dispsrv/dispsrv user/term/term \
-	user/thtest/thtest user/futextest/futextest user/ping/ping \
+	user/thtest/thtest user/tlstest/tlstest user/futextest/futextest user/ping/ping \
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
 	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
 	user/fssrv/fssrv user/fstest/fstest user/netsrv/netsrv \
@@ -368,6 +369,10 @@ R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
 # Extra files packed into the riscv64 initrd.  Empty for a normal build;
 # the musl port (musl/build.sh) passes its example binaries here.
 R64_EXTRA_INITRD   ?=
+
+# Extra files packed into the i386 MUPIXFS initrd (same idea: the musl
+# port passes its example binaries here).
+I386_EXTRA_INITRD  ?=
 
 ifeq ($(ARCH),riscv64)
 BUILD_OBJS += $(R64_INITRD_OBJ)
@@ -418,9 +423,9 @@ $(KERNEL_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
 	$(LD) $(LDFLAGS) -o $@ $(BUILD_OBJS)
 
 # Initrd image
-$(INITRD): $(BUILD_MK) $(BUILD_USER)
+$(INITRD): $(BUILD_MK) $(BUILD_USER) $(if $(filter i386,$(ARCH)),$(I386_EXTRA_INITRD))
 	@mkdir -p $(dir $@)
-	$(BUILD_MK) $@ $(BUILD_USER)
+	$(BUILD_MK) $@ $(BUILD_USER) $(if $(filter i386,$(ARCH)),$(I386_EXTRA_INITRD))
 
 # Throwaway initrd for the process-server test (scripts/run_proctest.sh):
 # the normal userland plus proctest, which never ships in the real image.
@@ -520,6 +525,10 @@ $(BARCH)/user/install/install: $(BARCH)/user/install/install.o $(BUILD_LIBC) $(U
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
 $(BARCH)/user/thtest/thtest: $(BARCH)/user/thtest/thtest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/tlstest/tlstest: $(BARCH)/user/tlstest/tlstest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
@@ -663,6 +672,10 @@ $(BARCH)/user/install/install.o: user/install/install.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/thtest/thtest.o: user/thtest/thtest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/tlstest/tlstest.o: user/tlstest/tlstest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
@@ -981,19 +994,27 @@ sdk-examples: sdk $(BUILD_LIBC)
 		$(SDK_BUILD)/ipc-server.o $(SDK_BUILD)/ipc-client.o
 	@echo "SDK examples built in $(SDK_BUILD)"
 
-# musl port (riscv64 only): fetch, build and run static musl programs.
-# The heavy lifting (and the musl checkout under build/tools) is in
-# musl/build.sh; see musl/README.md.  musl-run boots a kernel built in
-# build/musl-rv64 with an initrd that also carries the musl examples.
+# musl port (both architectures): fetch, build and run static musl
+# programs.  The heavy lifting (and the musl checkout under build/tools)
+# is in musl/build.sh; see musl/README.md.  `musl`/`musl-run` are the
+# riscv64 port (the original one), `musl-i386`/`musl-run-i386` the i386
+# port (%gs TLS through set_thread_area).  musl-run* boots a kernel built
+# in build/musl-<arch> with an initrd that also carries the examples.
 musl:
 	@./musl/build.sh
 
 musl-run: musl
 	@./musl/build.sh --run
 
+musl-i386:
+	@./musl/build.sh --arch=i386
+
+musl-run-i386: musl-i386
+	@./musl/build.sh --arch=i386 --run
+
 # Lint/check target (broken: kept for compatibility)
 check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run
+.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run musl-i386 musl-run-i386

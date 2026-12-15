@@ -52,8 +52,9 @@ struct cpu;
 void gdt_init();
 void gdt_set_gate(struct gdt_entry *gdt, int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
 void tss_set_stack(uint32_t stack);
-void ldt_init();
-void ldt_set_gate(int32_t num, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
+
+/* The LDT (boot LDT at start, per process afterwards) lives in
+ * arch/i386/kernel/tls.c; its interface is arch/tls.h. */
 
 /*
  * Per-CPU GDT/TSS support.  gdt_build_cpu() fills a CPU's descriptor

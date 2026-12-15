@@ -37,7 +37,15 @@ common_interrupt_handler:
     call interrupt_handler
     
     pop eax             ; Clean up esp
-    
+
+    ; Re-activate the process LDT and reload %gs for the selector this
+    ; thread must return with (TLS).  The CPU caches descriptors, so the
+    ; saved %gs is refreshed here, right before it is popped.
+    push esp
+    extern arch_user_return_gs
+    call arch_user_return_gs
+    pop eax
+
     pop gs
     pop fs
     pop es

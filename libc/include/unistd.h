@@ -211,6 +211,37 @@ int cap_restrict(int fd, unsigned int mask);
 int getrandom(void *buf, size_t len);
 
 /*
+ * Thread-local storage descriptors (i386, syscalls 88/89).
+ *
+ * struct user_desc is the 16-byte Linux i386 layout (asm/ldt.h): the
+ * bitfields pack into the word at offset 12, least significant bit first
+ * (seg_32bit bit 0, contents bits 1-2, read_exec_only bit 3,
+ * limit_in_pages bit 4, seg_not_present bit 5, useable bit 6).
+ *
+ * set_thread_area installs the descriptor as a TLS entry of the calling
+ * process's LDT and loads it into %gs on return; entry_number = -1
+ * allocates the first free TLS entry and the kernel writes the chosen
+ * number back.  get_thread_area reads an entry back.  Both return 0 or -1
+ * with errno set; riscv64 has no LDT and reports ENOSYS.  The ABI is
+ * documented in sdk/ABI.md.
+ */
+struct user_desc
+{
+    unsigned int entry_number;
+    unsigned int base_addr;
+    unsigned int limit;
+    unsigned int seg_32bit : 1;
+    unsigned int contents : 2;
+    unsigned int read_exec_only : 1;
+    unsigned int limit_in_pages : 1;
+    unsigned int seg_not_present : 1;
+    unsigned int useable : 1;
+};
+
+int set_thread_area(struct user_desc *u_info);
+int get_thread_area(struct user_desc *u_info);
+
+/*
  * The display capability wrappers (syscalls 55..58) are in display.h:
  * display_info, display_map, display_flush and display_read_input.
  */
