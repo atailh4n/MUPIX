@@ -20,6 +20,14 @@ void arch_console_init(void)
 {
     serial_init();
 
+    /*
+     * virtio-gpu may already have brought the framebuffer console up:
+     * arch_fb_init() runs before console_init() on i386 and the shared
+     * GPU core initializes the console itself (it runs after the console
+     * on riscv64).  Don't clear the screen a second time then.
+     */
+    if (fb_console_active())
+        return;
     if (fb_console_init())
         return;
 

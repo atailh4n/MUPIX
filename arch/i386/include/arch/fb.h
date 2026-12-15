@@ -9,8 +9,8 @@
  * arch_fb_init() takes the Multiboot framebuffer description (if the
  * bootloader supplied one), maps the linear framebuffer through the
  * device MMIO window and hands a struct fb_info to the generic drawing
- * core (kernel/drivers/fb.c).  Without a framebuffer the boot stays on
- * VGA text exactly as before.
+ * core (kernel/drivers/fb.c).  Without one it tries virtio-gpu; when
+ * neither exists the boot stays on VGA text exactly as before.
  */
 
 struct multiboot_info;

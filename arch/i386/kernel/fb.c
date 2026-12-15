@@ -1,7 +1,9 @@
 #include <arch/fb.h>
 #include <arch/mmio.h>
 #include <arch/multiboot.h>
+#include <arch/virtio_gpu.h>
 #include <kernel/console.h>
+#include <kernel/virtio_gpu.h>
 
 /*
  * i386 framebuffer bring-up (see arch/fb.h).
@@ -97,22 +99,8 @@ static bool use_color_info(const multiboot_info_t *mb_info,
     return false;
 }
 
-bool arch_fb_init(const struct multiboot_info *mb_info)
+static bool multiboot_fb_init(const multiboot_info_t *mb_info)
 {
-    /*
-     * Failure messages below say "no screen" rather than "VGA text
-     * console": once the bootloader set a graphics mode the VGA text
-     * buffer is no longer displayed, so there is nothing to fall back to
-     * on screen (serial keeps working).  Only a boot without a graphics
-     * mode keeps VGA text.
-     */
-    if (!multiboot_has_framebuffer(mb_info))
-    {
-        console_puts("[--] fb: none (bootloader gave no linear framebuffer), "
-                     "VGA text console\n");
-        return false;
-    }
-
     if (mb_info->framebuffer_addr > 0xFFFFFFFFULL)
     {
         console_puts("[--] fb: above 4 GiB, not mappable on i386, no screen\n");
@@ -209,13 +197,30 @@ bool arch_fb_init(const struct multiboot_info *mb_info)
 }
 
 /*
- * i386 framebuffers are directly visible memory: once userland writes the
- * pixels, the display already shows them.  No flush is needed.
+ * Boot policy: a Multiboot linear framebuffer wins (it needs no device
+ * setup).  Without one, try virtio-gpu - the only screen under
+ * `-vga none` - and fall back to VGA text when it is absent or fails.
+ */
+bool arch_fb_init(const struct multiboot_info *mb_info)
+{
+    if (multiboot_has_framebuffer(mb_info))
+        return multiboot_fb_init(mb_info);
+
+    if (virtio_gpu_probe() == 0 && virtio_gpu_init() == 0)
+        return true;
+
+    console_puts("[--] fb: none (bootloader gave no linear framebuffer), "
+                 "VGA text console\n");
+    return false;
+}
+
+/*
+ * A real linear framebuffer is directly visible memory: once userland
+ * writes the pixels, the display already shows them.  A virtio-gpu
+ * scanout is a host-side shadow, so damaged rectangles must be pushed.
  */
 void arch_fb_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
 {
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
+    if (virtio_gpu_active())
+        virtio_gpu_flush(x, y, w, h);
 }

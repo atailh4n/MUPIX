@@ -12,9 +12,9 @@
  *
  * The drawing code here knows only a struct fb_info: a virtual base
  * address, the geometry, and the colour layout.  Mapping the device and
- * choosing those values is the architecture's job
- * (arch/<arch>/kernel/fb.c); on riscv64 nothing provides one today, so
- * the kernel boots without a framebuffer.
+ * choosing those values is the architecture's job: the Multiboot
+ * framebuffer on i386 and virtio-gpu on both architectures (the shared
+ * core in kernel/gpu/virtio_gpu.c).
  *
  * Every drawing primitive is clipped against the geometry: a pixel
  * outside the screen is dropped, never written.
@@ -126,9 +126,9 @@ void fb_scroll(uint32_t rgb_background);
  * arch_fb_flush - Push a damaged rectangle to the display, if it needs it
  *
  * A real linear framebuffer is the display: drawing is enough and the hook
- * is a no-op (i386).  A virtual display (virtio-gpu on riscv64) only shows
- * what the host is told changed, so the hook forwards the rectangle to the
- * driver.  Coordinates are already clamped by the caller.
+ * is a no-op.  A virtual display (virtio-gpu) only shows what the host is
+ * told changed, so the hook forwards the rectangle to the driver.
+ * Coordinates are already clamped by the caller.
  */
 void arch_fb_flush(uint32_t x, uint32_t y, uint32_t w, uint32_t h);
 

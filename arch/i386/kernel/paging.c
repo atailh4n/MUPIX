@@ -450,11 +450,14 @@ void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info)
      * the probe would fail for a legitimate boot.  The framebuffer itself
      * is mapped later (arch_fb_init, after mmio_init) and is not part of
      * this directory.
+     *
+     * A failed probe is not fatal: with `-vga none` the text buffer is
+     * simply not backed by a display, and the serial log is the console.
      */
     if (!multiboot_has_framebuffer(mb_info))
     {
         if (!vga_mapping_ok())
-            panic("paging: VGA uncached mapping is not writable");
+            console_puts("[--] vga: text buffer not writable, serial only\n");
     }
 
     console_puts("[OK] paging init (direct map @ 0xC0000000)\n");

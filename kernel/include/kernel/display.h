@@ -34,10 +34,10 @@ struct mupix_display_info {
 /**
  * display_init - Create the display object from the active framebuffer
  *
- * Called once from kernel_main() after the framebuffer is up (virtio-gpu
- * on riscv64, the Multiboot linear framebuffer on i386) and after the
- * object manager.  Prints one boot line and returns 0, or -1 when there is
- * no usable framebuffer (no display object is created then).
+ * Called once from kernel_main() after the framebuffer is up (virtio-gpu,
+ * or the Multiboot linear framebuffer on i386) and after the object
+ * manager.  Prints one boot line and returns 0, or -1 when there is no
+ * usable framebuffer (no display object is created then).
  */
 int display_init(void);
 
@@ -54,10 +54,11 @@ int display_install_fd_current(void);
 /* Syscall implementations (user pointers are validated here). */
 int display_info(int fd, struct mupix_display_info *out);
 /*
- * On i386 the framebuffer is device memory outside the PMM's managed range:
- * a process must not fork() while the mapping is live (fork eagerly copies
- * user pages by physical address).  The display server forks its children
- * before mapping for exactly that reason.
+ * The framebuffer is either device MMIO (the Multiboot VBE screen) or the
+ * virtio-gpu backing in RAM: both are mapped uncached on i386.  A process
+ * must not fork() while the mapping is live (fork eagerly copies user pages
+ * by physical address).  The display server forks its children before
+ * mapping for exactly that reason.
  */
 int display_map(int fd, uintptr_t vaddr, int writable);
 int display_flush(int fd, int x, int y, int w, int h);

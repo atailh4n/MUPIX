@@ -122,6 +122,7 @@ ARCH_OBJS = \
 	arch/i386/drivers/keyboard.o \
 	arch/i386/drivers/ata.o \
 	arch/i386/drivers/pci.o \
+	arch/i386/drivers/virtio_gpu.o \
 	arch/i386/drivers/virtio_net.o \
 	arch/i386/multiboot/multiboot.o
 else ifeq ($(ARCH),riscv64)
@@ -204,6 +205,7 @@ KERNEL_OBJS = \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \
 	kernel/drivers/fb.o \
+	kernel/gpu/virtio_gpu.o \
 	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
@@ -255,6 +257,7 @@ KERNEL_OBJS = \
 	kernel/console/console_obj.o \
 	kernel/console/fb_console.o \
 	kernel/drivers/fb.o \
+	kernel/gpu/virtio_gpu.o \
 	libc/src/font8x8.o \
 	kernel/syscall/syscall.o \
 	kernel/syscall/errno.o \
