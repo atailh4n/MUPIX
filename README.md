@@ -1,7 +1,9 @@
 # MUPIX (Micro, Unified, POSIX)
 
 <p align="center">
-  <img src="https://mupix-docs.vercel.app/trademarks/logo.svg" width="256" /> 
+  <a href="https://mupix-docs.vercel.app">
+    <img src="https://mupix-docs.vercel.app/trademarks/logo.svg" width="256" />
+  </a>
 </p>
 
 <p align="center">
