@@ -1,15 +1,8 @@
-# <img src="mupix-docs.vercel.app/_astro/mupix-logo.DNq24hiZ_ZhAI7T.svg" width="32" height="32" /> MUPIX (Micro, Unified, POSIX)
+# MUPIX (Micro, Unified, POSIX)
 
 <p align="center">
-    <img src="https://mupix-docs.vercel.app/images/mupix_screenshoot.png" width="640" height="360" />
-<p/>
-
-<p align="center">
-  <img src="https://img.shields.io/github/license/atailh4n/mupix-kernel?style=flat-square" alt="GitHub License">
-  <img src="https://img.shields.io/github/last-commit/atailh4n/mupix-kernel?display_timestamp=author&style=flat-square" alt="GitHub last commit">
+  <img src="https://mupix-docs.vercel.app/trademarks/logo.svg" width="256" /> 
 </p>
-
-## Support
 
 <p align="center">
   <a href="https://kreosus.com/atailh4n?utm_source=kreosus_embed&utm_medium=badge&utm_campaign=atailh4n">
@@ -86,4 +79,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for commit and issue guidelines.
 
 ## License
 
-GPL-3.0 - see [LICENSE.txt](LICENSE.txt).
+GPL-2.0 - see [LICENSE.txt](LICENSE.txt).
