@@ -12,6 +12,7 @@
 #include <display.h>
 #include <fcntl.h>
 #include <block_ipc.h>
+#include <fs_ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -332,6 +333,93 @@ static int start_block_server(void)
     return 0;
 }
 
+/*
+ * Filesystem-server startup.
+ *
+ * Same shape again: fssrv mounts the disk the block server owns and serves
+ * VFS operations over one endpoint, kept at FS_IPC_SERVER_FD (8) so every
+ * program inherits it.  It needs the block endpoint (fd 7) in its table, so
+ * it runs only after the block server; the descriptor is inherited through
+ * exec like the display and block conventions.
+ *
+ * Optional like the block server: without it, programs that speak the fs
+ * protocol report the missing server and /disk keeps working through the
+ * in-kernel mount.
+ */
+static const char *fssrv_path(void)
+{
+    return sizeof(void *) == 4 ? "fssrv" : "/fssrv";
+}
+
+static int start_fs_server(void)
+{
+    struct mupix_stat st;
+    int ep, srv, pid;
+    int fail_pipe[2] = { -1, -1 };
+    char arg[16];
+    char *args[3];
+    char b;
+    int execed;
+
+    if (fcntl(FS_IPC_SERVER_FD, F_GETFL, 0) >= 0)
+        return 0; /* already served, or the descriptor is in use */
+    if (stat(fssrv_path(), &st) < 0)
+        return -1;
+
+    ep = endpoint_create();
+    if (ep < 0)
+        return -1;
+    srv = dup(ep);
+    if (srv < 0 || pipe2(fail_pipe, 0) < 0) {
+        if (fail_pipe[0] >= 0) {
+            close(fail_pipe[0]);
+            close(fail_pipe[1]);
+        }
+        if (srv >= 0)
+            close(srv);
+        close(ep);
+        return -1;
+    }
+    fcntl(fail_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    pid = fork();
+    if (pid == 0) {
+        close(fail_pipe[0]);
+        close(ep); /* the client end stays with the shell */
+        itoa(srv, arg);
+        args[0] = (char *)"fssrv";
+        args[1] = arg;
+        args[2] = 0;
+        execve(fssrv_path(), args, 0);
+        write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
+        exit(127);
+    }
+    close(fail_pipe[1]);
+    close(srv);
+    if (pid < 0) {
+        close(fail_pipe[0]);
+        close(ep);
+        return -1;
+    }
+
+    { /* Bounded by the child's exec: EOF means it succeeded. */
+        execed = read(fail_pipe[0], &b, 1) <= 0;
+    }
+    close(fail_pipe[0]);
+
+    if (!execed) {
+        close(ep);
+        return -1;
+    }
+    if (dup2(ep, FS_IPC_SERVER_FD) < 0) {
+        close(ep);
+        return -1;
+    }
+    if (ep != FS_IPC_SERVER_FD)
+        close(ep);
+    return 0;
+}
+
 static const char *build_prompt(char *buf, int cap)
 {
     char cwd[512];
@@ -392,8 +480,10 @@ int main(int argc, char *argv[])
         start_console_server();
 
     /* The block server runs beside it; without one blktest says so and the
-     * in-kernel /disk driver keeps working. */
-    start_block_server();
+     * in-kernel /disk driver keeps working.  The filesystem server needs a
+     * block server to mount its volume, so it starts only after one. */
+    if (start_block_server() == 0)
+        start_fs_server();
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

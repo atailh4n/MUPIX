@@ -1,6 +1,6 @@
 # MUPIX Application Binary Interface
 
-**ABI version: 0.15** (see `sdk/VERSION`)
+**ABI version: 0.16** (see `sdk/VERSION`)
 
 This document is the authoritative contract between the MUPIX kernel and
 userland programs, and therefore between MUPIX and an external developer or
@@ -989,6 +989,80 @@ this version; the transport glue and the mount switch are deferred. The
 host suite `test_block_ipc` drives the real remote device with a fake
 transport.
 
+### 6.8 Filesystem server protocol
+
+**EXPERIMENTAL.** Implemented by `user/fssrv` (server), `user/fstest`
+(test client), the public headers `libc/include/fs_ipc.h`,
+`libc/include/fsclient.h` and `libc/include/blockclient.h`, and the client
+library `libc/src/fsclient.c` / `libc/src/blockclient.c`.
+
+The filesystem server runs the FAT32 and VFS work in ring 3:
+
+* `user/fssrv` mounts the FAT32 volume behind the block server. It links
+  the real kernel FAT32 core (`kernel/fs/fat32.c`) and block layer
+  (`kernel/block/block.c`) unchanged, compiled for user space; the block
+  device's `read`/`write` are served by `blockclient` over
+  `BLOCK_IPC_SERVER_FD` (6.7).
+* It serves VFS operations over one endpoint. The shell starts it after
+  the block server (fork/exec, like `consrv`/`blksrv`) and keeps the
+  client end at the fixed descriptor `FS_IPC_SERVER_FD` (8), which every
+  program inherits.
+* The kernel keeps its own FAT32 mount at `/disk`: the server owns a
+  second disk, so both stacks run in the same boot (on riscv64 the
+  in-kernel virtio-blk queue must not be reset by a second driver).
+
+Messages are the ordinary four endpoint words (6.2); `send` carries the
+client's shared page as one capability and `recv` takes the reply.
+`call`/`reply` are not used because `call` cannot transfer a capability.
+
+| Direction | Words |
+|-----------|-------|
+| request | `{op, arg0, arg1, arg2}` + capability |
+| reply | `{status, value0, value1, 0}` |
+
+The capability is one shared-memory page (`FS_IPC_BUF_SIZE` = 4096) that
+the client allocates once (`shm_create`), maps and reuses for every
+request. Paths, file data and result structs all start at offset 0 of that
+page; the server maps it, consumes it, unmaps it and closes its copy.
+
+| `op` | `arg0` | `arg1` | `arg2` | page in | page out / `value0` |
+|------|--------|--------|--------|---------|---------------------|
+| `FS_OP_OPEN` (1) | path length | open flags | - | path | `value0` = server fd |
+| `FS_OP_READ` (2) | fd | length | - | - | data, `value0` = bytes |
+| `FS_OP_WRITE` (3) | fd | length | - | data | `value0` = bytes |
+| `FS_OP_CLOSE` (4) | fd | - | - | - | - |
+| `FS_OP_READDIR` (5) | fd | - | - | - | one `fs_dirent_t` |
+| `FS_OP_STAT` (6) | path length | - | - | path | one `fs_stat_t` |
+| `FS_OP_CREATE` (7) | path length | - | - | path | - |
+| `FS_OP_MKDIR` (8) | path length | - | - | path | - |
+| `FS_OP_UNLINK` (9) | path length | - | - | path | - |
+| `FS_OP_LSEEK` (10) | fd | offset | whence | - | `value0` = new offset |
+| `FS_OP_FSTAT` (11) | fd | - | - | - | one `fs_stat_t` |
+| `FS_OP_TRUNCATE` (12) | path length | - | - | path | - |
+
+* A path length includes the terminating NUL and is at most `FS_PATH_MAX`
+  (1024). Paths are resolved from the volume root (a leading `/` is
+  optional); there is no per-server working directory.
+* `status` is 0 or a negative errno (Linux numbers): `-ENOENT`, `-EEXIST`,
+  `-EISDIR`, `-ENOTDIR`, `-EINVAL`, `-EBADF`, `-ENOSPC`, `-EIO`, or
+  `-ENODEV` when the server has no mounted volume.
+* The fds returned by `OPEN` index the **server's** open-file table
+  (32 entries), not the caller's descriptor table; they are passed back to
+  the fs calls and must not be given to `read`/`close`. Each entry keeps
+  the on-disk short entry location, the size, the first cluster and the
+  current offset; reads and writes re-position the FAT32 cursor at that
+  offset. `LSEEK` may move past EOF, a read there returns 0 and a write
+  extends the file, zero-filling the hole.
+* The server cannot learn the shared object's size (7), so it trusts the
+  declared lengths: a client that lies can make it write past its own
+  mapping. The `fsclient` library never does.
+* There is no request tag: clients sharing the endpoint must not run
+  concurrently (the shell runs programs one at a time).
+
+The kernel-side "remote fs" object is not implemented; switching the
+kernel's `/disk` mount (or any kernel path) onto this server is a
+follow-up. The user-space stack is complete on its own.
+
 ---
 
 ## 7. Shared memory
@@ -1585,6 +1659,11 @@ may change at any time.
   (`BLOCK_IPC_SERVER_FD` = 7), the 64 KiB transfer cap, the reply encoding
   of QUERY and the device preference of the server. The kernel-side remote
   block device is not part of the user ABI.
+* The filesystem-server protocol (6.8) and its fixed client descriptor
+  (`FS_IPC_SERVER_FD` = 8): the request/reply word layout, the shared-page
+  buffer convention, the 32-entry server file table and the operation
+  set. The server is a demo of a ring-3 filesystem stack, not yet a
+  replaceable system service.
 
 ### 12.3 UNSPECIFIED
 
@@ -1596,7 +1675,7 @@ in this document.
 
 ## 13. Stability policy and deprecation
 
-* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.15`).
+* The ABI version is `MAJOR.MINOR` (`sdk/VERSION`, currently `0.16`).
   * A **major** bump (the `X` in `X.Y`) may change FROZEN items.
   * A **minor** bump may change EXPERIMENTAL items and add new syscalls,
     flags or fields.
@@ -1688,6 +1767,8 @@ so the staging directory contains exactly those public headers. Arch headers
 | fd layer | `kernel/include/kernel/fd.h`, `kernel/fs/fd.c` |
 | IPC | `kernel/include/kernel/ipc.h`, `kernel/ipc/ipc.c` |
 | block server protocol | `libc/include/block_ipc.h`, `user/blksrv/`, `user/blktest/` |
+| filesystem server protocol | `libc/include/fs_ipc.h`, `libc/include/fsclient.h`, `user/fssrv/`, `user/fstest/` |
+| block client library | `libc/include/blockclient.h`, `libc/src/blockclient.c` |
 | remote block device | `kernel/include/kernel/block_ipc.h`, `kernel/block/block_ipc.c` |
 | pipes | `kernel/include/kernel/pipe.h`, `kernel/ipc/pipe.c` |
 | shared memory | `kernel/include/kernel/shmem.h`, `kernel/mm/shmem.c` |

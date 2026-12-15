@@ -293,7 +293,9 @@ LIBC_USER_OBJS = \
 	libc/src/mman.o \
 	libc/src/net.o \
 	libc/src/device.o \
-	libc/src/display.o
+	libc/src/display.o \
+	libc/src/blockclient.o \
+	libc/src/fsclient.o
 
 # Userspace programs (source-relative).  dispsrv is the display server,
 # term its demo client; both link the shared displib objects below.
@@ -302,7 +304,8 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/dispsrv/dispsrv user/term/term \
 	user/thtest/thtest user/futextest/futextest user/ping/ping \
 	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
-	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest
+	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
+	user/fssrv/fssrv user/fstest/fstest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -349,6 +352,7 @@ DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER))
 	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
 	$(BARCH)/user/ping/ping.d \
 	$(BARCH)/user/blksrv/ata.d $(BARCH)/user/blksrv/virtio_blk.d \
+	$(BARCH)/user/fssrv/fat32.d $(BARCH)/user/fssrv/block.d \
 	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
 
 # Default target
@@ -370,7 +374,7 @@ MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kern
 PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
 	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
-	blksrv:0.1 blktest:0.1
+	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -670,6 +674,37 @@ $(BARCH)/user/blktest/blktest.o: user/blktest/blktest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
+# The filesystem server compiles the real FAT32 core and the block layer for
+# user space.  Both are generic C (no arch headers); -Ikernel/include is what
+# makes <kernel/fat32.h> and <kernel/block.h> reachable next to the in-tree
+# libc.  The block device's read/write are provided by the block client.
+$(BARCH)/user/fssrv/fat32.o: kernel/fs/fat32.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/fssrv/block.o: kernel/block/block.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/fssrv/fssrv.o: user/fssrv/fssrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
+
+FSSRV_OBJS = $(BARCH)/user/fssrv/fssrv.o $(BARCH)/user/fssrv/fat32.o \
+	$(BARCH)/user/fssrv/block.o
+
+$(BARCH)/user/fssrv/fssrv: $(FSSRV_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(FSSRV_OBJS)
+
+$(BARCH)/user/fstest/fstest.o: user/fstest/fstest.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/fstest/fstest: $(BARCH)/user/fstest/fstest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # crt0 assembly
 $(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
 	@mkdir -p $(dir $@)
@@ -793,6 +828,10 @@ test: test-build test-host
 blocktest:
 	@./scripts/run_blocktest.sh $(ARCH)
 
+# Filesystem-server round trip under QEMU (block server + fssrv + fstest).
+fstest:
+	@./scripts/run_fstest.sh $(ARCH)
+
 test-build: all
 	@echo "Build test passed"
 
@@ -851,4 +890,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest check sdk sdk-examples musl musl-run
+.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest check sdk sdk-examples musl musl-run
