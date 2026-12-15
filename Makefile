@@ -296,7 +296,7 @@ USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps 
 	user/ls/ls user/cat/cat user/id/id user/ed/ed user/install/install \
 	user/dispsrv/dispsrv user/term/term \
 	user/thtest/thtest user/futextest/futextest user/ping/ping \
-	user/httpget/httpget
+	user/httpget/httpget user/consrv/consrv user/eptest/eptest
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
@@ -362,7 +362,7 @@ MUPIX_VERSION  := $(shell awk '/#define MUPIX_VERSION_(MAJOR|MINOR|PATCH)/ {prin
 MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kernel/include/kernel/version.h)
 PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
 	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
-	ping:0.1 httpget:0.1
+	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -491,6 +491,14 @@ $(BARCH)/user/httpget/httpget: $(BARCH)/user/httpget/httpget.o $(BUILD_LIBC) $(U
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
+$(BARCH)/user/consrv/consrv: $(BARCH)/user/consrv/consrv.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
+$(BARCH)/user/eptest/eptest: $(BARCH)/user/eptest/eptest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
+
 # Display library: shared by the display server and its clients.  The
 # headers live next to the sources, so the user include path adds
 # -Iuser/displib for these objects and programs.
@@ -603,6 +611,14 @@ $(BARCH)/user/ping/ping.o: user/ping/ping.c
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 
 $(BARCH)/user/httpget/httpget.o: user/httpget/httpget.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/consrv/consrv.o: user/consrv/consrv.c
+	@mkdir -p $(dir $@)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
+
+$(BARCH)/user/eptest/eptest.o: user/eptest/eptest.c
 	@mkdir -p $(dir $@)
 	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
 

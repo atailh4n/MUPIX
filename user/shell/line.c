@@ -1,9 +1,10 @@
 /*
  * user/shell/line.c - bounded line editor and TAB completion.
  *
- * Input is syscall 11 ("read one key"): it takes a buffer and a size, not
- * a file descriptor.  fd 0 does not exist on MUPIX, so this is the only
- * console input path.
+ * Input is read(0, &c, 1): the ordinary descriptor path.  At boot fd 0 is
+ * the console object; once the console server runs it is an endpoint and
+ * the read is an IPC receive, so the editor does not care which one it is
+ * talking to.
  */
 #include <stdint.h>
 #include <unistd.h>
@@ -88,7 +89,7 @@ static void out_str(const char *s)
 /* Read one key.  Returns 0 on success, -1 when input is unavailable. */
 static int read_key(char *c)
 {
-    return syscall(11, (uintptr_t)c, 1, 0) == 1 ? 0 : -1;
+    return read(0, c, 1) == 1 ? 0 : -1;
 }
 
 static void comp_reset(void)

@@ -1,5 +1,6 @@
 #include <kernel/ipc.h>
 
+#include <kernel/errno.h>
 #include <kernel/fd.h>
 #include <kernel/object.h>
 #include <kernel/sched.h>
@@ -8,6 +9,7 @@
 #include <arch/paging.h>
 #include <arch/spinlock.h>
 #include <arch/user.h>
+#include <string.h>
 
 /*
  * Endpoint objects and synchronous message IPC.
@@ -60,11 +62,16 @@ typedef struct endpoint_body
 
 static void endpoint_destroy(object_header_t *object);
 
-static object_type_t endpoint_object_type = {
+static object_type_t endpoint_type_desc = {
     .name = "endpoint",
     .parse = NULL, /* an endpoint cannot contain a path */
     .destroy = endpoint_destroy,
 };
+
+object_type_t *endpoint_object_type(void)
+{
+    return &endpoint_type_desc;
+}
 
 /*
  * Wake every blocked peer with an error so nobody blocks forever on a
@@ -106,7 +113,7 @@ int ipc_endpoint_create(void)
     security.owner_id = current->proc->uid;
     security.mode = OBJECT_ACCESS_ALL;
 
-    object = object_create(&endpoint_object_type, sizeof(endpoint_body_t),
+    object = object_create(&endpoint_type_desc, sizeof(endpoint_body_t),
                            &security);
     if (!object)
         return -1;
@@ -133,22 +140,21 @@ static object_header_t *endpoint_object_from_fd(int fd, uint32_t access)
 {
     object_header_t *object = fd_get_object(fd, access);
 
-    if (!object || object->type != &endpoint_object_type)
+    if (!object || object->type != &endpoint_type_desc)
         return NULL;
 
     return object;
 }
 
-/* Copy the staged message to the receiver's validated user buffer. */
-static int ipc_copy_out(const sched_task_t *self, uintptr_t *user_buf)
+/* Copy a staged message to the receiver's validated user buffer. */
+static void ipc_copy_words_out(const uintptr_t words[4], uintptr_t *user_buf)
 {
     const uintptr_t old = arch_user_access_begin();
 
     for (int i = 0; i < 4; i++)
-        user_buf[i] = self->ipc_msg[i];
+        user_buf[i] = words[i];
 
     arch_user_access_end(old);
-    return 0;
 }
 
 /* Store the transferred handle in the receiver's validated user int. */
@@ -218,7 +224,13 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     return sched_block_finish();
 }
 
-int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
+/*
+ * Receive one message into KERNEL memory: @msg is a four-word buffer and
+ * @cap_out a kernel int, neither validated against a user address space.
+ * This is the blocking protocol shared by ipc_recv() and the descriptor
+ * read path (ipc_endpoint_read).
+ */
+static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
 {
     sched_task_t *self = sched_get_current();
     object_header_t *ep_obj;
@@ -228,7 +240,7 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
     int status;
     int cap_handle;
 
-    if (!self || !user_buf || !cap_out)
+    if (!self || !msg || !cap_out)
         return -1;
 
     /*
@@ -241,12 +253,6 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
     ep_obj = endpoint_object_from_fd(fd, OBJECT_ACCESS_READ);
     ep = ep_obj ? object_body(ep_obj) : NULL;
     if (!ep)
-        return -1;
-
-    /* Validate once, in the receiver's own context, before blocking. */
-    if (!paging_user_range_ok((uintptr_t)user_buf, sizeof(uintptr_t) * 4, true))
-        return -1;
-    if (!paging_user_range_ok((uintptr_t)cap_out, sizeof(int), true))
         return -1;
 
     spin_lock_irqsave(&ep->lock, &flags);
@@ -288,8 +294,9 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
 
         spin_unlock_irqrestore(&ep->lock, flags);
 
-        ipc_copy_out(self, user_buf);
-        ipc_copy_cap_out(cap_out, self->ipc_cap_handle);
+        for (int i = 0; i < 4; i++)
+            msg[i] = self->ipc_msg[i];
+        *cap_out = self->ipc_cap_handle;
         return 0;
     }
 
@@ -298,13 +305,13 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
      * fills self->ipc_msg (and the capability) before sched_wake(), so
      * after resume the message is already in kernel memory.
      */
-    self->ipc_user_buf = user_buf;
+    self->ipc_user_buf = msg;
     self->ipc_cap_out = cap_out;
     sched_block_prepare(&ep->receivers);
     spin_unlock_irqrestore(&ep->lock, flags);
 
     status = sched_block_finish();
-    user_buf = self->ipc_user_buf; /* survives the switch on our stack/desc */
+    msg = self->ipc_user_buf; /* survives the switch on our stack/desc */
     cap_out = self->ipc_cap_out;
     self->ipc_user_buf = NULL;
     self->ipc_cap_out = NULL;
@@ -312,8 +319,31 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
     if (status < 0)
         return -1;
 
-    ipc_copy_out(self, user_buf);
-    ipc_copy_cap_out(cap_out, self->ipc_cap_handle);
+    for (int i = 0; i < 4; i++)
+        msg[i] = self->ipc_msg[i];
+    *cap_out = self->ipc_cap_handle;
+    return 0;
+}
+
+int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
+{
+    uintptr_t msg[4];
+    int cap;
+
+    if (!user_buf || !cap_out)
+        return -1;
+
+    /* Validate once, in the receiver's own context, before blocking. */
+    if (!paging_user_range_ok((uintptr_t)user_buf, sizeof(uintptr_t) * 4, true))
+        return -1;
+    if (!paging_user_range_ok((uintptr_t)cap_out, sizeof(int), true))
+        return -1;
+
+    if (ipc_recv_words(fd, msg, &cap) < 0)
+        return -1;
+
+    ipc_copy_words_out(msg, user_buf);
+    ipc_copy_cap_out(cap_out, cap);
     return 0;
 }
 
@@ -375,7 +405,8 @@ int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
         return -1;
 
     /* reply() stored the reply words in our ipc_msg. */
-    return ipc_copy_out(self, out_buf);
+    ipc_copy_words_out(self->ipc_msg, out_buf);
+    return 0;
 }
 
 int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
@@ -409,4 +440,104 @@ int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
     object_dereference(ep_obj);
 
     return rc == 0 ? 0 : -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Endpoints as file descriptors (read/write)                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One message is four machine words: word0 carries the payload length and
+ * words1..3 carry the payload.  The layout is the ABI documented in
+ * kernel/ipc.h and shared with user-space servers.
+ *
+ * Payload bytes are copied word by word through a uint8_t view so the
+ * same code works for 32- and 64-bit words.
+ */
+
+int ipc_endpoint_read(int fd, void *buf, size_t len, size_t *done)
+{
+    uintptr_t msg[4];
+    uintptr_t nbytes;
+    int cap = -1;
+
+    if (done)
+        *done = 0;
+    if (!buf || !done)
+        return -EINVAL;
+
+    if (ipc_recv_words(fd, msg, &cap) < 0)
+        return -EIO;
+
+    /*
+     * read(2) has no capability output.  A message that carried one
+     * would leak its descriptor, so close it; the console protocol never
+     * transfers capabilities.
+     */
+    if (cap >= 0)
+        fd_close(cap);
+
+    nbytes = msg[0];
+    if (nbytes > (uintptr_t)len ||
+        nbytes > (uintptr_t)IPC_MSG_PAYLOAD_MAX)
+        return -EINVAL; /* no truncation: the message is consumed and lost */
+
+    /*
+     * @buf is user memory, and the receive above may have blocked: the
+     * caller's SUM window (riscv64) does not survive a context switch, so
+     * bracket this copy again, exactly like the other IPC copies.
+     */
+    {
+        const uintptr_t old = arch_user_access_begin();
+
+        memcpy(buf, (const uint8_t *)&msg[1], (size_t)nbytes);
+        arch_user_access_end(old);
+    }
+    *done = (size_t)nbytes;
+    return 0;
+}
+
+int ipc_endpoint_write(int fd, const void *buf, size_t len, size_t *done)
+{
+    const uint8_t *src = (const uint8_t *)buf;
+    size_t total = 0;
+
+    if (done)
+        *done = 0;
+    if (!buf || !done)
+        return -EINVAL;
+
+    while (total < len)
+    {
+        uintptr_t msg[4] = { 0, 0, 0, 0 };
+        size_t chunk = len - total;
+
+        if (chunk > IPC_MSG_PAYLOAD_MAX)
+            chunk = IPC_MSG_PAYLOAD_MAX;
+
+        msg[0] = (uintptr_t)chunk;
+        /*
+         * @src is user memory and a previous send may have blocked, so
+         * each chunk copy gets its own SUM window (no-op on i386).
+         */
+        {
+            const uintptr_t old = arch_user_access_begin();
+
+            memcpy(&msg[1], src + total, chunk);
+            arch_user_access_end(old);
+        }
+
+        /* Synchronous send: blocks until a receiver takes this chunk. */
+        if (ipc_send(fd, msg[0], msg[1], msg[2], msg[3],
+                     (uintptr_t)-1) < 0)
+        {
+            *done = total;
+            /* A partial write reports what was delivered; nothing is EIO. */
+            return total > 0 ? 0 : -EIO;
+        }
+        total += chunk;
+    }
+
+    *done = total;
+    return 0;
 }

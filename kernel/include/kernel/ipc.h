@@ -1,6 +1,7 @@
 #ifndef KERNEL_IPC_H
 #define KERNEL_IPC_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /**
@@ -99,5 +100,53 @@ int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
  * this task owes no reply.
  */
 int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
+
+/*
+ * ENDPOINTS AS FILE DESCRIPTORS (read/write)
+ *
+ * An endpoint handle can also be used with the ordinary descriptor
+ * calls, which is what lets a program talk to a server without any
+ * extra ABI:
+ *
+ *   write(fd, buf, len)   requires OBJECT_ACCESS_WRITE.  The buffer is
+ *                         split into messages: word0 = chunk length,
+ *                         words1..3 = up to IPC_MSG_PAYLOAD_MAX payload
+ *                         bytes.  Each message is sent synchronously
+ *                         (ipc_send blocks until a receiver takes it).
+ *                         Returns the total byte count, or a negative
+ *                         errno; a failure after some bytes were
+ *                         delivered reports the partial count instead
+ *                         (a short write), exactly like a device.
+ *
+ *   read(fd, buf, len)    requires OBJECT_ACCESS_READ.  Blocks for ONE
+ *                         message, then copies word0 payload bytes from
+ *                         words1..3 into buf.  There is no message
+ *                         truncation: word0 > len (or a malformed
+ *                         word0 > IPC_MSG_PAYLOAD_MAX) is -EINVAL and
+ *                         the message is consumed.  Returns word0.
+ *
+ * A capability carried by a message has no place to go through read(2),
+ * so the received fd is closed (the console protocol never transfers
+ * capabilities).  close() is generic; lseek() is -ESPIPE, fstat() is
+ * -EBADF and getdents64() is -ENOTDIR on an endpoint (none of them has a
+ * meaning for a message queue), and O_NONBLOCK is accepted by fcntl but
+ * endpoint I/O stays blocking.
+ *
+ * The message layout is shared user/kernel ABI: one machine word of
+ * length followed by the payload words.  On i386 one message carries
+ * 12 payload bytes, on riscv64 24 (three 8-byte words).
+ */
+#define IPC_MSG_PAYLOAD_MAX (3 * sizeof(uintptr_t))
+
+struct object_type;
+
+/** endpoint_object_type - The endpoint type descriptor (kernel/ipc/ipc.c). */
+struct object_type *endpoint_object_type(void);
+
+/** ipc_endpoint_read - read(2) on an endpoint fd (see above). */
+int ipc_endpoint_read(int fd, void *buf, size_t len, size_t *done);
+
+/** ipc_endpoint_write - write(2) on an endpoint fd (see above). */
+int ipc_endpoint_write(int fd, const void *buf, size_t len, size_t *done);
 
 #endif /* KERNEL_IPC_H */

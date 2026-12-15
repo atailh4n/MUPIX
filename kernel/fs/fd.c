@@ -2,6 +2,7 @@
 
 #include <kernel/console.h>
 #include <kernel/errno_map.h>
+#include <kernel/ipc.h>
 #include <kernel/object.h>
 #include <kernel/pipe.h>
 #include <kernel/sched.h>
@@ -319,6 +320,7 @@ int fd_open(const char *path, uint32_t flags)
 /*
  * Read/write dispatch on the object type: a vfs_file goes to the VFS, a
  * pipe end to the pipe (which may block), a console to the console object,
+ * an endpoint to message IPC (kernel/ipc.h documents the message layout),
  * anything else is not readable or writable through a descriptor.
  */
 int fd_read(int fd, void *buf, size_t len, size_t *done)
@@ -341,6 +343,9 @@ int fd_read(int fd, void *buf, size_t len, size_t *done)
 
     if (object->type == console_object_type())
         return console_object_read(object, buf, len, done);
+
+    if (object->type == endpoint_object_type())
+        return ipc_endpoint_read(fd, buf, len, done);
 
     if (object->type != &vfs_file_object_type)
         return -EBADF;
@@ -373,6 +378,9 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
 
     if (object->type == console_object_type())
         return console_object_write(object, buf, len, done);
+
+    if (object->type == endpoint_object_type())
+        return ipc_endpoint_write(fd, buf, len, done);
 
     if (object->type != &vfs_file_object_type)
         return -EBADF;

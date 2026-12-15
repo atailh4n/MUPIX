@@ -10,12 +10,59 @@
  * The prompt shows the current directory: "mupix:/disk$ ".
  */
 #include <display.h>
+#include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "exec.h"
 #include "line.h"
+
+/*
+ * Direct-console spare.
+ *
+ * The console server is a separate process: if it cannot be started, or
+ * the endpoint is destroyed under us, the shell must still be able to
+ * talk to the user.  Before swapping 0/1/2 the shell dups the real
+ * console to private descriptors and keeps them for its lifetime.
+ * FD_CLOEXEC keeps them out of every program it runs.
+ */
+static int g_console_in = -1;
+static int g_console_out = -1;
+
+static void console_spare_acquire(void)
+{
+    g_console_in = dup(0);
+    g_console_out = dup(1);
+    if (g_console_in >= 0)
+        fcntl(g_console_in, F_SETFD, FD_CLOEXEC);
+    if (g_console_out >= 0)
+        fcntl(g_console_out, F_SETFD, FD_CLOEXEC);
+}
+
+/* Put the real console back on 0/1/2 and drop the spares. */
+static void console_spare_restore(void)
+{
+    if (g_console_in >= 0) {
+        dup2(g_console_in, 0);
+        close(g_console_in);
+        g_console_in = -1;
+    }
+    if (g_console_out >= 0) {
+        dup2(g_console_out, 1);
+        dup2(g_console_out, 2);
+        close(g_console_out);
+        g_console_out = -1;
+    }
+}
+
+/* Write to the real console even while 0/1/2 are endpoints. */
+static void direct_write(const char *s)
+{
+    if (g_console_out >= 0)
+        write(g_console_out, s, (int)strlen(s));
+}
 
 static void write_str(const char *s)
 {
@@ -24,11 +71,169 @@ static void write_str(const char *s)
     while (n > 0) {
         int w = write(1, s, n);
 
-        if (w <= 0)
+        if (w <= 0) {
+            /*
+             * The endpoint was destroyed (or fd 1 is otherwise
+             * unusable): finish on the direct-console spare instead of
+             * dropping the output.  A server that is merely stuck is a
+             * different case: a blocking send waits for it, which is the
+             * documented price of synchronous IPC.
+             */
+            direct_write(s);
             break;
+        }
         s += w;
         n -= w;
     }
+}
+
+/*
+ * Console-server startup.
+ *
+ * At boot init execs the shell with the real console on 0/1/2.  The shell
+ * creates two endpoints, runs consrv (user/consrv) as a child with the
+ * server ends, and dup2()s the client ends onto 0/1/2: from then on every
+ * program talks to the console through IPC, and the real console belongs
+ * to consrv.
+ *
+ * Two endpoints, one per direction (0 = input, 1/2 = output), instead of
+ * one shared endpoint: with synchronous rendezvous IPC a single endpoint
+ * has two receivers on the server side (the parent and the input child)
+ * plus the client, so a KEY can land in the parent and forwarding it can
+ * deadlock against the client's own write.  consrv.c documents this.
+ *
+ * RECURSION GUARD: after the dup2, fd 0 is an endpoint handle granted
+ * READ|WRITE, while the direct console at fd 0 is granted READ only.
+ * fcntl(F_GETFL) reports the granted access of a non-file object, so the
+ * shell can tell "already served" from "still direct" without a new
+ * syscall (fstat keeps rejecting non-files).  A nested `shell` therefore
+ * skips the server; a shell started with stdin redirected from a regular
+ * file also looks non-console and starts one, which is fine: its writes
+ * still need a console somewhere.
+ */
+static const char *consrv_path(void)
+{
+    /* i386 execve matches the exact MUPIXFS basename; riscv64 resolves a
+     * VFS path against the working directory. */
+    return sizeof(void *) == 4 ? "consrv" : "/consrv";
+}
+
+static int console_is_served(void)
+{
+    int fl = fcntl(0, F_GETFL, 0);
+
+    return fl >= 0 && (fl & O_RDWR) == O_RDWR;
+}
+
+/*
+ * Start the console server and move 0/1/2 onto its endpoints.  Returns 0
+ * when the shell now talks to the server, -1 to stay on the direct
+ * console.
+ *
+ * ORDERING IS THE CONTRACT: fork/exec happens BEFORE any dup2.  consrv
+ * must own the real console on its 0/1/2, and only the shell process gets
+ * its own 0/1/2 replaced.  A server that inherited an endpoint as fd 1
+ * would write messages to itself - and block, because it is the receiver
+ * that is not receiving.  The fork copies the address space and the fd
+ * table, so the parent's later dup2 cannot reach the child.
+ *
+ * exec failure is detected with a CLOEXEC pipe: the write end closes on a
+ * successful exec (the parent reads EOF), and on failure the child writes
+ * one byte first, so the shell never swaps onto an endpoint nobody serves.
+ */
+static int start_console_server(void)
+{
+    struct mupix_stat st;
+    int out_ep, in_ep, srv_out, srv_in, pid;
+    int fail_pipe[2] = { -1, -1 };
+    char out_arg[16];
+    char in_arg[16];
+    char *args[4];
+    int execed;
+
+    /* Do not hand the shell to a server that is not in the image. */
+    if (stat(consrv_path(), &st) < 0)
+        return -1;
+
+    /* Spare the console before anything can replace it. */
+    console_spare_acquire();
+    if (g_console_in < 0 || g_console_out < 0) {
+        console_spare_restore();
+        return -1;
+    }
+
+    out_ep = endpoint_create();
+    in_ep = out_ep >= 0 ? endpoint_create() : -1;
+    srv_out = in_ep >= 0 ? dup(out_ep) : -1;
+    srv_in = srv_out >= 0 ? dup(in_ep) : -1;
+    if (srv_in < 0 || pipe2(fail_pipe, 0) < 0) {
+        if (fail_pipe[0] >= 0) {
+            close(fail_pipe[0]);
+            close(fail_pipe[1]);
+        }
+        if (srv_out >= 0)
+            close(srv_out);
+        if (srv_in >= 0)
+            close(srv_in);
+        if (out_ep >= 0)
+            close(out_ep);
+        if (in_ep >= 0)
+            close(in_ep);
+        console_spare_restore();
+        return -1;
+    }
+    fcntl(fail_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    pid = fork();
+    if (pid == 0) {
+        /*
+         * The server keeps the console 0/1/2 and its endpoint fds: no
+         * dup2 has happened yet, here or in the parent.
+         */
+        close(fail_pipe[0]);
+        close(out_ep);
+        close(in_ep);
+        itoa(srv_out, out_arg);
+        itoa(srv_in, in_arg);
+        args[0] = (char *)"consrv";
+        args[1] = out_arg;
+        args[2] = in_arg;
+        args[3] = 0;
+        execve(consrv_path(), args, 0);
+        write(fail_pipe[1], "X", 1); /* exec failed: tell the parent */
+        exit(127);
+    }
+    close(fail_pipe[1]);
+    close(srv_out);
+    close(srv_in);
+    if (pid < 0) {
+        close(fail_pipe[0]);
+        close(out_ep);
+        close(in_ep);
+        console_spare_restore();
+        return -1;
+    }
+
+    /* Bounded by the child's exec: EOF means it succeeded. */
+    {
+        char b;
+
+        execed = read(fail_pipe[0], &b, 1) <= 0;
+    }
+    close(fail_pipe[0]);
+
+    if (!execed || dup2(in_ep, 0) < 0 || dup2(out_ep, 1) < 0 ||
+        dup2(out_ep, 2) < 0) {
+        direct_write("shell: console server failed, direct console kept\n");
+        console_spare_restore();
+        close(out_ep);
+        close(in_ep);
+        return -1;
+    }
+
+    close(out_ep);
+    close(in_ep);
+    return 0;
 }
 
 static const char *build_prompt(char *buf, int cap)
@@ -84,6 +289,11 @@ int main(int argc, char *argv[])
 #else
     (void)0;
 #endif
+
+    /* Move the session behind the user-space console server.  On failure
+     * the shell stays on the direct console it was started with. */
+    if (!console_is_served())
+        start_console_server();
 
     write_str("MUPIX Shell v0.2\n");
     write_str("Type 'help' for commands.\n");

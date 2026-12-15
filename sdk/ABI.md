@@ -351,13 +351,14 @@ errno (`-ENOENT`, `-EACCES`, `-EROFS`, `-EISDIR`, `-EINVAL`, `-EMFILE`, ...).
 descriptor into `buf` and returns the byte count. Requires `fd >= 0`, a
 writable buffer and `len > 0`. `read(0, ...)` reads console input when fd 0
 is the console object, or whatever fd 0 has been redirected to (a file, a
-pipe, ...).
+pipe, an endpoint - section 6.3.1, ...).
 
 **15 `writefd(fd, buf, len)`** writes `len` bytes through the descriptor.
 There is no console special case: fd 1 and 2 are ordinary descriptors that
 normally refer to console objects (installed at user-mode entry), so
-`write(1, ...)` prints and `dup2(file, 1)` redirects it. Returns the byte
-count or a negative errno.
+`write(1, ...)` prints and `dup2(file, 1)` redirects it. Writing to an
+endpoint fd sends IPC messages (section 6.3.1). Returns the byte count or
+a negative errno.
 
 **16 `closefd(fd)`** closes any descriptor (file, endpoint, shm, pipe end,
 console, restricted capability). Returns `0`, or `-EBADF` for an invalid
@@ -842,6 +843,28 @@ installs a handle granting `ACCESS_READ | ACCESS_WRITE`, and returns it.
   until it replies. This guarantees a caller is never lost.
 * If a server exits while it owes a reply, the caller is woken with an
   error and `call` returns `-EINVAL`.
+
+### 6.3.1 Endpoints as file descriptors
+
+An endpoint handle also works with the ordinary descriptor calls
+(`kernel/ipc.h` has the kernel-side contract):
+
+* `write(fd, buf, len)` requires `ACCESS_WRITE`. The buffer is split into
+  messages `{ word0 = chunk length, words1..3 = payload }`, each sent
+  synchronously (blocking until a receiver takes it). One message carries
+  `3 * sizeof(uintptr_t)` payload bytes: 12 on i386, 24 on riscv64. Returns
+  the bytes delivered; a failure after some messages is reported as a
+  short write, like a device.
+* `read(fd, buf, len)` requires `ACCESS_READ`. Blocks for **one** message
+  and copies its `word0` payload bytes from words1..3 into `buf`. A
+  message longer than `len` (or a malformed length) is `-EINVAL` and is
+  consumed: there is no message truncation.
+* A capability carried by such a message has no output channel through
+  `read`, so the received handle is closed.
+* `close` is generic. `lseek` is `-ESPIPE`, `fstat` is `-EBADF` and
+  `getdents64` is `-ENOTDIR` (none of them has a meaning for a message
+  queue); `fcntl` reports the access mode from the granted rights, and
+  although `F_SETFL` accepts `O_NONBLOCK`, endpoint I/O stays blocking.
 
 ### 6.4 Capability transfer
 
