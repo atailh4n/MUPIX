@@ -44,8 +44,8 @@ jobs:
 
       - name: Verify kernel binary
         run: |
-          file kernel.bin
-          readelf -h kernel.bin
+          file build/i386/kernel.bin
+          readelf -h build/i386/kernel.bin
 
       - name: Verify userspace binaries
         run: |
@@ -56,8 +56,8 @@ jobs:
 
       - name: Verify initrd image
         run: |
-          file mupixfs.img
-          hexdump -C mupixfs.img | head -20
+          file build/i386/mupixfs.img
+          hexdump -C build/i386/mupixfs.img | head -20
 
       - name: Run host unit tests
         run: make test-host
@@ -69,8 +69,8 @@ jobs:
       - name: QEMU boot smoke test
         run: |
           timeout 30 qemu-system-i386 \
-            -kernel kernel.bin \
-            -initrd mupixfs.img \
+            -kernel build/i386/kernel.bin \
+            -initrd build/i386/mupixfs.img \
             -serial stdio \
             -display none \
             -no-reboot \
