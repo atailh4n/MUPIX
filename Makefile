@@ -353,6 +353,25 @@ else
 all: $(KERNEL_BIN) $(INITRD)
 	@ln -sf $(KERNEL_BIN) kernel.bin
 	@ln -sf $(INITRD) mupixfs.img
+
+# Versions.  The kernel version and codename are defined once in
+# kernel/include/kernel/version.h; the ABI version lives in sdk/VERSION.
+# PROGRAM_VERSIONS is the per-program table (name:version) printed by
+# `make version`.
+MUPIX_VERSION  := $(shell awk '/#define MUPIX_VERSION_(MAJOR|MINOR|PATCH)/ {printf "%s%s", sep, $$3; sep="."}' kernel/include/kernel/version.h)
+MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kernel/include/kernel/version.h)
+PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
+	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
+	ping:0.1 httpget:0.1
+
+version:
+	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
+	@echo "ABI   $(shell cat sdk/VERSION 2>/dev/null || echo unknown)"
+	@echo "programs:"
+	@for p in $(PROGRAM_VERSIONS); do \
+		printf "  %-12s %s\n" "$${p%%:*}" "$${p##*:}"; \
+	done
+
 endif
 
 # Kernel binary
@@ -763,4 +782,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all clean distclean run run-headless run-disk disk iso usb test test-build test-host check sdk sdk-examples musl musl-run
+.PHONY: all clean distclean run run-headless run-disk disk iso usb version test test-build test-host check sdk sdk-examples musl musl-run

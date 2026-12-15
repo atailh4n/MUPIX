@@ -2,6 +2,7 @@
 #define KERNEL_UTSNAME_H
 
 #include <stddef.h>
+#include <kernel/version.h>
 
 /**
  * uname(2) result (syscall 54).
@@ -30,8 +31,8 @@ struct mupix_utsname
 /* The values the kernel reports. */
 #define MUPIX_UNAME_SYSNAME   "MUPIX"
 #define MUPIX_UNAME_NODENAME  "mupix"
-#define MUPIX_UNAME_RELEASE   "0.11"
-#define MUPIX_UNAME_VERSION   "MUPIX kernel 0.11"
+#define MUPIX_UNAME_RELEASE   MUPIX_VERSION_STRING
+#define MUPIX_UNAME_VERSION   MUPIX_VERSION_FULL " kernel"
 #define MUPIX_UNAME_DOMAIN    ""
 
 /* The architecture name, from the compiler's predefined macros. */

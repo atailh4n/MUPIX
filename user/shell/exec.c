@@ -32,6 +32,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdio.h>
+#include <sys/utsname.h>
 
 #include "parse.h"
 #include "exec.h"
@@ -392,11 +394,24 @@ static int b_exit(int argc, char **argv)
     return argc > 1 ? parse_int(argv[1]) : sh_last_status;
 }
 
+static int b_version(int argc, char **argv)
+{
+    struct utsname u;
+
+    (void)argc;
+    (void)argv;
+    if (uname(&u) == 0)
+        printf("%s %s (%s)\n", u.sysname, u.version, u.machine);
+    else
+        out_str("version: uname failed\n");
+    return 0;
+}
+
 static int b_help(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    out_str("Builtins: cd pwd export unset exit help echo true false\n");
+    out_str("Builtins: cd pwd export unset exit help version echo true false\n");
     out_str("          mkdir rm touch clear reboot shutdown\n");
     out_str("Programs are found through PATH (default \"/\").\n");
     out_str("Operators: | > >> < && || ;  and $(...) substitution.\n");
@@ -532,6 +547,7 @@ static const builtin g_builtins[] = {
     { "unset", b_unset },
     { "exit", b_exit },
     { "help", b_help },
+    { "version", b_version },
     { "echo", b_echo },
     { "true", b_true },
     { "false", b_false },
