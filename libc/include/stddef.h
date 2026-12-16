@@ -12,4 +12,16 @@ typedef __SIZE_TYPE__ size_t;
 typedef __PTRDIFF_TYPE__ ptrdiff_t;
 typedef __WCHAR_TYPE__ wchar_t;
 
+/*
+ * C11 7.17: the type with the greatest alignment requirement.  clang's
+ * predefined alignment for the target's widest scalar is the right
+ * choice: 8 on i386 (long long/double) and 16 on riscv64 (long double).
+ * The kernel heap uses it so kmalloc() returns storage suitable for any
+ * object, not just 4-byte-friendly ones.
+ */
+typedef struct {
+    long long __ll;
+    long double __ld;
+} max_align_t;
+
 #endif

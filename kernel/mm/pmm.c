@@ -27,7 +27,7 @@
 
 /* Optional boot-time consistency check (off by default). */
 #ifndef PMM_SELF_CHECK
-#define PMM_SELF_CHECK 0
+#define PMM_SELF_CHECK 1
 #endif
 
 static phys_addr_t k_start;
@@ -51,6 +51,15 @@ static uint8_t *bitmap = bootstrap_bitmap;
 
 static size_t bitmap_length = 0;   // size of the bitmap in bytes
 static size_t total_pages;         // total frames managed
+
+/*
+ * Search hint: the frame index where the next scan for a free frame
+ * starts.  Allocation advances it; freeing a frame below it pulls it
+ * back so freed frames are reused immediately.  It is only a hint (both
+ * scans wrap and still cover the whole bitmap), so first-fit correctness
+ * does not depend on it.
+ */
+static size_t alloc_cursor;
 
 /*
  * First managed physical address.  Bit N of the bitmap describes
@@ -292,24 +301,101 @@ static void pmm_self_check(void)
 }
 #endif
 
+static inline bool bitmap_test(size_t page)
+{
+    return (bitmap[page >> 3] & (uint8_t)(1u << (page & 7))) != 0;
+}
+
+static inline void bitmap_set(size_t page)
+{
+    bitmap[page >> 3] |= (uint8_t)(1u << (page & 7));
+}
+
+static inline void bitmap_clear(size_t page)
+{
+    bitmap[page >> 3] &= (uint8_t)~(1u << (page & 7));
+}
+
+/* Lowest clear bit at or after @from in @bits; 8 when none. */
+static size_t lowest_clear_bit(uint8_t bits, unsigned from)
+{
+    const uint8_t masked =
+        (uint8_t)((uint8_t)~bits & (uint8_t)(0xFFu << from));
+
+    for (unsigned bit = from; bit < 8; bit++)
+    {
+        if (masked & (uint8_t)(1u << bit))
+            return bit;
+    }
+    return 8;
+}
+
+/**
+ * bitmap_first_free - First free frame index at/after @start, wrapping once.
+ *
+ * Fully used bytes are skipped as a unit, so the scan cost is proportional
+ * to the number of non-empty bytes rather than to every frame.  Returns
+ * (size_t)-1 when no frame is free.
+ */
+static size_t bitmap_first_free(size_t start)
+{
+    if (total_pages == 0)
+        return (size_t)-1;
+    if (start >= total_pages)
+        start = 0;
+
+    size_t page = start;
+    size_t limit = total_pages;
+
+    for (int pass = 0; pass < 2; pass++)
+    {
+        while (page < limit)
+        {
+            const size_t byte_index = page >> 3;
+
+            if ((page & 7u) == 0 && bitmap[byte_index] == 0xFFu)
+            {
+                page = (byte_index + 1) * 8;
+                continue;
+            }
+
+            const size_t bit =
+                lowest_clear_bit(bitmap[byte_index], (unsigned)(page & 7u));
+            if (bit < 8)
+            {
+                const size_t found = byte_index * 8 + bit;
+                if (found < limit)
+                    return found;
+                break;
+            }
+            page = (byte_index + 1) * 8;
+        }
+
+        /* Pass 0 covered [start, total_pages); pass 1 covers [0, start). */
+        if (start == 0)
+            break;
+        page = 0;
+        limit = start;
+    }
+
+    return (size_t)-1;
+}
+
 /**
  * bitmap_alloc_frame - Allocate a single frame from the current bitmap
+ *
+ * Returns 0 when the bitmap has no free frame.  Physical frame 0 is
+ * always reserved (null-pointer guard), so 0 is unambiguously "none".
  */
 static phys_addr_t bitmap_alloc_frame(void)
 {
-    for (size_t page = 0; page < total_pages; page++)
-    {
-        const size_t byte_index = page / 8;
-        const size_t bit_index  = page % 8;
+    const size_t page = bitmap_first_free(alloc_cursor);
+    if (page == (size_t)-1)
+        return 0;
 
-        if ((bitmap[byte_index] & (uint8_t)(1u << bit_index)) == 0)
-        {
-            bitmap[byte_index] |= (uint8_t)(1u << bit_index);
-            return managed_base + page * PMM_FRAME_SIZE;
-        }
-    }
-    panic("PMM: out of memory");
-    return 0;
+    bitmap_set(page);
+    alloc_cursor = (page + 1 < total_pages) ? page + 1 : 0;
+    return managed_base + (phys_addr_t)page * PMM_FRAME_SIZE;
 }
 
 void pmm_init(const boot_memmap_t *pmm_mmap)
@@ -318,6 +404,13 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
         panic("PMM: invalid memory map");
     if (pmm_mmap->region_count > PMM_MAX_REGIONS)
         panic("PMM: too many memory map regions");
+
+    /* Make pmm_init() re-entrant for tests and future re-init paths. */
+    reserved_list_count = 0;
+    unmanaged_bytes = 0;
+    alloc_cursor = 0;
+    pool_index = 0;
+    memset(bootstrap_bitmap, 0, sizeof(bootstrap_bitmap));
 
     k_start = arch_kernel_phys_start();
     k_end   = arch_kernel_phys_end();
@@ -437,6 +530,14 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     pool_index = PMM_POOL_SIZE;
 }
 
+/**
+ * pmm_alloc - Allocate one 4 KiB physical frame
+ *
+ * Returns 0 when physical memory is exhausted; callers must handle the
+ * failure (or apply an explicit boot-time panic policy of their own).
+ * Physical address 0 is the reserved null-pointer guard and is never
+ * returned as a valid frame.
+ */
 phys_addr_t pmm_alloc(void)
 {
     uint32_t flags;
@@ -454,6 +555,67 @@ phys_addr_t pmm_alloc(void)
     return frame;
 }
 
+/**
+ * bitmap_find_run - Find @count consecutive free frames
+ *
+ * Two passes from the cursor (which wraps once) with byte-level skipping
+ * of fully used bytes.  Caller holds pmm_lock.
+ */
+static bool bitmap_find_run(size_t count, size_t *out_page)
+{
+    if (count == 0 || count > total_pages)
+        return false;
+
+    size_t start = alloc_cursor;
+    if (start >= total_pages)
+        start = 0;
+
+    size_t page = start;
+    size_t limit = total_pages;
+
+    for (int pass = 0; pass < 2; pass++)
+    {
+        size_t run_start = 0;
+        size_t run_len = 0;
+
+        while (page < limit)
+        {
+            const size_t byte_index = page >> 3;
+
+            if ((page & 7u) == 0 && bitmap[byte_index] == 0xFFu)
+            {
+                page = (byte_index + 1) * 8;
+                run_len = 0;
+                continue;
+            }
+
+            if (bitmap_test(page))
+            {
+                run_len = 0;
+            }
+            else
+            {
+                if (run_len == 0)
+                    run_start = page;
+                run_len++;
+                if (run_len == count)
+                {
+                    *out_page = run_start;
+                    return true;
+                }
+            }
+            page++;
+        }
+
+        if (start == 0)
+            break;
+        page = 0;
+        limit = start;
+    }
+
+    return false;
+}
+
 bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
 {
     if (num_frames == 0 || out_addr == NULL)
@@ -462,63 +624,72 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
     uint32_t flags;
     spin_lock_irqsave(&pmm_lock, &flags);
 
-    for (size_t i = 0; i + num_frames <= total_pages; i++) {
-        size_t j;
-        for (j = 0; j < num_frames; j++) {
-            const size_t page = i + j;
-            const size_t byte_index = page / 8;
-            const size_t bit_index  = page % 8;
-            if (bitmap[byte_index] & (1 << bit_index))
-                break;
-        }
-        if (j == num_frames) {
-            // Found a contiguous run
-            for (size_t k = 0; k < num_frames; k++) {
-                size_t page = i + k;
-                size_t byte_index = page / 8;
-                size_t bit_index  = page % 8;
-                bitmap[byte_index] |= (1 << bit_index);
-            }
-            *out_addr = managed_base + i * PMM_FRAME_SIZE;
-            spin_unlock_irqrestore(&pmm_lock, flags);
-            return true;
-        }
-        i += j; // skip broken run efficiently
+    size_t page = 0;
+    if (!bitmap_find_run(num_frames, &page))
+    {
+        spin_unlock_irqrestore(&pmm_lock, flags);
+        return false;
     }
 
+    for (size_t k = 0; k < num_frames; k++)
+        bitmap_set(page + k);
+
+    const size_t next = page + num_frames;
+    alloc_cursor = (next < total_pages) ? next : 0;
+    *out_addr = managed_base + (phys_addr_t)page * PMM_FRAME_SIZE;
+
     spin_unlock_irqrestore(&pmm_lock, flags);
+    return true;
+}
+
+/*
+ * Reject a free with a diagnostic instead of silently ignoring it or
+ * clearing a bit the caller does not own.  The bitmap is left unchanged,
+ * so a refused free cannot corrupt accounting or release a reserved frame.
+ */
+static bool reject_free(phys_addr_t frame, const char *why)
+{
+    console_puts("PMM: refusing free of 0x");
+    console_put_hex((uintptr_t)frame);
+    console_puts(": ");
+    console_puts(why);
+    console_putc('\n');
     return false;
 }
 
-void pmm_free(phys_addr_t frame)
+bool pmm_free(phys_addr_t frame)
 {
+    if ((frame & (PMM_FRAME_SIZE - 1)) != 0)
+        return reject_free(frame, "unaligned address");
+
+    if (frame == 0)
+        return reject_free(frame, "null-pointer guard frame");
+
+    if (frame < managed_base)
+        return reject_free(frame, "outside the managed range");
+
+    const uint64_t offset = (uint64_t)frame - (uint64_t)managed_base;
+    const uint64_t page64 = offset / PMM_FRAME_SIZE;
+    if (page64 >= (uint64_t)total_pages)
+        return reject_free(frame, "outside the managed range");
+
+    const size_t page = (size_t)page64;
+
     uint32_t flags;
     spin_lock_irqsave(&pmm_lock, &flags);
 
-    if (frame < managed_base) {
+    if (!bitmap_test(page))
+    {
         spin_unlock_irqrestore(&pmm_lock, flags);
-        return;
+        return reject_free(frame, "double free");
     }
 
-    size_t page = (frame - managed_base) / PMM_FRAME_SIZE;
-    if (page >= total_pages) {
-        spin_unlock_irqrestore(&pmm_lock, flags);
-        return;
-    }
-
-    size_t byte_index = page / 8;
-    size_t bit_index  = page % 8;
-
-    if (!(bitmap[byte_index] & (1 << bit_index))) {
-        spin_unlock_irqrestore(&pmm_lock, flags);
-        console_puts("DOUBLE FREE at frame: ");
-        console_put_hex((uintptr_t)frame);
-        console_puts("\n");
-        panic("PMM: Double free detected");
-    }
-    bitmap[byte_index] &= ~(1 << bit_index);
+    bitmap_clear(page);
+    if (page < alloc_cursor)
+        alloc_cursor = page;
 
     spin_unlock_irqrestore(&pmm_lock, flags);
+    return true;
 }
 
 phys_addr_t pmm_max_phys(void)
@@ -546,7 +717,15 @@ static size_t pmm_free_frames_locked(void)
         if (!(bitmap[page / 8] & (uint8_t)(1u << (page % 8))))
             free_frames++;
     }
-    return free_frames;
+
+    /*
+     * Frames parked in the early pool were marked used in the bitmap but
+     * are still handed out by pmm_alloc(), so they are allocatable free
+     * frames too.  Counting them keeps free_frames/used_frames honest:
+     * free_frames is exactly how many more pmm_alloc() calls can succeed
+     * before anything is freed.
+     */
+    return free_frames + (size_t)pool_index;
 }
 
 size_t pmm_free_frames(void)

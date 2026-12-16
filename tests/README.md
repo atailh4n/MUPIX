@@ -18,7 +18,8 @@ change breaks a test:
 | `test_mupixfs` | `tests/test_mupixfs.c` | Mirror: parses a MUPIXFS image by reimplementing the layout; does not compile `kernel/fs/mupixfs.c`. |
 | `test_elf` | `tests/test_elf.c` | Mirror: validates ELF32 headers/phdrs with its own structs; does not compile `arch/i386/kernel/elf32.c`. |
 | `test_libc_string` | `tests/test_libc_string.c` | Mirror: exercises the **host** libc's `string.h`, not `libc/src/string.c`; it pins down expected semantics only. |
-| `test_pmm` | `tests/test_pmm.c` | Mirror: a simplified bitmap allocator that mirrors `kernel/mm/pmm.c` invariants. |
+| `test_pmm` | `tests/test_pmm.c` + `kernel/mm/pmm.c` | Real code (arch memory layout, console and panic stubbed; includes an allocation/free benchmark). |
+| `test_kmalloc` | `tests/test_kmalloc.c` + `kernel/mm/kmalloc.c` | Real code (fake identity direct map, fake PMM contiguous allocator, captured console/panic): alignment, overflow, split/coalesce, OOM contract, invalid/double free. |
 | `test_object` | `tests/test_object.c` + `kernel/object/object.c` | Real code (kmalloc/kfree and panic stubbed). |
 | `test_block` | `tests/test_block.c` + `kernel/block/block.c` | Real code (in-memory fake devices). |
 | `test_fat32` | `tests/test_fat32.c` + `kernel/fs/fat32.c`, `kernel/block/block.c` | Real code (in-memory fake block devices, programmatically built FAT32 images). |

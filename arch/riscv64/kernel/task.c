@@ -91,10 +91,10 @@ void task_bootstrap(void)
 
 uint32_t task_create(void (*entry)(void))
 {
-    sched_task_t *task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
-    uint8_t *stack = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
-    if (!task || !stack)
-        panic("TASK: out of memory");
+    sched_task_t *task = (sched_task_t *)kmalloc_fatal(
+        sizeof(sched_task_t), "task descriptor");
+    uint8_t *stack = (uint8_t *)kmalloc_fatal(
+        TASK_KERNEL_STACK_SIZE, "kernel stack");
 
     memset(task, 0, sizeof(*task));
     task->pid = sched_alloc_pid();
@@ -108,9 +108,8 @@ uint32_t task_create(void (*entry)(void))
 
     /*
      * The trap frame is TF_SIZE below kernel_stack_top, so the top must
-     * be 16-byte aligned for the RISC-V ABI (kmalloc only guarantees
-     * 4-byte alignment).  stack_base stays the original pointer for
-     * kfree().
+     * be 16-byte aligned for the RISC-V ABI.  stack_base stays the
+     * original pointer for kfree().
      */
     task->kernel_stack_top =
         ((uintptr_t)stack + TASK_KERNEL_STACK_SIZE) & ~(uintptr_t)15;

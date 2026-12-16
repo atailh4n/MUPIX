@@ -62,7 +62,7 @@ static void map_direct_range(uint32_t *dir, uint32_t phys_start, uint32_t phys_e
         if (!(dir[pd_idx] & PAGING_PAGE_PRESENT))
         {
             const phys_addr_t pt_phys = pmm_alloc();
-            if (pt_phys >= BOOTSTRAP_MAP_LIMIT)
+            if (pt_phys == 0 || pt_phys >= BOOTSTRAP_MAP_LIMIT)
                 panic("paging: page table outside the bootstrap map");
 
             uint32_t *pt = (uint32_t *)phys_to_virt(pt_phys);
@@ -427,6 +427,8 @@ void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info)
 
     /* A frame handed out by the PMM must be writable through the direct map. */
     const phys_addr_t probe = pmm_alloc();
+    if (probe == 0)
+        panic("paging: out of memory for direct-map probe");
     volatile uint32_t *probe_virt = (volatile uint32_t *)phys_to_virt(probe);
     *probe_virt = 0x5A5A1234;
     if (*probe_virt != 0x5A5A1234)
@@ -483,6 +485,8 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     if (!(page_dir[pd_idx] & PAGING_PAGE_PRESENT))
     {
         const phys_addr_t new_pt = pmm_alloc();
+        if (new_pt == 0)
+            panic("map_page: out of memory for page table");
         uint32_t *pt = (uint32_t *)phys_to_virt(new_pt);
         memset(pt, 0, PMM_FRAME_SIZE);
         page_dir[pd_idx] = (uint32_t)new_pt | PAGING_PAGE_PRESENT |

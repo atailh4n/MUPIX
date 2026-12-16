@@ -2,6 +2,25 @@
 
 ---
 
+## Unreleased — Memory ownership hardening
+
+- **kmalloc:** `max_align_t`-aligned payloads, overflow-safe sizing, and
+  `NULL` on OOM; added `kmalloc_fatal()` for boot-critical callers.
+  `kfree()` now validates block headers and links, rejects invalid and
+  double frees, and coalesces neighbouring free blocks in O(1).
+- **PMM:** cursor- and word-aware first-fit scanning, OOM returns frame 0,
+  and `pmm_free()` refuses unaligned, out-of-range and double frees without
+  touching the bitmap. Boot self-check is enabled by default on both
+  architectures.
+- **Tests:** real-source host suites for `pmm.c` and `kmalloc.c` (including
+  an allocation benchmark), with clean-build QEMU smoke verified on i386
+  and riscv64.
+- **Docs:** added Memory Ownership & Failure Contracts and updated the
+  Kernel Memory Management guide, including the known gap between
+  reserved and allocated frames in the single bitmap.
+
+---
+
 ## v0.6.0 "Beryl" - 2026-12-15
 
 94 commits since `29adbdb` (the start of this development cycle), ending at

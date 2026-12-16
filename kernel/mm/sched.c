@@ -530,9 +530,8 @@ void sched_wake(sched_task_t *t, int status)
 
 static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
 {
-    sched_task_t *idle = (sched_task_t *)kmalloc(sizeof(sched_task_t));
-    if (!idle)
-        panic("SCHED: Failed to allocate idle task descriptor");
+    sched_task_t *idle = (sched_task_t *)kmalloc_fatal(
+        sizeof(sched_task_t), "idle task descriptor");
 
     memset(idle, 0, sizeof(*idle));
     idle->pid = sched_alloc_pid();

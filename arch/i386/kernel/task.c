@@ -97,14 +97,12 @@ struct object_handle_table *task_handle_table(void)
  */
 uint32_t task_create(void (*entry)(void))
 {
-    sched_task_t *new_task = (sched_task_t *)kmalloc(sizeof(sched_task_t));
-    if (!new_task)
-        panic("TASK: out of memory for task descriptor");
+    sched_task_t *new_task = (sched_task_t *)kmalloc_fatal(
+        sizeof(sched_task_t), "task descriptor");
     memset(new_task, 0, sizeof(sched_task_t));
 
-    uint8_t *stack_mem = (uint8_t *)kmalloc(TASK_KERNEL_STACK_SIZE);
-    if (!stack_mem)
-        panic("TASK: out of memory for kernel stack");
+    uint8_t *stack_mem = (uint8_t *)kmalloc_fatal(
+        TASK_KERNEL_STACK_SIZE, "kernel stack");
     new_task->pid = sched_alloc_pid();
     const uint32_t pid = new_task->pid;
     /* Kernel tasks run as root with no address space of their own. */
@@ -428,7 +426,7 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
     task_handle_table();
     fd_install_console_std();
 
-    void *ks = kmalloc(TASK_KERNEL_STACK_SIZE);
+    void *ks = kmalloc_fatal(TASK_KERNEL_STACK_SIZE, "user kernel stack");
     const uintptr_t kernel_stack_top = (uintptr_t)ks + TASK_KERNEL_STACK_SIZE;
 
     /*

@@ -79,19 +79,32 @@ void pmm_init(const boot_memmap_t *pmm_mmap);
  * pmm_alloc - Allocate a 4KB physical frame
  * @returns
  * `phys_addr_t`: Physical address of the frame, or 0 on failure
- * 
- * Attempts to allocate from the pre-reserved pool first, then falls back
- * to region list if exhausted.
+ *
+ * Allocates from the pre-reserved pool first, then from the frame
+ * bitmap.  Returns 0 (never panics) when physical memory is exhausted;
+ * frame 0 is the reserved null-pointer guard and is never returned.
  */
 phys_addr_t pmm_alloc(void);
 
+/**
+ * pmm_alloc_contiguous - Allocate @num_frames consecutive frames
+ * @returns true on success with *@out_addr set; false when no run of
+ *          that length is free.
+ */
 bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr);
 
 /**
  * pmm_free - Free a physical frame
- * @param frame Physical address of the frame to free
+ * @param frame Physical address of a frame previously returned by
+ *              pmm_alloc() or within a pmm_alloc_contiguous() run
+ * @returns true when the frame was freed; false when the request was
+ *          refused (unaligned, out of managed range, null-guard frame or
+ *          double free) and logged to the console.
+ *
+ * The bitmap is left unchanged on refusal, so a buggy caller cannot
+ * corrupt accounting or free a frame it does not own.
  */
-void pmm_free(phys_addr_t frame);
+bool pmm_free(phys_addr_t frame);
 phys_addr_t pmm_max_phys(void);
 
 /**

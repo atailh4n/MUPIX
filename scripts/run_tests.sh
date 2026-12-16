@@ -20,9 +20,23 @@ clang -O2 -Wall -Wextra -std=c11 -I. tests/test_elf.c -o "$BUILD_DIR/test_elf"
 echo "  Building test_libc_string..."
 clang -O2 -Wall -Wextra -std=c11 -I. tests/test_libc_string.c -o "$BUILD_DIR/test_libc_string"
 
-# Test 4: PMM allocator
+# Test 4: PMM (compiles the real kernel/mm/pmm.c).
+# The arch memory layout is faked (linker bounds + direct-map limit);
+# console and panic are stubbed by the test.  Exercises boot accounting,
+# reservation, OOM-as-zero, free validation (unaligned/range/double),
+# contiguous runs, managed_base offset and performance measurement.
 echo "  Building test_pmm..."
-clang -O2 -Wall -Wextra -std=c11 -I. tests/test_pmm.c -o "$BUILD_DIR/test_pmm"
+clang -O2 -Wall -Wextra -std=c11 -I. -Itests/fakes -Ikernel/include -Iarch/i386/include \
+	tests/test_pmm.c kernel/mm/pmm.c -o "$BUILD_DIR/test_pmm"
+
+# Test 4b: kernel heap allocator (compiles the real kernel/mm/kmalloc.c).
+# The fake arch memory layout is an identity direct map and the fake PMM
+# hands out a static 64 KiB page-aligned heap.  Exercises alignment and
+# overflow, splitting/coalescing, OOM-as-NULL, kmalloc_fatal and
+# invalid/double-free detection.
+echo "  Building test_kmalloc..."
+clang -O2 -Wall -Wextra -std=c11 -I. -Itests/fakes -Ikernel/include -Iarch/i386/include \
+	tests/test_kmalloc.c kernel/mm/kmalloc.c -o "$BUILD_DIR/test_kmalloc"
 
 # Test 5: object manager (compiles the real kernel/object/object.c)
 # Host-side test: uses the host libc headers, so libc/include is not on the
@@ -222,7 +236,8 @@ run_test() {
 run_test "MUPIXFS" "$BUILD_DIR/test_mupixfs"
 run_test "ELF32" "$BUILD_DIR/test_elf"
 run_test "libc string" "$BUILD_DIR/test_libc_string"
-run_test "PMM allocator" "$BUILD_DIR/test_pmm"
+run_test "PMM" "$BUILD_DIR/test_pmm"
+run_test "kmalloc" "$BUILD_DIR/test_kmalloc"
 run_test "Object manager" "$BUILD_DIR/test_object"
 run_test "Block layer" "$BUILD_DIR/test_block"
 run_test "FAT32" "$BUILD_DIR/test_fat32"
