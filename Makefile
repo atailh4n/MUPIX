@@ -934,14 +934,33 @@ run: all
 run-headless: all
 	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
 else ifeq ($(ARCH),amd64)
-run: uefi-img
+# UEFI firmware: Debian ships one combined OVMF.fd, Fedora (and others)
+# a read-only OVMF_CODE.fd plus a writable OVMF_VARS.fd template that must
+# be copied once per boot image.  Both layouts are detected here.
+OVMF_COMBINED := $(firstword $(wildcard /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd))
+OVMF_CODE     := $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF_CODE.fd))
+OVMF_VARS     := $(firstword $(wildcard /usr/share/OVMF/OVMF_VARS.fd /usr/share/ovmf/OVMF_VARS.fd))
+OVMF_VARS_IMG := $(BUILD_DIR)/OVMF_VARS.fd
+
+ifeq ($(OVMF_COMBINED),)
+OVMF_ARGS = -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+            -drive if=pflash,format=raw,file=$(OVMF_VARS_IMG)
+else
+OVMF_ARGS = -bios $(OVMF_COMBINED)
+endif
+
+$(OVMF_VARS_IMG): $(OVMF_VARS)
+	@mkdir -p $(dir $@)
+	@cp $< $@
+
+run: uefi-img $(if $(OVMF_VARS),$(OVMF_VARS_IMG))
 	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
-		-bios /usr/share/ovmf/OVMF.fd \
+		$(OVMF_ARGS) \
 		-drive format=raw,file=$(UEFI_IMG) -serial stdio
 
-run-headless: uefi-img
+run-headless: uefi-img $(if $(OVMF_VARS),$(OVMF_VARS_IMG))
 	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
-		-bios /usr/share/ovmf/OVMF.fd \
+		$(OVMF_ARGS) \
 		-drive format=raw,file=$(UEFI_IMG) -serial stdio -display none -no-reboot
 else
 run: all

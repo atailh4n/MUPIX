@@ -154,10 +154,20 @@ arch_resume_user_frame:
     movq    %rdi, %rsi              /* source: const struct regs *r */
     movq    %gs:8, %rdx             /* current CPU's kernel_stack_top */
     subq    $176, %rdx              /* space for struct regs (22 * 8) */
-    movq    %rdx, %rdi
+
+    /*
+     * The source is a local variable LOWER on this same kernel stack, so
+     * source and destination overlap with destination above source.  A
+     * forward copy would overwrite its own unread tail (it corrupted
+     * rflags/rsp/ss and made iretq #GP), so copy backwards: with
+     * dst > src, reading from the top down is safe.
+     */
+    leaq    176(%rdi), %rsi
+    leaq    176(%rdx), %rdi
     movl    $22, %ecx
-    cld
+    std
     rep     movsq
+    cld                    /* DF must be clear for everything else */
 
     movq    %rdx, %rsp              /* switch to fresh frame at top of kstack */
 
