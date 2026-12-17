@@ -260,16 +260,36 @@ typedef struct tcp_conn
 
 static tcp_conn_t conn;
 static int tcp_in_receive; /* recursion guard: receive may send */
+static int tcp_api_lock;   /* portable atomic lock serializing TCP API calls */
+
+static void tcp_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&tcp_api_lock, 1, __ATOMIC_ACQUIRE))
+        __asm__ volatile("" ::: "memory");
+}
+
+static void tcp_lock_release(void)
+{
+    __atomic_store_n(&tcp_api_lock, 0, __ATOMIC_RELEASE);
+}
 
 int tcp_state(void)
 {
-    return conn.state;
+    return __atomic_load_n(&conn.state, __ATOMIC_ACQUIRE);
+}
+
+static void tcp_reset_locked(void)
+{
+    memset(&conn, 0, sizeof(conn));
+    conn.state = NET_TCP_CLOSED;
 }
 
 void tcp_reset(void)
 {
-    memset(&conn, 0, sizeof(conn));
-    conn.state = NET_TCP_CLOSED;
+    tcp_lock_acquire();
+    tcp_reset_locked();
+    __atomic_store_n(&tcp_in_receive, 0, __ATOMIC_RELEASE);
+    tcp_lock_release();
 }
 
 static uint32_t tcp_rx_used(void)
@@ -383,7 +403,7 @@ void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
 
     if (!dev || !pkt)
         return;
-    if (tcp_in_receive)
+    if (__atomic_exchange_n(&tcp_in_receive, 1, __ATOMIC_ACQ_REL))
     {
         dev->stats.tcp_dropped++;
         return;
@@ -391,28 +411,38 @@ void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
     if (tcp_parse_header(pkt, len, &h) != 0)
     {
         dev->stats.tcp_dropped++;
-        return;
+        goto out;
     }
     if (tcp_checksum(src, dst, pkt, len) != 0)
     {
         dev->stats.bad_checksum++;
-        return;
+        goto out;
     }
     if (conn.state == NET_TCP_CLOSED || src != conn.remote_ip ||
         h.src_port != conn.remote_port || h.dst_port != conn.local_port)
-        return;
+        goto out;
 
-    tcp_in_receive = 1;
     dev->stats.tcp_rx++;
 
-    /* Reset: plausible sequence numbers only (the whole window during the
-     * handshake, since rcv_nxt is not meaningful yet). */
+    /*
+     * RFC 793 section 3.4: in SYN-SENT a RST is acceptable ONLY if ACK is
+     * set and acknowledges our SYN (h.ack == conn.snd_nxt).  In synced
+     * states require h.seq to lie inside our receive window.
+     */
     if (h.flags & NET_TCP_RST)
     {
-        const int plausible =
-            conn.state == NET_TCP_SYN_SENT ||
-            (!tcp_seq_lt(h.seq, conn.rcv_nxt) &&
-             tcp_seq_le(h.seq, conn.rcv_nxt + tcp_advertised_window()));
+        int plausible;
+
+        if (conn.state == NET_TCP_SYN_SENT)
+        {
+            plausible = (h.flags & NET_TCP_ACK) != 0 && h.ack == conn.snd_nxt;
+        }
+        else
+        {
+            plausible = !tcp_seq_lt(h.seq, conn.rcv_nxt) &&
+                        tcp_seq_le(h.seq,
+                                   conn.rcv_nxt + tcp_advertised_window());
+        }
 
         if (plausible)
         {
@@ -442,7 +472,8 @@ void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
     }
 
     /* ACK processing.  An ACK beyond snd_nxt is invalid: answer with the
-     * current state and ignore the segment (RFC 793). */
+     * current state and ignore the segment (RFC 793).  Ignore stale ACKs
+     * when updating snd_wnd so reordered old packets cannot shrink/poison it. */
     if (h.flags & NET_TCP_ACK)
     {
         if (tcp_seq_lt(conn.snd_nxt, h.ack))
@@ -450,11 +481,12 @@ void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
             tcp_send_ack();
             goto out;
         }
-        if (tcp_seq_lt(conn.snd_una, h.ack))
+        if (!tcp_seq_lt(h.ack, conn.snd_una))
         {
-            conn.snd_una = h.ack;
+            if (tcp_seq_lt(conn.snd_una, h.ack))
+                conn.snd_una = h.ack;
+            conn.snd_wnd = h.window;
         }
-        conn.snd_wnd = h.window;
 
         if (conn.state == NET_TCP_FIN_WAIT_1 && conn.snd_una == conn.snd_nxt)
             conn.state = conn.peer_closed ? NET_TCP_TIME_WAIT
@@ -500,7 +532,7 @@ void tcp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
         tcp_send_ack();
 
 out:
-    tcp_in_receive = 0;
+    __atomic_store_n(&tcp_in_receive, 0, __ATOMIC_RELEASE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -512,14 +544,17 @@ int tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks)
     netdev_t *dev = net_first();
     uint8_t mss_opt[4] = { 2, 4, 0, 0 };
     uint64_t deadline, rto;
+    int rc = -ETIMEDOUT;
 
     if (!dev)
         return -ENODEV;
     if (port == 0)
         return -EINVAL;
 
+    tcp_lock_acquire();
+
     /* One connection at a time: a new connect drops whatever is left. */
-    tcp_reset();
+    tcp_reset_locked();
 
     conn.remote_ip = ip;
     conn.remote_port = port;
@@ -537,7 +572,8 @@ int tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks)
     if (tcp_send_seg(NET_TCP_SYN, conn.iss, 0, NULL, 0, mss_opt,
                      sizeof(mss_opt)) < 0)
     {
-        tcp_reset();
+        tcp_reset_locked();
+        tcp_lock_release();
         return -EIO;
     }
 
@@ -550,10 +586,14 @@ int tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks)
 
         net_poll(dev);
         if (conn.state == NET_TCP_ESTABLISHED)
+        {
+            tcp_lock_release();
             return 0;
+        }
         if (conn.reset)
         {
-            tcp_reset();
+            tcp_reset_locked();
+            tcp_lock_release();
             return -ECONNREFUSED;
         }
         if (now >= deadline)
@@ -569,8 +609,9 @@ int tcp_connect(uint32_t ip, uint16_t port, uint32_t timeout_ticks)
         }
     }
 
-    tcp_reset();
-    return -ETIMEDOUT;
+    tcp_reset_locked();
+    tcp_lock_release();
+    return rc;
 }
 
 int tcp_send(const void *buf, size_t len)
@@ -578,27 +619,40 @@ int tcp_send(const void *buf, size_t len)
     netdev_t *dev = net_first();
     const uint8_t *data = buf;
     size_t done = 0;
+    int rc = 0;
 
     if (!dev)
         return -ENODEV;
     if (!data && len)
         return -EINVAL;
+
+    tcp_lock_acquire();
     if (conn.state != NET_TCP_ESTABLISHED)
-        return conn.reset ? -ECONNRESET : -ENOTCONN;
+    {
+        rc = conn.reset ? -ECONNRESET : -ENOTCONN;
+        goto out;
+    }
 
     while (done < len)
     {
         uint32_t seg;
 
         if (conn.reset)
-            return -ECONNRESET;
+        {
+            rc = -ECONNRESET;
+            goto out;
+        }
         if (conn.state != NET_TCP_ESTABLISHED)
-            return -ENOTCONN;
+        {
+            rc = -ENOTCONN;
+            goto out;
+        }
         if (conn.peer_closed && conn.snd_una == conn.snd_nxt &&
             conn.snd_wnd == 0)
         {
             /* The peer is gone for good: nothing can be delivered. */
-            return -EPIPE;
+            rc = -EPIPE;
+            goto out;
         }
 
         seg = tcp_segment_len(conn.snd_wnd, conn.mss_peer,
@@ -617,14 +671,20 @@ int tcp_send(const void *buf, size_t len)
 
                 net_poll(dev);
                 if (conn.reset)
-                    return -ECONNRESET;
+                {
+                    rc = -ECONNRESET;
+                    goto out;
+                }
                 if (conn.snd_wnd != 0)
                 {
                     opened = 1;
                     break;
                 }
                 if (now >= deadline)
-                    return -ETIMEDOUT;
+                {
+                    rc = -ETIMEDOUT;
+                    goto out;
+                }
                 if (now >= probe)
                 {
                     /* Window probe: a pure ACK makes the peer re-announce
@@ -634,7 +694,10 @@ int tcp_send(const void *buf, size_t len)
                 }
             }
             if (!opened)
-                return -ETIMEDOUT;
+            {
+                rc = -ETIMEDOUT;
+                goto out;
+            }
             continue;
         }
 
@@ -642,7 +705,10 @@ int tcp_send(const void *buf, size_t len)
 
         if (tcp_send_seg(NET_TCP_ACK | NET_TCP_PSH, conn.snd_una,
                          conn.rcv_nxt, data + done, seg, NULL, 0) < 0)
-            return -EIO;
+        {
+            rc = -EIO;
+            goto out;
+        }
 
         {
             const uint32_t seq0 = conn.snd_una;
@@ -655,36 +721,69 @@ int tcp_send(const void *buf, size_t len)
 
                 net_poll(dev);
                 if (conn.reset)
-                    return -ECONNRESET;
+                {
+                    rc = -ECONNRESET;
+                    goto out;
+                }
+                if (conn.state != NET_TCP_ESTABLISHED)
+                {
+                    rc = -ENOTCONN;
+                    goto out;
+                }
                 if (conn.snd_una == conn.snd_nxt)
                     break;
                 if (now >= rto)
                 {
+                    const uint32_t acked = conn.snd_una - seq0;
+                    const uint32_t left = conn.snd_nxt - conn.snd_una;
+
                     if (++retries > NET_TCP_MAX_RETRIES)
                     {
-                        tcp_reset();
-                        return -ETIMEDOUT;
+                        tcp_reset_locked();
+                        rc = -ETIMEDOUT;
+                        goto out;
+                    }
+                    /* Defensive bounds check against corrupted sequence state. */
+                    if (acked > seg || left == 0 || left > seg - acked)
+                    {
+                        tcp_reset_locked();
+                        rc = -ECONNRESET;
+                        goto out;
                     }
                     dev->stats.tcp_retransmits++;
                     tcp_send_seg(NET_TCP_ACK | NET_TCP_PSH, conn.snd_una,
-                                 conn.rcv_nxt,
-                                 data + done + (conn.snd_una - seq0),
-                                 (size_t)(conn.snd_nxt - conn.snd_una),
+                                 conn.rcv_nxt, data + done + acked, left,
                                  NULL, 0);
                     rto = now + NET_TCP_RTO_TICKS;
                 }
             }
             if (conn.snd_una != conn.snd_nxt)
             {
-                tcp_reset();
-                return -ETIMEDOUT;
+                tcp_reset_locked();
+                rc = -ETIMEDOUT;
+                goto out;
             }
         }
 
         done += seg;
     }
 
-    return (int)len;
+    rc = (int)len;
+out:
+    tcp_lock_release();
+    return rc;
+}
+
+static int tcp_should_send_window_update(void)
+{
+    const uint32_t free_now = tcp_rx_free();
+
+    if (conn.rcv_wnd_adv == 0 && free_now != 0)
+        return 1;
+    if (free_now > conn.rcv_wnd_adv &&
+        free_now - conn.rcv_wnd_adv >= NET_TCP_MSS_LOCAL)
+        return 1;
+    return 0;
 }
 
 int tcp_recv(void *buf, size_t max, uint32_t timeout_ticks)
@@ -692,27 +791,39 @@ int tcp_recv(void *buf, size_t max, uint32_t timeout_ticks)
     netdev_t *dev = net_first();
     uint64_t deadline;
     size_t n;
+    int rc = -ETIMEDOUT;
 
     if (!dev)
         return -ENODEV;
     if (!buf && max)
         return -EINVAL;
 
+    tcp_lock_acquire();
+
     n = tcp_rx_pop(buf, max);
     if (n != 0)
     {
-        if (tcp_rx_free() - conn.rcv_wnd_adv >= NET_TCP_MSS_LOCAL ||
-            (conn.rcv_wnd_adv == 0 && tcp_rx_free() != 0))
+        if (tcp_should_send_window_update())
             tcp_send_ack(); /* window update */
-        return (int)n;
+        rc = (int)n;
+        goto out;
     }
     if (conn.reset)
-        return -ECONNRESET;
+    {
+        rc = -ECONNRESET;
+        goto out;
+    }
     if (conn.peer_closed)
-        return 0;
+    {
+        rc = 0;
+        goto out;
+    }
     if (conn.state != NET_TCP_ESTABLISHED &&
         conn.state != NET_TCP_FIN_WAIT_1 && conn.state != NET_TCP_FIN_WAIT_2)
-        return -ENOTCONN;
+    {
+        rc = -ENOTCONN;
+        goto out;
+    }
 
     deadline = net_ticks() + timeout_ticks;
     for (uint32_t i = 0; i < NET_WAIT_ITERS; i++)
@@ -722,20 +833,28 @@ int tcp_recv(void *buf, size_t max, uint32_t timeout_ticks)
         n = tcp_rx_pop(buf, max);
         if (n != 0)
         {
-            if (tcp_rx_free() - conn.rcv_wnd_adv >= NET_TCP_MSS_LOCAL ||
-                (conn.rcv_wnd_adv == 0 && tcp_rx_free() != 0))
+            if (tcp_should_send_window_update())
                 tcp_send_ack();
-            return (int)n;
+            rc = (int)n;
+            goto out;
         }
         if (conn.reset)
-            return -ECONNRESET;
+        {
+            rc = -ECONNRESET;
+            goto out;
+        }
         if (conn.peer_closed)
-            return 0;
+        {
+            rc = 0;
+            goto out;
+        }
         if (net_ticks() >= deadline)
             break;
     }
 
-    return -ETIMEDOUT;
+out:
+    tcp_lock_release();
+    return rc;
 }
 
 void tcp_close(void)
@@ -743,9 +862,12 @@ void tcp_close(void)
     netdev_t *dev = net_first();
     uint64_t deadline, rto;
 
+    tcp_lock_acquire();
+
     if (!dev || conn.state == NET_TCP_CLOSED)
     {
-        tcp_reset();
+        tcp_reset_locked();
+        tcp_lock_release();
         return;
     }
 
@@ -756,7 +878,8 @@ void tcp_close(void)
         if (tcp_send_seg(NET_TCP_FIN | NET_TCP_ACK, conn.snd_nxt,
                          conn.rcv_nxt, NULL, 0, NULL, 0) < 0)
         {
-            tcp_reset();
+            tcp_reset_locked();
+            tcp_lock_release();
             return;
         }
         conn.snd_nxt++;
@@ -797,7 +920,9 @@ void tcp_close(void)
      * stopped answering: drop the connection.
      */
     if (conn.state != NET_TCP_TIME_WAIT)
-        tcp_reset();
+        tcp_reset_locked();
     else
         conn.fin_sent = 0;
+
+    tcp_lock_release();
 }

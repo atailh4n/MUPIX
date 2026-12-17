@@ -789,6 +789,7 @@ static void test_lfn(void)
     TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount LFN image");
 
     image_add_file(&img, img.root_cluster, valid, "VALIDL~1.TXT", "x", 1);
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/Valid Long Name.txt", &entry),
                    FAT32_OK, "valid reverse LFN sequence accepted");
 
@@ -805,6 +806,7 @@ static void test_lfn(void)
                             "Bad checksum name.txt", len);
     }
     image_add_short(&img, img.root_cluster, name11, 0x20, 0, 0, 0);
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/Bad checksum name.txt", &entry),
                    FAT32_ERR_NOT_FOUND, "wrong LFN checksum is discarded");
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/BADSUM.TXT", &entry), FAT32_OK,
@@ -822,6 +824,7 @@ static void test_lfn(void)
                             ord == entries, checksum, "Out of order.txt", len);
     }
     image_add_short(&img, img.root_cluster, name11, 0x20, 0, 0, 0);
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/Out of order.txt", &entry),
                    FAT32_ERR_NOT_FOUND, "out-of-order LFN discarded");
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/ORDER.TXT", &entry), FAT32_OK,
@@ -839,6 +842,7 @@ static void test_lfn(void)
                             ord == entries, checksum, "Partial name.txt", len);
     }
     image_add_short(&img, img.root_cluster, name11, 0x20, 0, 0, 0);
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/Partial name.txt", &entry),
                    FAT32_ERR_NOT_FOUND, "partial LFN discarded");
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/PART.TXT", &entry), FAT32_OK,
@@ -851,6 +855,7 @@ static void test_lfn(void)
     name256[256] = '\0';
     image_add_file(&img, img.root_cluster, name255, "LONG255.TXT", "y", 1);
     image_add_file(&img, img.root_cluster, name256, "LONG256.TXT", "z", 1);
+    fat32_cache_invalidate(&vol);
 
     TEST_ASSERT_EQ(fat32_lookup(&vol, name255, &entry), FAT32_OK,
                    "255-character long name accepted");
@@ -947,6 +952,7 @@ static void test_corrupt_chains(void)
     TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount corrupt image");
 
     image_fat_set_all(&img, first, first); /* self-loop */
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_open(&vol, "/LOOP.BIN", &file), FAT32_OK,
                    "open self-loop file");
     TEST_ASSERT(fat32_read(&file, out, sizeof(out), &got) < 0,
@@ -954,6 +960,7 @@ static void test_corrupt_chains(void)
     TEST_ASSERT(got <= 512, "self-loop read stayed bounded");
 
     image_fat_set_all(&img, first, FAT_EOC); /* chain shorter than size */
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_open(&vol, "/LOOP.BIN", &file), FAT32_OK,
                    "open short-chain file");
     TEST_ASSERT_EQ(fat32_read(&file, out, sizeof(out), &got),
@@ -961,6 +968,7 @@ static void test_corrupt_chains(void)
     TEST_ASSERT_EQ(got, 0, "short chain read no complete buffer");
 
     image_fat_set_all(&img, first, img.cluster_count + 5); /* out of range */
+    fat32_cache_invalidate(&vol);
     TEST_ASSERT_EQ(fat32_open(&vol, "/LOOP.BIN", &file), FAT32_OK,
                    "open out-of-range file");
     TEST_ASSERT_EQ(fat32_read(&file, out, sizeof(out), &got),
@@ -1723,8 +1731,10 @@ static void test_dirty_bit(void)
 
     image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
                  IMG_RESERVED, "FAT32", 0);
-    /* Hard-error bit set: it must survive the dirty/clean toggling. */
-    image_fat_set_all(&img, 1, 0x0FFFFFFF | 0x04000000u);
+    /* Hard-error bit AND reserved top 4 bits set: all must survive toggling. */
+    for (uint32_t f = 0; f < img.num_fats; f++)
+        put32(img.data + image_fat_offset(&img, f, 1),
+              0xA0000000u | 0x0FFFFFFFu | 0x04000000u);
     fake_init(&dev, &img, 512);
     TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount dirty image");
     TEST_ASSERT(vol.hard_error, "hard-error bit seen at mount");
@@ -1733,9 +1743,11 @@ static void test_dirty_bit(void)
                                 &entry), FAT32_OK, "create DIRTY.BIN");
     TEST_ASSERT(dev.saw_dirty,
                 "FAT[1] was observed with the clean bit cleared during writes");
-    fat1 = image_fat_get(&img, 0, 1);
+    fat1 = get32(img.data + image_fat_offset(&img, 0, 1));
     TEST_ASSERT((fat1 & 0x08000000u) != 0, "clean bit restored afterwards");
     TEST_ASSERT((fat1 & 0x04000000u) != 0, "hard-error bit preserved");
+    TEST_ASSERT_EQ(fat1 & 0xF0000000u, 0xA0000000u,
+                   "top 4 reserved FAT32 bits preserved");
     TEST_ASSERT(!vol.dirty, "volume reports clean");
     image_destroy(&img);
 }

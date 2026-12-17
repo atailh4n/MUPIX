@@ -31,6 +31,7 @@
 #define CR0_EM (1u << 2)  /* emulation: must be clear for native FP */
 #define CR0_TS (1u << 3)  /* task switched: FP raises #NM */
 #define CR0_NE (1u << 5)  /* native x87 error reporting */
+#define CR0_WP (1u << 16) /* supervisor write-protect */
 
 /* CR4 bits */
 #define CR4_OSFXSR     (1u << 9)  /* FXSAVE/FXRSTOR and SSE save XMM state */
@@ -80,13 +81,10 @@ static inline void fpu_fxrstor(const void *area)
     __asm__ volatile("fxrstor (%0)" : : "r"(area) : "memory");
 }
 
-/* Reset the live x87 state and MXCSR to their power-on defaults. */
-static inline void fpu_init_live(void)
-{
-    uint32_t mxcsr = FPU_MXCSR_DEFAULT;
-
-    __asm__ volatile("fninit" : : : "memory");
-    __asm__ volatile("ldmxcsr (%0)" : : "r"(&mxcsr) : "memory");
-}
+/*
+ * Reset the live x87, SSE (XMM0..XMM7) and MXCSR state to clean zeroed
+ * architectural defaults via FXRSTOR so prior tasks' XMM data never leaks.
+ */
+void fpu_init_live(void);
 
 #endif /* ARCH_I386_FPU_H */

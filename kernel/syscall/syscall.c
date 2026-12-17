@@ -8,6 +8,7 @@
 
 #include <arch/paging.h>
 #include <arch/percpu.h>
+#include <arch/spinlock.h>
 #include <arch/user.h>
 
 #include <kernel/config.h>
@@ -40,124 +41,69 @@
 #define MAX_USER_STRING 1024
 
 /*
- * Every user pointer is validated through paging_user_range_ok(), the
- * single authoritative per-arch check (arch/<arch>/kernel/paging.c).  It
- * walks the active address space and requires present + user pages for the
- * whole range, writable ones for copy_to_user().
+ * Exception-table-protected usercopy helpers.
  *
- * An empty range (n == 0) is trivially valid: nothing is accessed.
+ * Every user pointer is bounds-checked against arch_user_limit() in O(1)
+ * (preventing wraparound or kernel-half access), then copied through the
+ * per-arch .ex_table-protected raw routine so a concurrent munmap/mprotect
+ * from a sibling thread produces -EFAULT cleanly instead of a kernel panic.
  */
 
-/**
- * copy_from_user - Copy data from userspace to kernel space
- * @dest: Kernel destination address
- * @src: User source address
- * @n: Number of bytes to copy
- *
- * Returns: 0 on success, -EFAULT on failure (invalid user address).
- * Nothing is copied when the range is rejected.
- */
 int copy_from_user(void *dest, const void *src, size_t n)
 {
     if (n == 0)
         return 0;
 
-    if (!paging_user_range_ok((uintptr_t)src, n, false))
+    if (!dest || !src || !paging_user_range_in_bounds((uintptr_t)src, n))
         return -EFAULT;
 
     const uintptr_t old = arch_user_access_begin();
-    memcpy(dest, src, n);
+    const int rc = arch_usercopy_raw(dest, src, n);
     arch_user_access_end(old);
-    return 0;
+    return rc < 0 ? -EFAULT : 0;
 }
 
-/**
- * copy_to_user - Copy data from kernel space to userspace
- * @dest: User destination address
- * @src: Kernel source address
- * @n: Number of bytes to copy
- *
- * Returns: 0 on success, -EFAULT on failure.  Nothing is copied when the
- * range is rejected.
- */
 int copy_to_user(void *dest, const void *src, size_t n)
 {
     if (n == 0)
         return 0;
 
-    if (!paging_user_range_ok((uintptr_t)dest, n, true))
+    if (!dest || !src || !paging_user_range_in_bounds((uintptr_t)dest, n))
         return -EFAULT;
 
     const uintptr_t old = arch_user_access_begin();
-    memcpy(dest, src, n);
+    const int rc = arch_usercopy_raw(dest, src, n);
     arch_user_access_end(old);
-    return 0;
+    return rc < 0 ? -EFAULT : 0;
 }
 
-/**
- * strncpy_from_user - Copy string from userspace to kernel space
- * @dest: Kernel destination buffer
- * @src: Userspace source string
- * @n: Maximum bytes to copy (including null terminator)
- *
- * Validates page by page while walking: a string may end before n, so
- * checking the whole n range up front would reject valid strings that
- * end at the edge of a mapping.  Always null-terminates on truncation.
- *
- * Returns: Number of bytes copied (including null) on success, -EFAULT on
- * failure
- */
 int strncpy_from_user(char *dest, const char *src, size_t n)
 {
-    if (n == 0)
+    if (!dest || !src || n == 0)
         return -EFAULT;
 
     const uintptr_t base = (uintptr_t)src;
-    uintptr_t checked_page = ~(uintptr_t)0;
-    int result = (int)n;
+    const uintptr_t ulimit = arch_user_limit();
+    if (base >= ulimit)
+        return -EFAULT;
 
-    /*
-     * One access window for the whole walk.  Page validation only reads
-     * page tables (kernel memory), so it does not need the window itself;
-     * the byte loads from @src do.
-     */
+    const size_t avail = (size_t)(ulimit - base);
+    const size_t limit = (n < avail) ? n : avail;
+
     const uintptr_t old = arch_user_access_begin();
-
-    for (size_t i = 0; i < n; i++)
-    {
-        /*
-         * Cannot wrap: the first byte at or above the user limit is
-         * rejected, so base + i is checked before it could overflow.
-         */
-        const uintptr_t addr = base + (uintptr_t)i;
-        const uintptr_t page = addr & ~(uintptr_t)0xFFF;
-
-        if (page != checked_page)
-        {
-            if (!paging_user_range_ok(addr, 1, false))
-            {
-                result = -EFAULT;
-                goto out;
-            }
-            checked_page = page;
-        }
-
-        dest[i] = src[i];
-
-        if (dest[i] == '\0')
-        {
-            result = (int)(i + 1);
-            goto out;
-        }
-    }
-
-    // Buffer full without finding null terminator
-    dest[n - 1] = '\0';
-    result = (int)n;
-
-out:
+    const int rc = arch_strncpy_from_user_raw(dest, src, limit);
     arch_user_access_end(old);
-    return result;
+
+    if (rc == -1)
+        return -EFAULT;
+    if (rc == -2)
+    {
+        /* Hit user/kernel boundary before NUL -> EFAULT; hit caller cap -> ENAMETOOLONG. */
+        if (limit < n)
+            return -EFAULT;
+        return -ENAMETOOLONG;
+    }
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -180,8 +126,13 @@ static intptr_t sys_print(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     const int len = strncpy_from_user(buf, (const char *)a0, MAX_USER_STRING);
     if (len < 0)
     {
+        if (len == -ENAMETOOLONG)
+        {
+            console_puts(buf);
+            return 0;
+        }
         console_puts("sys_print: Invalid user string"); console_putc('\n');
-        return -EFAULT;
+        return len;
     }
     console_puts(buf);
     return 0;
@@ -239,10 +190,11 @@ static intptr_t sys_execve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char path_buf[256];
 
     // Copy path from userspace
-    if (strncpy_from_user(path_buf, (const char *)a0, sizeof(path_buf)) < 0)
+    const int plen = strncpy_from_user(path_buf, (const char *)a0, sizeof(path_buf));
+    if (plen < 0)
     {
         console_puts("sys_execve: Invalid path"); console_putc('\n');
-        return -EFAULT;
+        return plen;
     }
 
     /*
@@ -331,6 +283,8 @@ static intptr_t sys_clone(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a5;
 
+    if (a0 > 0xFFFFFFFFULL)
+        return -EINVAL;
     const uint32_t flags = (uint32_t)a0;
     const task_t *current = task_get_current();
     int ret;
@@ -428,17 +382,20 @@ static intptr_t sys_sleep(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
 
+    if (a0 > 0x7FFFFFFFu)
+        return -EINVAL;
     sched_sleep((uint32_t)a0);
     return 0;
 }
 
-/** sys_reboot - Reboot the system */
+/** sys_reboot - Reboot the system (root only) */
 static intptr_t sys_reboot(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    /* The caller (the shell) already told the user; keep the kernel log
-     * record without racing its queued console output. */
+    const task_t *current = task_get_current();
+    if (!current || !current->proc || current->proc->uid != 0)
+        return -EPERM;
 #if CONFIG_KMSG
     kmsg_emit("System rebooting...\n", 0x0F);
 #endif
@@ -447,17 +404,15 @@ static intptr_t sys_reboot(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 }
 
 /**
- * sys_shutdown - Power the system off
- *
- * Returns -ENOSYS when the platform cannot shut down, so the shell can
- * report it instead of hanging.
+ * sys_shutdown - Power the system off (root only)
  */
 static intptr_t sys_shutdown(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                              uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    /* The caller (the shell) already told the user; keep the kernel log
-     * record without racing its queued console output. */
+    const task_t *current = task_get_current();
+    if (!current || !current->proc || current->proc->uid != 0)
+        return -EPERM;
 #if CONFIG_KMSG
     kmsg_emit("System shutting down...\n", 0x0F);
 #endif
@@ -489,6 +444,9 @@ static intptr_t sys_wait(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     do
     {
+        const sched_task_t *cur = sched_get_current();
+        if (cur && cur->exit_requested)
+            return -EINTR;
         pid = sched_wait_child(&kstatus);
     } while (pid == -2);
 
@@ -515,32 +473,39 @@ static intptr_t sys_dmesg(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     (void)a2; (void)a3; (void)a4; (void)a5;
 
     char *ubuf = (char *)a0;
-    int cap = (int)a1;
+    const size_t cap = (size_t)a1;
 
 #if !CONFIG_KMSG
     (void)ubuf; (void)cap;
     return -ENOSYS;
 #else
+    const task_t *current = task_get_current();
+    if (!current || !current->proc || current->proc->uid != 0)
+        return -EPERM;
+
     if (!ubuf)
         return -EFAULT;
-    if (cap <= 1)
+    if (cap <= 1 || cap > 0x7FFFFFFFu)
         return -EINVAL;
 
-    static char kbuf[KMSG_CAPACITY + 1];
-
-    /* Never hand kmsg_read() more than kbuf can hold. */
-    size_t want = (size_t)cap;
+    /*
+     * Allocate a bounce buffer on demand (or serialize access) and reserve
+     * 1 byte for the NUL terminator so copy_to_user() NEVER exceeds @cap.
+     */
+    size_t want = cap - 1;
     if (want > KMSG_CAPACITY)
         want = KMSG_CAPACITY;
 
+    char *kbuf = (char *)kmalloc(want + 1);
+    if (!kbuf)
+        return -ENOMEM;
+
     const size_t n = kmsg_read(kbuf, want, NULL);
-    kbuf[n] = '\0'; // kmsg_read() skips this when n == cap
+    kbuf[n] = '\0';
 
-    /* Validate the range actually delivered, not the huge requested cap. */
-    if (!paging_user_range_ok(a0, n + 1, true))
-        return -EFAULT;
-
-    if (copy_to_user(ubuf, kbuf, n + 1) < 0)
+    const int rc = copy_to_user(ubuf, kbuf, n + 1);
+    kfree(kbuf);
+    if (rc < 0)
         return -EFAULT;
 
     return (intptr_t)n;
@@ -573,6 +538,9 @@ static intptr_t sys_read(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char c = 0;
     for (;;)
     {
+        const sched_task_t *cur = sched_get_current();
+        if (cur && cur->exit_requested)
+            return -EINTR;
         const int got = arch_syscall_getchar();
         if (got < 0)
             return -ENODEV; // no input source on this platform
@@ -609,8 +577,9 @@ static intptr_t sys_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     const uint32_t fd_flags = flags & (FD_O_CLOEXEC | FD_O_NONBLOCK);
     int fd;
 
-    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
-        return -EFAULT;
+    const int plen = strncpy_from_user(path, (const char *)a0, sizeof(path));
+    if (plen < 0)
+        return plen;
 
     /*
      * O_CLOEXEC and O_NONBLOCK are descriptor flags, not VFS open flags:
@@ -634,40 +603,53 @@ static intptr_t sys_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     return fd;
 }
 
+#define IO_BOUNCE_CHUNK 512u
+
 static intptr_t sys_readfd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                            uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a3; (void)a4; (void)a5;
 
-    const int fd = (int)a0;
-    void *buf = (void *)a1;
-    const int len = (int)a2;
-    size_t done = 0;
-
-    if (fd < 0)
+    if ((intptr_t)a0 < 0 || a0 > 0x7FFFFFFFu)
         return -EBADF;
-    if (!buf)
+    if (!a1)
         return -EFAULT;
-    if (len <= 0)
+    if ((intptr_t)a2 <= 0 || a2 > 0x7FFFFFFFu)
         return -EINVAL;
 
-    /*
-     * Validate the whole destination once; fd_read() then fills it
-     * directly.  On riscv64 the kernel may only touch U=1 pages while
-     * sstatus.SUM is set, so the access is bracketed with the arch hooks
-     * (no-ops on i386).
-     */
-    if (!paging_user_range_ok(a1, (uint32_t)len, true))
+    const int fd = (int)a0;
+    uint8_t *ubuf = (uint8_t *)a1;
+    const size_t total_req = (size_t)a2;
+    uint8_t kbuf[IO_BOUNCE_CHUNK];
+    size_t total_done = 0;
+
+    if (!paging_user_range_in_bounds(a1, total_req))
         return -EFAULT;
 
-    const uintptr_t old = arch_user_access_begin();
-    const int rc = fd_read(fd, buf, (size_t)len, &done);
-    arch_user_access_end(old);
+    while (total_done < total_req)
+    {
+        size_t chunk = total_req - total_done;
+        size_t got = 0;
 
-    if (rc < 0)
-        return rc;
+        if (chunk > sizeof(kbuf))
+            chunk = sizeof(kbuf);
 
-    return (intptr_t)done;
+        const int rc = fd_read(fd, kbuf, chunk, &got);
+        if (rc < 0)
+            return total_done > 0 ? (intptr_t)total_done : rc;
+        if (got == 0)
+            break;
+
+        if (copy_to_user(ubuf + total_done, kbuf, got) < 0)
+            return total_done > 0 ? (intptr_t)total_done : -EFAULT;
+
+        total_done += got;
+        /* Stop immediately on short read (pipes/console/IPC/EOF). */
+        if (got < chunk)
+            break;
+    }
+
+    return (intptr_t)total_done;
 }
 
 static intptr_t sys_writefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -675,30 +657,43 @@ static intptr_t sys_writefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a3; (void)a4; (void)a5;
 
-    const int fd = (int)a0;
-    const char *buf = (const char *)a1;
-    const int len = (int)a2;
-    size_t done = 0;
-
-    if (fd < 0)
+    if ((intptr_t)a0 < 0 || a0 > 0x7FFFFFFFu)
         return -EBADF;
-    if (!buf)
+    if (!a1)
         return -EFAULT;
-    if (len <= 0)
+    if ((intptr_t)a2 <= 0 || a2 > 0x7FFFFFFFu)
         return -EINVAL;
-    if (!paging_user_range_ok(a1, (uint32_t)len, false))
+
+    const int fd = (int)a0;
+    const uint8_t *ubuf = (const uint8_t *)a1;
+    const size_t total_req = (size_t)a2;
+    uint8_t kbuf[IO_BOUNCE_CHUNK];
+    size_t total_done = 0;
+
+    if (!paging_user_range_in_bounds(a1, total_req))
         return -EFAULT;
 
-    /* See sys_readfd: SUM must be set while the filesystem reads the
-     * user buffer on riscv64 (the hooks are no-ops on i386). */
-    const uintptr_t old = arch_user_access_begin();
-    const int rc = fd_write(fd, buf, (size_t)len, &done);
-    arch_user_access_end(old);
+    while (total_done < total_req)
+    {
+        size_t chunk = total_req - total_done;
+        size_t wrote = 0;
 
-    if (rc < 0)
-        return rc;
+        if (chunk > sizeof(kbuf))
+            chunk = sizeof(kbuf);
 
-    return (intptr_t)done;
+        if (copy_from_user(kbuf, ubuf + total_done, chunk) < 0)
+            return total_done > 0 ? (intptr_t)total_done : -EFAULT;
+
+        const int rc = fd_write(fd, kbuf, chunk, &wrote);
+        if (rc < 0)
+            return total_done > 0 ? (intptr_t)total_done : rc;
+
+        total_done += wrote;
+        if (wrote < chunk)
+            break;
+    }
+
+    return (intptr_t)total_done;
 }
 
 static intptr_t sys_closefd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -719,23 +714,23 @@ static intptr_t sys_readdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a3; (void)a4; (void)a5;
 
+    if ((intptr_t)a0 < 0 || a0 > 0x7FFFFFFFu)
+        return -EBADF;
+    if (!a1)
+        return -EFAULT;
+    if ((intptr_t)a2 <= 0 || a2 > 0x7FFFFFFFu)
+        return -EINVAL;
+
     const int fd = (int)a0;
     char *uname = (char *)a1;
-    int cap = (int)a2;
+    size_t cap = (size_t)a2;
     char name[VFS_NAME_MAX + 1];
     size_t len;
 
-    if (fd < 0)
-        return -EBADF;
-    if (!uname)
-        return -EFAULT;
-    if (cap <= 0)
-        return -EINVAL;
-    if ((uint32_t)cap > sizeof(name))
-        cap = (int)sizeof(name);
+    if (cap > sizeof(name))
+        cap = sizeof(name);
 
-    /* Validate before consuming an entry so a bad pointer cannot skip one. */
-    if (!paging_user_range_ok(a1, (uint32_t)cap, true))
+    if (!paging_user_range_ok(a1, cap, true))
         return -EFAULT;
 
     {
@@ -764,8 +759,9 @@ static intptr_t sys_stat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char path[256];
     struct mupix_stat st;
 
-    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
-        return -EFAULT;
+    const int plen = strncpy_from_user(path, (const char *)a0, sizeof(path));
+    if (plen < 0)
+        return plen;
     if (!paging_user_range_ok(a1, sizeof(st), true))
         return -EFAULT;
     {
@@ -786,8 +782,9 @@ static intptr_t sys_unlink(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     char path[256];
 
-    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
-        return -EFAULT;
+    const int plen = strncpy_from_user(path, (const char *)a0, sizeof(path));
+    if (plen < 0)
+        return plen;
     return fd_unlink_path(path);
 }
 
@@ -802,8 +799,9 @@ static intptr_t sys_mkdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     char path[256];
 
-    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
-        return -EFAULT;
+    const int plen = strncpy_from_user(path, (const char *)a0, sizeof(path));
+    if (plen < 0)
+        return plen;
     return fd_mkdir_path(path);
 }
 
@@ -830,8 +828,9 @@ static intptr_t sys_chdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     task_t *current;
     int rc;
 
-    if (strncpy_from_user(path, (const char *)a0, sizeof(path)) < 0)
-        return -EFAULT;
+    const int plen = strncpy_from_user(path, (const char *)a0, sizeof(path));
+    if (plen < 0)
+        return plen;
 
     rc = vfs_path_from_cwd(path, resolved, sizeof(resolved));
     if (rc != VFS_OK)
@@ -845,14 +844,22 @@ static intptr_t sys_chdir(uintptr_t a0, uintptr_t a1, uintptr_t a2,
         vfs_inode_dereference(inode);
         return -ENOTDIR;
     }
+    rc = vfs_permission(inode, VFS_MAY_EXEC);
     vfs_inode_dereference(inode);
+    if (rc != VFS_OK)
+        return errno_from_vfs(rc);
 
     current = task_get_current();
     if (!current || !current->proc)
         return -ESRCH;
     if (strlen(resolved) + 1 > sizeof(current->proc->cwd))
         return -ENAMETOOLONG;
-    strcpy(current->proc->cwd, resolved);
+    {
+        uint32_t flags;
+        spin_lock_irqsave(&current->proc->cwd_lock, &flags);
+        strcpy(current->proc->cwd, resolved);
+        spin_unlock_irqrestore(&current->proc->cwd_lock, flags);
+    }
     return 0;
 }
 
@@ -863,19 +870,29 @@ static intptr_t sys_getcwd(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     char *buf = (char *)a0;
     const size_t size = (size_t)a1;
-    const task_t *current = task_get_current();
-    const char *cwd = (current && current->proc && current->proc->cwd[0])
-                          ? current->proc->cwd : "/";
-    const size_t len = strlen(cwd) + 1;
+    task_t *current = task_get_current();
+    char snapshot[VFS_PATH_MAX];
+    size_t len;
 
     if (!buf)
         return -EFAULT;
-    /* Too small: report it and write nothing. */
+
+    if (current && current->proc)
+    {
+        uint32_t flags;
+        spin_lock_irqsave(&current->proc->cwd_lock, &flags);
+        strcpy(snapshot, current->proc->cwd[0] ? current->proc->cwd : "/");
+        spin_unlock_irqrestore(&current->proc->cwd_lock, flags);
+    }
+    else
+    {
+        strcpy(snapshot, "/");
+    }
+
+    len = strlen(snapshot) + 1;
     if (size < len)
         return -ERANGE;
-    if (!paging_user_range_ok(a0, len, true))
-        return -EFAULT;
-    if (copy_to_user(buf, cwd, len) < 0)
+    if (copy_to_user(buf, snapshot, len) < 0)
         return -EFAULT;
     return 0;
 }
@@ -901,7 +918,10 @@ static intptr_t sys_openat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a3; (void)a4; (void)a5;
 
-    if ((int)a0 != AT_FDCWD)
+    if ((intptr_t)a0 != (intptr_t)AT_FDCWD && (int32_t)a0 != AT_FDCWD)
+        return -EBADF;
+    /* Reject upper-bit garbage on 64-bit targets unless sign-extended AT_FDCWD. */
+    if ((intptr_t)a0 != (intptr_t)AT_FDCWD && a0 != (uintptr_t)(uint32_t)AT_FDCWD)
         return -EBADF;
 
     return sys_open(a1, a2, 0, 0, 0, 0);
@@ -964,6 +984,8 @@ static intptr_t sys_setuid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     task_t *current = task_get_current();
     if (!current)
         return -ESRCH;
+    if (a0 > 0xFFFFFFFFULL)
+        return -EINVAL;
     return sched_task_setuid(current, (uint32_t)a0) == 0 ? 0 : -EPERM;
 }
 
@@ -975,6 +997,8 @@ static intptr_t sys_setgid(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     task_t *current = task_get_current();
     if (!current)
         return -ESRCH;
+    if (a0 > 0xFFFFFFFFULL)
+        return -EINVAL;
     return sched_task_setgid(current, (uint32_t)a0) == 0 ? 0 : -EPERM;
 }
 
@@ -1147,11 +1171,15 @@ static intptr_t sys_getrandom(uintptr_t a0, uintptr_t a1, uintptr_t a2,
         random_bytes(tmp, chunk);
 
         if (copy_to_user(ubuf + done, tmp, chunk) < 0)
+        {
+            memset_explicit(tmp, 0, sizeof(tmp));
             return done > 0 ? (intptr_t)done : -EFAULT;
+        }
 
         done += chunk;
     }
 
+    memset_explicit(tmp, 0, sizeof(tmp));
     return (intptr_t)done;
 }
 
@@ -1172,8 +1200,17 @@ static intptr_t sys_brk(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 static intptr_t sys_mmap(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                          uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
-    return user_mmap((void *)a0, (size_t)a1, (int)a2, (int)a3, (int)a4,
-                     (uint32_t)a5);
+    /* Reject 64-bit upper-bit truncation bypasses on offset/fd/prot/flags. */
+    if (a5 != 0)
+        return -EINVAL;
+    if (a2 > 0xFFFFFFFFULL || a3 > 0xFFFFFFFFULL)
+        return -EINVAL;
+    const intptr_t fd_full = (intptr_t)a4;
+    if (fd_full >= 0)
+        return -ENODEV;
+    if (fd_full != -1 && (int32_t)a4 != -1)
+        return -EBADF;
+    return user_mmap((void *)a0, (size_t)a1, (int)a2, (int)a3, -1, 0);
 }
 
 static intptr_t sys_munmap(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -1200,7 +1237,10 @@ static intptr_t sys_lseek(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                           uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a3; (void)a4; (void)a5;
-    return fd_lseek((int)a0, (int)a1, (int)a2);
+    const intptr_t off = (intptr_t)a1;
+    if (off < -0x7FFFFFFFLL - 1 || off > 0x7FFFFFFFLL)
+        return -EINVAL;
+    return fd_lseek((int)a0, (int)off, (int)a2);
 }
 
 static intptr_t sys_fstat(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -1275,29 +1315,29 @@ static intptr_t sys_getdents64(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a3; (void)a4; (void)a5;
 
-    const int fd = (int)a0;
-    void *buf = (void *)a1;
-    const int len = (int)a2;
-    intptr_t rc;
-
-    if (fd < 0)
+    if ((intptr_t)a0 < 0 || a0 > 0x7FFFFFFFu)
         return -EBADF;
-    if (!buf)
+    if (!a1)
         return -EFAULT;
-    if (len <= 0)
+    if ((intptr_t)a2 <= 0 || a2 > 0x7FFFFFFFu)
         return -EINVAL;
 
-    /*
-     * The whole output range is validated once; the records are then
-     * written directly into it, bracketed for riscv64's SUM (a no-op on
-     * i386), exactly like readfd.
-     */
-    if (!paging_user_range_ok(a1, (uint32_t)len, true))
+    const int fd = (int)a0;
+    void *ubuf = (void *)a1;
+    size_t cap = (size_t)a2;
+    uint8_t kbuf[IO_BOUNCE_CHUNK];
+
+    if (cap > sizeof(kbuf))
+        cap = sizeof(kbuf);
+    if (!paging_user_range_ok(a1, cap, true))
         return -EFAULT;
 
-    const uintptr_t old = arch_user_access_begin();
-    rc = fd_getdents64(fd, buf, (size_t)len);
-    arch_user_access_end(old);
+    const intptr_t rc = fd_getdents64(fd, kbuf, cap);
+    if (rc <= 0)
+        return rc;
+
+    if (copy_to_user(ubuf, kbuf, (size_t)rc) < 0)
+        return -EFAULT;
     return rc;
 }
 
@@ -1511,6 +1551,10 @@ static intptr_t sys_clock_nanosleep(uintptr_t a0, uintptr_t a1, uintptr_t a2,
         return 0;
 
     const uint64_t delta = target_ns - (uint64_t)now_ns;
+    const uint64_t max_delta = (uint64_t)0x7FFFFFFFu * (uint64_t)MUPIX_TICK_NS;
+    if (delta > max_delta)
+        return -EINVAL;
+
     const uint64_t ticks = (delta + (uint64_t)MUPIX_TICK_NS - 1) /
                            (uint64_t)MUPIX_TICK_NS;
 
@@ -1542,8 +1586,11 @@ static intptr_t sys_net_resolve(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 
     if (a1 == 0 || !paging_user_range_ok(a1, sizeof(ip), true))
         return -EFAULT;
-    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
-        return -EFAULT;
+    {
+        const int nrc = strncpy_from_user(name, (const char *)a0, sizeof(name));
+        if (nrc < 0)
+            return nrc;
+    }
 
     rc = dns_resolve(name, &ip);
     if (rc < 0)
@@ -1587,15 +1634,48 @@ static intptr_t sys_net_ping(uintptr_t a0, uintptr_t a1, uintptr_t a2,
  */
 #define NET_IO_CHUNK 512
 
+static uint32_t tcp_owner_pid;
+
+static int tcp_caller_authorized(void)
+{
+    process_t *p = current_proc();
+
+    if (!p)
+        return 0;
+    if (p->uid == 0)
+        return 1;
+    const uint32_t owner = __atomic_load_n(&tcp_owner_pid, __ATOMIC_ACQUIRE);
+    return owner != 0 && owner == p->pid;
+}
+
 static intptr_t sys_net_connect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                                 uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
+    process_t *p = current_proc();
+    int rc;
+
     (void)a2; (void)a3; (void)a4; (void)a5;
 
+    if (!p)
+        return -ESRCH;
     if (!net_first())
         return -ENODEV;
-    return tcp_connect((uint32_t)a0, (uint16_t)a1,
-                       NET_TCP_CONNECT_TIMEOUT_TICKS);
+
+    /*
+     * Only one global kernel TCP connection exists: do not let an
+     * unprivileged process hijack or tear down another process's active
+     * connection.
+     */
+    const uint32_t owner = __atomic_load_n(&tcp_owner_pid, __ATOMIC_ACQUIRE);
+    if (p->uid != 0 && owner != 0 && owner != p->pid &&
+        tcp_state() != NET_TCP_CLOSED)
+        return -EACCES;
+
+    rc = tcp_connect((uint32_t)a0, (uint16_t)a1,
+                     NET_TCP_CONNECT_TIMEOUT_TICKS);
+    if (rc == 0)
+        __atomic_store_n(&tcp_owner_pid, p->pid, __ATOMIC_RELEASE);
+    return rc;
 }
 
 static intptr_t sys_net_send(uintptr_t a0, uintptr_t a1, uintptr_t a2,
@@ -1603,7 +1683,12 @@ static intptr_t sys_net_send(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a2; (void)a3; (void)a4; (void)a5;
 
+    if (!tcp_caller_authorized())
+        return -EACCES;
+
     const uint8_t *ubuf = (const uint8_t *)a0;
+    if (a1 > 0x7FFFFFFFu)
+        return -EINVAL;
     uint32_t len = (uint32_t)a1;
     uint8_t kbuf[NET_IO_CHUNK];
     uint32_t done = 0;
@@ -1640,7 +1725,12 @@ static intptr_t sys_net_recv(uintptr_t a0, uintptr_t a1, uintptr_t a2,
 {
     (void)a3; (void)a4; (void)a5;
 
+    if (!tcp_caller_authorized())
+        return -EACCES;
+
     uint8_t *ubuf = (uint8_t *)a0;
+    if (a1 > 0x7FFFFFFFu)
+        return -EINVAL;
     uint32_t max = (uint32_t)a1;
     uint8_t kbuf[NET_IO_CHUNK];
     int n;
@@ -1666,7 +1756,10 @@ static intptr_t sys_net_disconnect(uintptr_t a0, uintptr_t a1, uintptr_t a2,
                                    uintptr_t a3, uintptr_t a4, uintptr_t a5)
 {
     (void)a0; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    if (!tcp_caller_authorized())
+        return -EACCES;
     tcp_close();
+    __atomic_store_n(&tcp_owner_pid, 0, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -1724,8 +1817,11 @@ static intptr_t sys_device_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char name[256];
 
     (void)a2; (void)a3; (void)a4; (void)a5;
-    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
-        return -EFAULT;
+    {
+        const int nrc = strncpy_from_user(name, (const char *)a0, sizeof(name));
+        if (nrc < 0)
+            return nrc;
+    }
     return device_open(name, (uint32_t)a1);
 }
 
@@ -1801,8 +1897,11 @@ static intptr_t sys_object_publish(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char name[256];
 
     (void)a2; (void)a3; (void)a4; (void)a5;
-    if (strncpy_from_user(name, (const char *)a1, sizeof(name)) < 0)
-        return -EFAULT;
+    {
+        const int nrc = strncpy_from_user(name, (const char *)a1, sizeof(name));
+        if (nrc < 0)
+            return nrc;
+    }
     return service_publish((int)a0, name);
 }
 
@@ -1812,8 +1911,11 @@ static intptr_t sys_object_unpublish(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char name[256];
 
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
-    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
-        return -EFAULT;
+    {
+        const int nrc = strncpy_from_user(name, (const char *)a0, sizeof(name));
+        if (nrc < 0)
+            return nrc;
+    }
     return service_unpublish(name);
 }
 
@@ -1823,9 +1925,23 @@ static intptr_t sys_service_open(uintptr_t a0, uintptr_t a1, uintptr_t a2,
     char name[256];
 
     (void)a2; (void)a3; (void)a4; (void)a5;
-    if (strncpy_from_user(name, (const char *)a0, sizeof(name)) < 0)
-        return -EFAULT;
+    {
+        const int nrc = strncpy_from_user(name, (const char *)a0, sizeof(name));
+        if (nrc < 0)
+            return nrc;
+    }
     return service_open(name, (uint32_t)a1);
+}
+
+static intptr_t sys_shm_size(uintptr_t a0, uintptr_t a1, uintptr_t a2,
+                             uintptr_t a3, uintptr_t a4, uintptr_t a5)
+{
+    size_t sz = 0;
+    int rc;
+
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
+    rc = shm_size((int)a0, &sz);
+    return rc < 0 ? rc : (intptr_t)sz;
 }
 
 /*
@@ -1937,6 +2053,7 @@ static const syscall_fn_t syscall_table[] = {    NULL,           // 0  - invalid
     sys_service_open,    // 87 - open a service by name
     sys_set_thread_area, // 88 - install a TLS descriptor (i386 LDT)
     sys_get_thread_area, // 89 - read a TLS descriptor back
+    sys_shm_size,        // 90 - query byte size of a shm or DMA capability
 };
 
 #define NUM_SYSCALLS (sizeof(syscall_table) / sizeof(syscall_table[0]))

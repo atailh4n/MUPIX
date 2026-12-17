@@ -33,7 +33,7 @@ void timer_enable(void);
 void timer_hart_start(void);
 
 /* Called from the trap handler on an S-mode timer interrupt. */
-void timer_tick(void);
+void timer_tick(int from_user);
 
 /* Timer frequency in Hz (from the device tree). */
 uint64_t timer_frequency(void);

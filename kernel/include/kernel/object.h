@@ -359,6 +359,24 @@ int object_handle_restrict(object_handle_table_t *table, handle_t handle,
 int object_close(object_handle_table_t *table, handle_t handle);
 
 /**
+ * object_close_detach - Detach a handle slot without running callbacks/free
+ *
+ * Clears the slot and decrements handle_count so the caller may release its
+ * table lock before calling object_close_finish().  Returns OBJ_OK or
+ * OBJ_ERR_HANDLE.
+ */
+int object_close_detach(object_handle_table_t *table, handle_t handle,
+                        object_header_t **out_object, uint32_t *out_granted);
+
+/**
+ * object_close_finish - Complete a close begun by object_close_detach()
+ *
+ * Runs type->handle_remove (if any) and drops the handle's reference.  Must
+ * be called without holding the table lock.
+ */
+void object_close_finish(object_header_t *object, uint32_t granted);
+
+/**
  * object_handle_duplicate - Copy a handle into another table
  * @src_table:  table holding @src_handle
  * @src_handle: handle to copy

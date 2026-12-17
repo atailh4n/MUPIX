@@ -88,6 +88,12 @@ int dma_create(size_t size);
 int dma_phys(int fd, phys_addr_t *out);
 
 /**
+ * shm_size - Query the mapped byte size of a shm or DMA object fd
+ * Returns 0 on success, negative errno on error.
+ */
+int shm_size(int fd, size_t *out);
+
+/**
  * shm_map - Map @fd's frames at @vaddr in the current address space
  * @flags: SHM_MAP_WRITABLE for a writable mapping
  *

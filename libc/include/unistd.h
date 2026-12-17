@@ -205,6 +205,7 @@ int reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
 int shm_create(unsigned int size);
 int shm_map(int fd, void *vaddr, unsigned int flags);
 int shm_unmap(void *vaddr);
+int shm_size(int fd);
 /* Named cap_restrict: "restrict" is a C keyword (syscall 36). */
 int cap_restrict(int fd, unsigned int mask);
 

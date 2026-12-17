@@ -70,61 +70,82 @@ static int fd_in_range(int fd)
     return fd >= 0 && fd < FD_MAX;
 }
 
-static int fd_cloexec_get(int fd)
+static int fd_cloexec_get_locked(const process_t *proc, int fd)
 {
-    task_t *task = task_get_current();
-
-    if (!task || !fd_in_range(fd))
-        return 0;
-    return (int)((task->proc->fd_cloexec >> (uint32_t)fd) & 1u);
+    return (int)((proc->fd_cloexec >> (uint32_t)fd) & 1u);
 }
 
-static void fd_cloexec_set(int fd, int on)
+static void fd_cloexec_set_locked(process_t *proc, int fd, int on)
 {
-    task_t *task = task_get_current();
-
-    if (!task || !fd_in_range(fd))
-        return;
     if (on)
-        task->proc->fd_cloexec |= (uint64_t)1 << (uint32_t)fd;
+        proc->fd_cloexec |= (uint64_t)1 << (uint32_t)fd;
     else
-        task->proc->fd_cloexec &= ~((uint64_t)1 << (uint32_t)fd);
+        proc->fd_cloexec &= ~((uint64_t)1 << (uint32_t)fd);
+}
+
+static int fd_nonblock_get_locked(const process_t *proc, int fd)
+{
+    return (int)((proc->fd_nonblock >> (uint32_t)fd) & 1u);
+}
+
+static void fd_nonblock_set_locked(process_t *proc, int fd, int on)
+{
+    if (on)
+        proc->fd_nonblock |= (uint64_t)1 << (uint32_t)fd;
+    else
+        proc->fd_nonblock &= ~((uint64_t)1 << (uint32_t)fd);
+}
+
+static void fd_flags_clear_locked(process_t *proc, int fd)
+{
+    fd_cloexec_set_locked(proc, fd, 0);
+    fd_nonblock_set_locked(proc, fd, 0);
 }
 
 static int fd_nonblock_get(int fd)
 {
     task_t *task = task_get_current();
+    uint32_t irq;
+    int val;
 
-    if (!task || !fd_in_range(fd))
+    if (!task || !task->proc || !fd_in_range(fd))
         return 0;
-    return (int)((task->proc->fd_nonblock >> (uint32_t)fd) & 1u);
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    val = fd_nonblock_get_locked(task->proc, fd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    return val;
+}
+
+static void fd_cloexec_set(int fd, int on)
+{
+    task_t *task = task_get_current();
+    uint32_t irq;
+
+    if (!task || !task->proc || !fd_in_range(fd))
+        return;
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    fd_cloexec_set_locked(task->proc, fd, on);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
 }
 
 static void fd_nonblock_set(int fd, int on)
 {
     task_t *task = task_get_current();
+    uint32_t irq;
 
-    if (!task || !fd_in_range(fd))
+    if (!task || !task->proc || !fd_in_range(fd))
         return;
-    if (on)
-        task->proc->fd_nonblock |= (uint64_t)1 << (uint32_t)fd;
-    else
-        task->proc->fd_nonblock &= ~((uint64_t)1 << (uint32_t)fd);
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    fd_nonblock_set_locked(task->proc, fd, on);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
 }
 
-/* Drop both status bits of an fd (the descriptor is gone). */
-static void fd_flags_clear(int fd)
-{
-    fd_cloexec_set(fd, 0);
-    fd_nonblock_set(fd, 0);
-}
-
-/* Lowest free fd number, or -1 when the table is full. */
-static int fd_slot_alloc(task_t *task)
+/* Lowest free fd number, or -1 when the table is full.  Caller holds fd_lock. */
+static int fd_slot_alloc_locked(const process_t *proc)
 {
     for (int fd = 0; fd < FD_MAX; fd++)
     {
-        if (task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+        if (proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
             return fd;
     }
     return -1;
@@ -133,27 +154,50 @@ static int fd_slot_alloc(task_t *task)
 object_header_t *fd_get_object(int fd, uint32_t access)
 {
     task_t *task = task_get_current();
+    object_header_t *obj = NULL;
+    uint32_t irq;
 
-    if (!task || !task->proc->objects || !fd_in_range(fd))
-        return NULL;
-    if (task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+    if (!task || !task->proc || !fd_in_range(fd))
         return NULL;
 
-    return object_from_handle(task->proc->objects, task->proc->fd_map[fd], access);
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    if (task->proc->objects && task->proc->fd_map[fd] != OBJECT_HANDLE_INVALID)
+    {
+        obj = object_from_handle(task->proc->objects, task->proc->fd_map[fd],
+                                 access);
+        if (obj)
+            object_reference(obj);
+    }
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    return obj;
 }
 
-/* Resolve @fd to its VFS file body, requiring @access on the handle. */
-static vfs_file_body_t *fd_body(int fd, uint32_t access)
+/*
+ * Resolve @fd to its VFS file body AND return the referenced object in
+ * *out_obj.  Caller MUST call object_dereference(*out_obj) on success.
+ */
+static vfs_file_body_t *fd_body_ref(int fd, uint32_t access,
+                                    object_header_t **out_obj)
 {
     object_header_t *object = fd_get_object(fd, access);
     vfs_file_body_t *body;
 
-    if (!object || object->type != &vfs_file_object_type)
+    if (!object)
         return NULL;
+    if (object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
+        return NULL;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return NULL;
+    }
+
+    *out_obj = object;
     return body;
 }
 
@@ -162,43 +206,100 @@ int fd_install_object(object_header_t *object, uint32_t granted_access)
     task_t *task = task_get_current();
     object_handle_table_t *table;
     handle_t handle;
+    uint32_t irq;
     int fd;
     int rc;
 
-    if (!task || !object)
+    if (!task || !task->proc || !object)
         return -EINVAL;
 
     table = task_handle_table();
     if (!table)
         return -EBADF;
 
-    fd = fd_slot_alloc(task);
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    fd = fd_slot_alloc_locked(task->proc);
     if (fd < 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EMFILE;
+    }
 
     rc = object_handle_insert_granted(table, object, granted_access, &handle);
     if (rc != OBJ_OK)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return errno_from_object(rc);
+    }
 
     task->proc->fd_map[fd] = handle;
-    fd_flags_clear(fd);
+    fd_flags_clear_locked(task->proc, fd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
     return fd;
 }
 
 int fd_install_handle(handle_t handle)
 {
     task_t *task = task_get_current();
+    uint32_t irq;
     int fd;
 
     if (!task || !task->proc || handle == OBJECT_HANDLE_INVALID)
         return -EBADF;
 
-    fd = fd_slot_alloc(task);
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    fd = fd_slot_alloc_locked(task->proc);
     if (fd < 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EMFILE;
+    }
 
     task->proc->fd_map[fd] = handle;
-    fd_flags_clear(fd);
+    fd_flags_clear_locked(task->proc, fd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    return fd;
+}
+
+int fd_open_object_at(object_header_t *dir, const char *name, uint32_t access)
+{
+    task_t *task = task_get_current();
+    object_handle_table_t *table;
+    handle_t handle = OBJECT_HANDLE_INVALID;
+    uint32_t granted = 0;
+    uint32_t irq;
+    int fd;
+    int rc;
+
+    if (!dir || !name || !task || !task->proc)
+        return -EBADF;
+    if (access == 0)
+        return -EACCES;
+
+    table = task_handle_table();
+    if (!table)
+        return -EBADF;
+
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    fd = fd_slot_alloc_locked(task->proc);
+    if (fd < 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EMFILE;
+    }
+
+    rc = object_open(dir, name, access, task->proc->uid, table,
+                     &handle, &granted);
+    if (rc != OBJ_OK)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return errno_from_object(rc);
+    }
+
+    task->proc->fd_map[fd] = handle;
+    fd_flags_clear_locked(task->proc, fd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    (void)granted;
     return fd;
 }
 
@@ -208,21 +309,31 @@ static int fd_install_at(task_t *task, int fd, object_header_t *object,
 {
     object_handle_table_t *table = task_handle_table();
     handle_t handle;
+    uint32_t irq;
     int rc;
 
-    if (!table || !fd_in_range(fd) || task->proc->fd_map[fd] != OBJECT_HANDLE_INVALID)
+    if (!table || !task->proc || !fd_in_range(fd))
         return 0;
+
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    if (task->proc->fd_map[fd] != OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return 0;
+    }
 
     object_reference(object);
     rc = object_handle_insert_granted(table, object, granted_access, &handle);
     if (rc != OBJ_OK)
     {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         object_dereference(object);
         return -1;
     }
 
     task->proc->fd_map[fd] = handle;
-    fd_flags_clear(fd);
+    fd_flags_clear_locked(task->proc, fd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
     return 0;
 }
 
@@ -360,22 +471,40 @@ int fd_read(int fd, void *buf, size_t len, size_t *done)
         return -EBADF;
 
     if (object->type == pipe_object_type())
-        return pipe_read(object, buf, len, fd_nonblock_get(fd), done);
+    {
+        rc = pipe_read(object, buf, len, fd_nonblock_get(fd), done);
+        object_dereference(object);
+        return rc;
+    }
 
     if (object->type == console_object_type())
-        return console_object_read(object, buf, len, done);
+    {
+        rc = console_object_read(object, buf, len, done);
+        object_dereference(object);
+        return rc;
+    }
 
     if (object->type == endpoint_object_type())
+    {
+        object_dereference(object);
         return ipc_endpoint_read(fd, buf, len, done);
+    }
 
     if (object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     rc = vfs_read(body->file, buf, len, done);
+    object_dereference(object);
     return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
@@ -395,57 +524,84 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
         return -EBADF;
 
     if (object->type == pipe_object_type())
-        return pipe_write(object, buf, len, fd_nonblock_get(fd), done);
+    {
+        rc = pipe_write(object, buf, len, fd_nonblock_get(fd), done);
+        object_dereference(object);
+        return rc;
+    }
 
     if (object->type == console_object_type())
-        return console_object_write(object, buf, len, done);
+    {
+        rc = console_object_write(object, buf, len, done);
+        object_dereference(object);
+        return rc;
+    }
 
     if (object->type == endpoint_object_type())
+    {
+        object_dereference(object);
         return ipc_endpoint_write(fd, buf, len, done);
+    }
 
     if (object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     rc = vfs_write(body->file, buf, len, done);
+    object_dereference(object);
     return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
 int fd_close(int fd)
 {
     task_t *task = task_get_current();
+    object_header_t *object = NULL;
+    uint32_t granted = 0;
     handle_t handle;
+    uint32_t irq;
     int rc;
 
-    if (!task || !fd_in_range(fd))
+    if (!task || !task->proc || !fd_in_range(fd))
         return -EBADF;
 
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
     handle = task->proc->fd_map[fd];
-    if (handle == OBJECT_HANDLE_INVALID)
+    if (handle == OBJECT_HANDLE_INVALID || !task->proc->objects)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EBADF;
+    }
 
     /*
-     * Every descriptor is an object handle, so close is generic over the
-     * type: a vfs_file closes through its destroy callback, a pipe end
-     * through its handle_remove hook, an endpoint (kernel/ipc/ipc.c)
-     * through its own.
+     * Detach the handle under fd_lock, then run type->handle_remove and
+     * object_dereference OUTSIDE fd_lock so fd_lock remains a leaf lock.
      */
-    rc = object_close(task->proc->objects, handle);
+    rc = object_close_detach(task->proc->objects, handle, &object, &granted);
     if (rc == OBJ_OK)
     {
         task->proc->fd_map[fd] = OBJECT_HANDLE_INVALID;
-        /* A later descriptor in this slot starts with clean status bits. */
-        fd_flags_clear(fd);
+        fd_flags_clear_locked(task->proc, fd);
     }
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+
+    if (rc == OBJ_OK)
+        object_close_finish(object, granted);
 
     return errno_from_object(rc);
 }
 
 int fd_readdir(int fd, char *name, size_t cap)
 {
+    object_header_t *object = NULL;
     vfs_file_body_t *body;
     uint32_t ino = 0;
     int rc;
@@ -453,11 +609,12 @@ int fd_readdir(int fd, char *name, size_t cap)
     if (!name || cap == 0)
         return -EINVAL;
 
-    body = fd_body(fd, OBJECT_ACCESS_READ);
+    body = fd_body_ref(fd, OBJECT_ACCESS_READ, &object);
     if (!body)
         return -EBADF;
 
     rc = vfs_readdir(body->file, name, cap, &ino);
+    object_dereference(object);
     /* End of directory is VFS_ERR_NOT_FOUND, i.e. -ENOENT. */
     return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
@@ -517,19 +674,15 @@ int fd_mkdir_path(const char *path)
 
 int fd_fchdir(int fd)
 {
-    vfs_file_body_t *body = fd_body(fd, 0);
+    object_header_t *object = NULL;
+    vfs_file_body_t *body = fd_body_ref(fd, 0, &object);
+    int rc;
 
     if (!body)
         return -EBADF;
-    if (body->file->inode->type != VFS_DIR)
-        return -ENOTDIR;
-
-    /*
-     * See fd.h: the VFS keeps no path in an inode and the filesystems
-     * have no parent links, so an open directory's path cannot be
-     * reconstructed.  chdir() is the supported interface.
-     */
-    return -ENOTSUP;
+    rc = (body->file->inode->type != VFS_DIR) ? -ENOTDIR : -ENOTSUP;
+    object_dereference(object);
+    return rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -550,11 +703,17 @@ int fd_lseek(int fd, int offset, int whence)
 
     /* Not a file: pipes, consoles and endpoints are not seekable. */
     if (object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
         return -ESPIPE;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
     file = body->file;
 
     /*
@@ -583,45 +742,60 @@ int fd_lseek(int fd, int offset, int whence)
     }
     default:
         spin_unlock_irqrestore(&file->lock, irq);
+        object_dereference(object);
         return -EINVAL;
     }
 
     newpos = base + (int64_t)offset;
 
-    /*
-     * No seeking before the start, and no seeking past the end: the VFS is
-     * read-only here, so a position beyond the file could never be
-     * backed by data.
-     */
-    if (newpos < 0 || newpos > (int64_t)file->inode->size)
     {
-        spin_unlock_irqrestore(&file->lock, irq);
-        return -EINVAL;
+        uint32_t inode_irq;
+        int64_t cur_size;
+
+        spin_lock_irqsave(&file->inode->lock, &inode_irq);
+        cur_size = (int64_t)file->inode->size;
+        spin_unlock_irqrestore(&file->inode->lock, inode_irq);
+
+        if (newpos < 0 || newpos > cur_size)
+        {
+            spin_unlock_irqrestore(&file->lock, irq);
+            object_dereference(object);
+            return -EINVAL;
+        }
     }
 
     file->pos = (uint32_t)newpos;
     spin_unlock_irqrestore(&file->lock, irq);
+    object_dereference(object);
     return (int)newpos;
 }
 
 int fd_fstat(int fd, struct mupix_stat *out)
 {
-    object_header_t *object = fd_get_object(fd, 0);
+    object_header_t *object;
     vfs_file_body_t *body;
     vfs_stat_t st;
     int rc;
 
     if (!out)
         return -EINVAL;
+    object = fd_get_object(fd, 0);
     if (!object || object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
 
     /* vfs_stat takes the inode lock for the size read. */
     rc = vfs_stat(body->file->inode, &st);
+    object_dereference(object);
     if (rc != VFS_OK)
         return errno_from_vfs(rc);
 
@@ -638,31 +812,41 @@ int fd_dup(int fd)
     task_t *task = task_get_current();
     object_handle_table_t *table;
     handle_t new_handle;
+    uint32_t irq;
     int newfd;
     int rc;
 
-    if (!task || !fd_in_range(fd) || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+    if (!task || !task->proc || !fd_in_range(fd))
         return -EBADF;
 
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
     table = task->proc->objects;
-    if (!table)
+    if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EBADF;
+    }
+
+    newfd = fd_slot_alloc_locked(task->proc);
+    if (newfd < 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EMFILE;
+    }
 
     rc = object_handle_dup(table, task->proc->fd_map[fd], &new_handle);
     if (rc != OBJ_OK)
-        return errno_from_object(rc);
-
-    newfd = fd_slot_alloc(task);
-    if (newfd < 0)
     {
-        object_close(table, new_handle);
-        return -EMFILE;
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return errno_from_object(rc);
     }
 
     task->proc->fd_map[newfd] = new_handle;
     /* Like POSIX dup(): FD_CLOEXEC is cleared, O_NONBLOCK is shared. */
-    fd_cloexec_set(newfd, 0);
-    fd_nonblock_set(newfd, fd_nonblock_get(fd));
+    fd_cloexec_set_locked(task->proc, newfd, 0);
+    fd_nonblock_set_locked(task->proc, newfd,
+                           fd_nonblock_get_locked(task->proc, fd));
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
     return newfd;
 }
 
@@ -670,37 +854,61 @@ int fd_dup2(int oldfd, int newfd)
 {
     task_t *task = task_get_current();
     object_handle_table_t *table;
+    object_header_t *old_obj = NULL;
+    uint32_t old_granted = 0;
     handle_t new_handle;
+    uint32_t irq;
     int rc;
 
-    if (!task || !fd_in_range(oldfd) || !fd_in_range(newfd))
+    if (!task || !task->proc || !fd_in_range(oldfd) || !fd_in_range(newfd))
         return -EBADF;
-    if (task->proc->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
+
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    table = task->proc->objects;
+    if (!table || task->proc->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EBADF;
+    }
 
     /* dup2(fd, fd): a no-op that keeps FD_CLOEXEC as it is. */
     if (oldfd == newfd)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return newfd;
+    }
 
-    table = task->proc->objects;
-    if (!table)
-        return -EBADF;
-
-    /* Replace, dup2-style: close whatever occupies the target first. */
+    /* Detach any occupant of newfd atomically before duplicating. */
     if (task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
     {
-        rc = fd_close(newfd);
-        if (rc < 0)
-            return rc;
+        rc = object_close_detach(table, task->proc->fd_map[newfd],
+                                 &old_obj, &old_granted);
+        if (rc != OBJ_OK)
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+            return errno_from_object(rc);
+        }
+        task->proc->fd_map[newfd] = OBJECT_HANDLE_INVALID;
+        fd_flags_clear_locked(task->proc, newfd);
     }
 
     rc = object_handle_dup(table, task->proc->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        if (old_obj)
+            object_close_finish(old_obj, old_granted);
         return errno_from_object(rc);
+    }
 
     task->proc->fd_map[newfd] = new_handle;
-    fd_cloexec_set(newfd, 0);
-    fd_nonblock_set(newfd, fd_nonblock_get(oldfd));
+    fd_cloexec_set_locked(task->proc, newfd, 0);
+    fd_nonblock_set_locked(task->proc, newfd,
+                           fd_nonblock_get_locked(task->proc, oldfd));
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+
+    if (old_obj)
+        object_close_finish(old_obj, old_granted);
     return newfd;
 }
 
@@ -708,36 +916,57 @@ int fd_dup3(int oldfd, int newfd, int flags)
 {
     task_t *task = task_get_current();
     object_handle_table_t *table;
+    object_header_t *old_obj = NULL;
+    uint32_t old_granted = 0;
     handle_t new_handle;
+    uint32_t irq;
     int rc;
 
-    if (!task || !fd_in_range(oldfd) || !fd_in_range(newfd))
+    if (!task || !task->proc || !fd_in_range(oldfd) || !fd_in_range(newfd))
         return -EBADF;
     if (flags & ~FD_O_CLOEXEC)
         return -EINVAL;
     if (oldfd == newfd)
         return -EINVAL;
-    if (task->proc->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
-        return -EBADF;
 
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
     table = task->proc->objects;
-    if (!table)
+    if (!table || task->proc->fd_map[oldfd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EBADF;
+    }
 
     if (task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
     {
-        rc = fd_close(newfd);
-        if (rc < 0)
-            return rc;
+        rc = object_close_detach(table, task->proc->fd_map[newfd],
+                                 &old_obj, &old_granted);
+        if (rc != OBJ_OK)
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+            return errno_from_object(rc);
+        }
+        task->proc->fd_map[newfd] = OBJECT_HANDLE_INVALID;
+        fd_flags_clear_locked(task->proc, newfd);
     }
 
     rc = object_handle_dup(table, task->proc->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        if (old_obj)
+            object_close_finish(old_obj, old_granted);
         return errno_from_object(rc);
+    }
 
     task->proc->fd_map[newfd] = new_handle;
-    fd_cloexec_set(newfd, (flags & FD_O_CLOEXEC) ? 1 : 0);
-    fd_nonblock_set(newfd, fd_nonblock_get(oldfd));
+    fd_cloexec_set_locked(task->proc, newfd, (flags & FD_O_CLOEXEC) ? 1 : 0);
+    fd_nonblock_set_locked(task->proc, newfd,
+                           fd_nonblock_get_locked(task->proc, oldfd));
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+
+    if (old_obj)
+        object_close_finish(old_obj, old_granted);
     return newfd;
 }
 
@@ -790,7 +1019,7 @@ struct linux_dirent64
 
 int fd_getdents64(int fd, void *buf, size_t len)
 {
-    object_header_t *object = fd_get_object(fd, OBJECT_ACCESS_READ);
+    object_header_t *object;
     vfs_file_body_t *body;
     vfs_file_t *file;
     uint8_t *out = (uint8_t *)buf;
@@ -799,16 +1028,26 @@ int fd_getdents64(int fd, void *buf, size_t len)
 
     if (!buf)
         return -EINVAL;
+    object = fd_get_object(fd, OBJECT_ACCESS_READ);
     if (!object || object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
         return -ENOTDIR;
+    }
 
     body = object_body(object);
     if (!body || !body->file)
+    {
+        object_dereference(object);
         return -EBADF;
+    }
     file = body->file;
 
     if (file->inode->type != VFS_DIR)
+    {
+        object_dereference(object);
         return -ENOTDIR;
+    }
 
     for (;;)
     {
@@ -822,7 +1061,10 @@ int fd_getdents64(int fd, void *buf, size_t len)
         if (rc == VFS_ERR_NOT_FOUND)
             break; /* end of directory */
         if (rc != VFS_OK)
+        {
+            object_dereference(object);
             return written > 0 ? (int)written : errno_from_vfs(rc);
+        }
 
         /* file->pos advanced past this entry; it is the d_off cookie. */
         spin_lock_irqsave(&file->lock, &irq);
@@ -845,7 +1087,10 @@ int fd_getdents64(int fd, void *buf, size_t len)
             spin_unlock_irqrestore(&file->lock, irq);
 
             if (written == 0)
+            {
+                object_dereference(object);
                 return -EINVAL; /* buffer too small for even one entry */
+            }
             break;
         }
 
@@ -861,6 +1106,7 @@ int fd_getdents64(int fd, void *buf, size_t len)
         written += reclen;
     }
 
+    object_dereference(object);
     return (int)written;
 }
 
@@ -868,15 +1114,11 @@ int fd_fcntl(int fd, int cmd, int arg)
 {
     task_t *task = task_get_current();
     object_handle_table_t *table;
-    object_header_t *object;
     handle_t new_handle;
+    uint32_t irq;
     int rc;
 
-    if (!task || !fd_in_range(fd) || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
-        return -EBADF;
-
-    table = task->proc->objects;
-    if (!table)
+    if (!task || !task->proc || !fd_in_range(fd))
         return -EBADF;
 
     switch (cmd)
@@ -889,9 +1131,14 @@ int fd_fcntl(int fd, int cmd, int arg)
         if (arg < 0 || arg >= FD_MAX)
             return -EINVAL;
 
-        object = fd_get_object(fd, 0);
-        if (!object)
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        table = task->proc->objects;
+        if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID ||
+            !object_from_handle(table, task->proc->fd_map[fd], 0))
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EBADF;
+        }
 
         for (int i = arg; i < FD_MAX; i++)
         {
@@ -902,69 +1149,111 @@ int fd_fcntl(int fd, int cmd, int arg)
             }
         }
         if (newfd < 0)
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EMFILE;
+        }
 
         rc = object_handle_dup(table, task->proc->fd_map[fd], &new_handle);
         if (rc != OBJ_OK)
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return errno_from_object(rc);
+        }
 
         task->proc->fd_map[newfd] = new_handle;
-        fd_cloexec_set(newfd, cmd == FD_F_DUPFD_CLOEXEC);
-        fd_nonblock_set(newfd, fd_nonblock_get(fd));
+        fd_cloexec_set_locked(task->proc, newfd, cmd == FD_F_DUPFD_CLOEXEC);
+        fd_nonblock_set_locked(task->proc, newfd,
+                               fd_nonblock_get_locked(task->proc, fd));
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return newfd;
     }
 
     case FD_F_GETFD:
-        if (!fd_get_object(fd, 0))
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        table = task->proc->objects;
+        if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID ||
+            !object_from_handle(table, task->proc->fd_map[fd], 0))
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EBADF;
-        return fd_cloexec_get(fd) ? FD_CLOEXEC : 0;
+        }
+        rc = fd_cloexec_get_locked(task->proc, fd) ? FD_CLOEXEC : 0;
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return rc;
 
     case FD_F_SETFD:
-        if (!fd_get_object(fd, 0))
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        table = task->proc->objects;
+        if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID ||
+            !object_from_handle(table, task->proc->fd_map[fd], 0))
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EBADF;
-        fd_cloexec_set(fd, (arg & FD_CLOEXEC) != 0);
+        }
+        fd_cloexec_set_locked(task->proc, fd, (arg & FD_CLOEXEC) != 0);
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return 0;
 
     case FD_F_GETFL:
     {
+        object_header_t *object = NULL;
+        uint32_t granted = 0;
+        int nonblock = 0;
         int fl = 0;
 
-        object = fd_get_object(fd, 0);
-        if (!object)
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        table = task->proc->objects;
+        if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID ||
+            object_handle_lookup(table, task->proc->fd_map[fd], &object,
+                                 &granted) != OBJ_OK ||
+            !object)
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EBADF;
+        }
+        object_reference(object);
+        nonblock = fd_nonblock_get_locked(task->proc, fd);
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
 
         if (object->type == &vfs_file_object_type)
         {
             vfs_file_body_t *body = object_body(object);
 
             if (!body || !body->file)
+            {
+                object_dereference(object);
                 return -EBADF;
+            }
             fl = (int)(body->file->flags &
                        (VFS_O_ACCESS_MASK | VFS_O_APPEND));
         }
         else
         {
-            uint32_t granted = 0;
-
-            if (object_handle_lookup(table, task->proc->fd_map[fd], NULL,
-                                     &granted) != OBJ_OK)
-                return -EBADF;
             if (granted & OBJECT_ACCESS_READ)
                 fl |= VFS_O_RDONLY;
             if (granted & OBJECT_ACCESS_WRITE)
                 fl |= VFS_O_WRONLY;
         }
+        object_dereference(object);
 
-        if (fd_nonblock_get(fd))
+        if (nonblock)
             fl |= FD_O_NONBLOCK;
         return fl;
     }
 
     case FD_F_SETFL:
-        if (!fd_get_object(fd, 0))
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        table = task->proc->objects;
+        if (!table || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID ||
+            !object_from_handle(table, task->proc->fd_map[fd], 0))
+        {
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
             return -EBADF;
+        }
         /* Only O_NONBLOCK can change; every other bit is ignored. */
-        fd_nonblock_set(fd, (arg & FD_O_NONBLOCK) != 0);
+        fd_nonblock_set_locked(task->proc, fd, (arg & FD_O_NONBLOCK) != 0);
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return 0;
 
     default:
@@ -976,28 +1265,36 @@ void fd_close_cloexec(void)
 {
     task_t *task = task_get_current();
 
-    if (!task)
+    if (!task || !task->proc)
         return;
 
     for (int fd = 0; fd < FD_MAX; fd++)
     {
         const uint64_t bit = (uint64_t)1 << (uint32_t)fd;
+        object_header_t *object = NULL;
+        uint32_t granted = 0;
+        uint32_t irq;
+        int detached = 0;
 
-        if ((task->proc->fd_cloexec & bit) == 0)
-            continue;
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        if ((task->proc->fd_cloexec & bit) != 0)
+        {
+            task->proc->fd_cloexec &= ~bit;
+            task->proc->fd_nonblock &= ~bit;
+            if (task->proc->objects &&
+                task->proc->fd_map[fd] != OBJECT_HANDLE_INVALID)
+            {
+                if (object_close_detach(task->proc->objects,
+                                        task->proc->fd_map[fd],
+                                        &object, &granted) == OBJ_OK)
+                    detached = 1;
+                task->proc->fd_map[fd] = OBJECT_HANDLE_INVALID;
+            }
+        }
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
 
-        /*
-         * Clear the flags first: the close below can run a type hook (the
-         * pipe wakes peers) and must not re-enter this scan.
-         */
-        task->proc->fd_cloexec &= ~bit;
-        task->proc->fd_nonblock &= ~bit;
-
-        if (task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID || !task->proc->objects)
-            continue;
-
-        object_close(task->proc->objects, task->proc->fd_map[fd]);
-        task->proc->fd_map[fd] = OBJECT_HANDLE_INVALID;
+        if (detached)
+            object_close_finish(object, granted);
     }
 }
 
@@ -1006,37 +1303,48 @@ int fd_restrict(int fd, uint32_t mask)
     task_t *task = task_get_current();
     handle_t handle;
     handle_t new_handle;
+    uint32_t irq;
     int newfd;
     int rc;
 
-    if (!task || !fd_in_range(fd) || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+    if (!task || !task->proc || !fd_in_range(fd))
         return -EBADF;
-    if (!task->proc->objects)
+
+    spin_lock_irqsave(&task->proc->fd_lock, &irq);
+    if (!task->proc->objects || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         return -EBADF;
+    }
+
+    newfd = fd_slot_alloc_locked(task->proc);
+    if (newfd < 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EMFILE;
+    }
 
     handle = task->proc->fd_map[fd];
     rc = object_handle_restrict(task->proc->objects, handle, mask, &new_handle);
     if (rc != OBJ_OK)
-        return errno_from_object(rc);
-
-    newfd = fd_slot_alloc(task);
-    if (newfd < 0)
     {
-        object_close(task->proc->objects, new_handle);
-        return -EMFILE;
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return errno_from_object(rc);
     }
 
     task->proc->fd_map[newfd] = new_handle;
-    fd_flags_clear(newfd);
+    fd_flags_clear_locked(task->proc, newfd);
+    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
     return newfd;
 }
 
 int fd_capability_transfer(struct sched_task *sender, int cap_fd,
                            struct sched_task *receiver, int *out_fd)
 {
-    object_header_t *object;
-    uint32_t granted;
+    object_header_t *object = NULL;
+    uint32_t granted = 0;
     handle_t new_handle;
+    uint32_t irq;
     int newfd;
     int rc;
 
@@ -1050,43 +1358,61 @@ int fd_capability_transfer(struct sched_task *sender, int cap_fd,
         return 0;
     }
 
-    if (!sender || !receiver || !sender->proc->objects || !receiver->proc->objects)
+    if (!sender || !receiver || !sender->proc || !receiver->proc)
         return -1;
-    if (!fd_in_range(cap_fd) ||
-        sender->proc->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
+    if (!fd_in_range(cap_fd))
         return -1;
 
     /*
-     * The capability is named by the SENDER's descriptor, even when the
-     * transfer runs in the receiver's context (ipc_recv takes a staged
-     * message): resolve it in the sender's table, never in the current
-     * task's.
+     * Resolve and pin the object under sender's fd_lock, then release before
+     * taking receiver's fd_lock (safe even when sender->proc == receiver->proc).
      */
-    rc = object_handle_lookup(sender->proc->objects, sender->proc->fd_map[cap_fd],
+    spin_lock_irqsave(&sender->proc->fd_lock, &irq);
+    if (!sender->proc->objects ||
+        sender->proc->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+        return -1;
+    }
+    rc = object_handle_lookup(sender->proc->objects,
+                              sender->proc->fd_map[cap_fd],
                               &object, &granted);
-    if (rc != OBJ_OK)
+    if (rc == OBJ_OK && object)
+        object_reference(object);
+    spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+
+    if (rc != OBJ_OK || !object)
         return -1;
 
-    /* insert_granted takes ownership of one reference on success. */
-    object_reference(object);
-    rc = object_handle_insert_granted(receiver->proc->objects, object, granted,
-                                      &new_handle);
-    if (rc != OBJ_OK)
+    spin_lock_irqsave(&receiver->proc->fd_lock, &irq);
+    if (!receiver->proc->objects)
     {
+        spin_unlock_irqrestore(&receiver->proc->fd_lock, irq);
         object_dereference(object);
         return -1;
     }
 
-    newfd = fd_slot_alloc(receiver);
+    newfd = fd_slot_alloc_locked(receiver->proc);
     if (newfd < 0)
     {
-        object_close(receiver->proc->objects, new_handle);
+        spin_unlock_irqrestore(&receiver->proc->fd_lock, irq);
+        object_dereference(object);
+        return -1;
+    }
+
+    /* insert_granted takes ownership of our reference on success. */
+    rc = object_handle_insert_granted(receiver->proc->objects, object, granted,
+                                      &new_handle);
+    if (rc != OBJ_OK)
+    {
+        spin_unlock_irqrestore(&receiver->proc->fd_lock, irq);
+        object_dereference(object);
         return -1;
     }
 
     receiver->proc->fd_map[newfd] = new_handle;
-    receiver->proc->fd_cloexec &= ~((uint64_t)1 << (uint32_t)newfd);
-    receiver->proc->fd_nonblock &= ~((uint64_t)1 << (uint32_t)newfd);
+    fd_flags_clear_locked(receiver->proc, newfd);
+    spin_unlock_irqrestore(&receiver->proc->fd_lock, irq);
 
     *out_fd = newfd;
     return 0;

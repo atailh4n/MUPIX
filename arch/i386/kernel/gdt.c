@@ -29,9 +29,10 @@ static void write_tss(struct cpu *c, int32_t num, uint16_t ss0, uint32_t esp0)
 {
     struct tss_entry *tss = &c->tss;
     const uint32_t base = (uint32_t)tss;
-    const uint32_t limit = base + sizeof(*tss);
+    const uint32_t limit = sizeof(*tss) - 1;
 
-    gdt_set_gate(c->gdt, num, base, limit, 0xE9, 0x00);
+    /* Present, DPL 0, 32-bit available TSS (0x89), byte granularity. */
+    gdt_set_gate(c->gdt, num, base, limit, 0x89, 0x00);
 
     for (uint32_t i = 0; i < sizeof(*tss); i++)
     {
@@ -42,6 +43,8 @@ static void write_tss(struct cpu *c, int32_t num, uint16_t ss0, uint32_t esp0)
     tss->esp0 = esp0;
     tss->cs = 0x0B;
     tss->ss = tss->ds = tss->es = tss->fs = tss->gs = 0x13;
+    /* Place IOPB past the TSS limit so Ring 3 has ZERO raw I/O port access. */
+    tss->iomap_base = (uint16_t)sizeof(*tss);
 }
 
 void gdt_build_cpu(struct cpu *c)

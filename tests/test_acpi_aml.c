@@ -110,6 +110,17 @@ int main(void)
     };
     expect_fail("truncated package", truncated, sizeof(truncated));
 
+    /* Real-hardware DSDT form: Name(\_S5_, Package() { 5, 5, 0, 0 }). */
+    static const uint8_t root_s5_pkg[] = {
+        0x08, 0x5C, '_', 'S', '5', '_', 0x12, 0x06,
+        0x04, 0x0A, 0x05, 0x0A, 0x05,
+    };
+    expect_ok("RootChar \\_S5_ package", root_s5_pkg, sizeof(root_s5_pkg), 5, 5);
+
+    printf("NULL output pointers\n");
+    CHECK(acpi_aml_parse_s5(byte_pkg, sizeof(byte_pkg), NULL, NULL) == 0,
+          "rejected NULL outputs");
+
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;
 }

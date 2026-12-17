@@ -69,7 +69,7 @@ static inline void *blk_map_object(int fd, size_t window)
  * builds only its own backend (see the Makefile), so the other symbol is
  * never referenced.
  */
-#if __SIZEOF_POINTER__ == 4
+#if defined(__i386__) || defined(__x86_64__)
 int ata_open(blk_dev_t *dev, const char *name);
 #else
 int virtio_blk_open(blk_dev_t *dev, const char *name);

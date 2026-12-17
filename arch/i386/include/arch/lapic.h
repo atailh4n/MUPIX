@@ -19,7 +19,8 @@
  * EOI (Intel SDM Vol. 3, "Spurious Interrupt").
  */
 
-#define LAPIC_SPURIOUS_VECTOR 0xFFu
+#define LAPIC_SPURIOUS_VECTOR      0xFFu
+#define LAPIC_TLB_SHOOTDOWN_VECTOR 0xFEu
 
 /* The timer shares IRQ0's vector so the dispatcher's sched_tick() path is
  * reused unchanged. */
@@ -65,6 +66,9 @@ int lapic_send_init(uint32_t apic_id);
  * lapic_send_init().
  */
 int lapic_send_sipi(uint32_t apic_id, uint8_t vector);
+
+/** lapic_send_ipi_all_others - Broadcast fixed vector IPI to all other CPUs. */
+int lapic_send_ipi_all_others(uint8_t vector);
 
 /** lapic_disable - Clear the LAPIC software-enable bit (fall back to PIC). */
 void lapic_disable(void);

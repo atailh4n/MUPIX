@@ -110,6 +110,9 @@ vma_t *vma_find_overlap(vma_t *list, uintptr_t start, uintptr_t end)
 static int push_piece(vma_t **removed, const vma_t *n,
                       uintptr_t start, uintptr_t end)
 {
+    if (!removed)
+        return 0;
+
     vma_t *piece = (vma_t *)kmalloc(sizeof(*piece));
 
     if (!piece)

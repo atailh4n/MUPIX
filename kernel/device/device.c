@@ -16,7 +16,7 @@
 
 #include <arch/paging.h>
 
-#if defined(__i386__)
+#if defined(__i386__) || defined(__x86_64__)
 #include <arch/io.h>
 #endif
 
@@ -193,48 +193,46 @@ int device_init(void)
     return 0;
 }
 
-/* Resolve @fd to a device object, requiring @access on the handle. */
+/* Resolve @fd to a REFERENCED device object, requiring @access on the handle. */
 static object_header_t *device_from_fd(int fd, uint32_t access)
 {
     object_header_t *object = fd_get_object(fd, access);
 
-    if (!object || object->type != &device_object_type)
+    if (!object)
         return NULL;
+    if (object->type != &device_object_type)
+    {
+        object_dereference(object);
+        return NULL;
+    }
 
     return object;
 }
 
+static int device_name_valid(const char *name)
+{
+    if (!name || name[0] == '\0')
+        return 0;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
+        return 0;
+    for (const char *p = name; *p; p++)
+    {
+        if (*p == '/')
+            return 0;
+    }
+    return 1;
+}
+
 int device_open(const char *name, uint32_t access)
 {
-    task_t *task = task_get_current();
-    handle_t handle;
-    uint32_t granted;
-    int fd;
-    int rc;
-
-    if (!name || !task || !task->proc || !task->proc->objects)
-        return -EBADF;
+    if (!device_name_valid(name))
+        return -EINVAL;
+    if (access == 0)
+        return -EACCES;
     if (!device_directory)
         return -ENODEV;
 
-    /*
-     * Names are resolved below /devices, so this path can never reach
-     * another part of the object namespace (a leading '/' is skipped).
-     */
-    rc = object_open(device_directory, name, access, task->proc->uid,
-                     task->proc->objects, &handle, &granted);
-    if (rc != OBJ_OK)
-        return errno_from_object(rc);
-    (void)granted;
-
-    fd = fd_install_handle(handle);
-    if (fd < 0)
-    {
-        object_close(task->proc->objects, handle);
-        return fd;
-    }
-
-    return fd;
+    return fd_open_object_at(device_directory, name, access);
 }
 
 int device_mmio_map(int dev_fd, uintptr_t vaddr)
@@ -243,57 +241,85 @@ int device_mmio_map(int dev_fd, uintptr_t vaddr)
     object_header_t *object =
         device_from_fd(dev_fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
     device_body_t *dev;
-    uintptr_t base;
+    phys_addr_t base;
     size_t len;
 
     if (!self || !object)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
     dev = object_body(object);
     if (!dev)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
     if (dev->mmio_size == 0)
+    {
+        object_dereference(object);
         return -ENODEV; /* no memory-mapped window (e.g. ATA) */
+    }
 
     /* Map whole pages: the window may start mid-page. */
-    base = (uintptr_t)(dev->mmio_base & ~(phys_addr_t)(DEVICE_PAGE_SIZE - 1));
+    base = dev->mmio_base & ~(phys_addr_t)(DEVICE_PAGE_SIZE - 1);
     len = dev->mmio_size + (size_t)(dev->mmio_base - base);
     if (len < dev->mmio_size)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
     len = (len + DEVICE_PAGE_SIZE - 1) & ~(size_t)(DEVICE_PAGE_SIZE - 1);
     if (len == 0)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
     if (!device_mmio_area_ok(vaddr, len, DEVICE_MMIO_AREA_BASE,
                              DEVICE_MMIO_AREA_SIZE))
+    {
+        object_dereference(object);
         return -EINVAL;
-    if (vma_find_overlap(self->vmas, vaddr, vaddr + len))
+    }
+
+    spin_lock(&self->mm_lock);
+
+    if (vma_find_overlap(self->vmas, vaddr, vaddr + len) ||
+        !paging_user_range_free(vaddr, len))
+    {
+        spin_unlock(&self->mm_lock);
+        object_dereference(object);
         return -EINVAL;
-    if (!paging_user_range_free(vaddr, len))
-        return -EINVAL;
+    }
 
     for (size_t off = 0; off < len; off += DEVICE_PAGE_SIZE)
     {
         const uintptr_t va = vaddr + off;
         const phys_addr_t pa = base + off;
+        int map_rc;
 
 #if defined(__i386__)
-        /*
-         * U=1 so ring 3 can touch the registers, PCD so the accesses are
-         * uncached (device registers have read side effects).  Never
-         * returns these frames to the PMM: they are not PMM-owned.
-         */
-        map_page((uint32_t)va, (uint32_t)pa,
-                 PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER |
-                     PAGING_PAGE_PCD);
+        map_rc = map_page((uint32_t)va, (uint32_t)pa,
+                          PAGING_PAGE_PRESENT | PAGING_PAGE_RW |
+                              PAGING_PAGE_USER | PAGING_PAGE_PCD);
+#elif defined(__x86_64__)
+        map_rc = map_user_page((uint64_t)va, (uint64_t)pa,
+                               PAGING_PAGE_R | PAGING_PAGE_W |
+                                   PAGING_PAGE_UNCACHED);
 #else
-        /*
-         * Sv39 has no cache attribute on rv64gc (no Svpbmt): the mapping is
-         * normal cacheable memory as far as the page tables go, exactly
-         * like the kernel's own device windows (see arch/paging.h).
-         */
-        map_user_page((uint64_t)va, (uint64_t)pa, PAGING_PAGE_R | PAGING_PAGE_W);
+        map_rc = map_user_page((uint64_t)va, (uint64_t)pa,
+                               PAGING_PAGE_R | PAGING_PAGE_W);
 #endif
+        if (map_rc < 0)
+        {
+            if (off > 0)
+                paging_user_unmap_range(paging_current_dir_phys(), vaddr, off);
+            spin_unlock(&self->mm_lock);
+            object_dereference(object);
+            return -ENOMEM;
+        }
     }
 
     /*
@@ -308,9 +334,13 @@ int device_mmio_map(int dev_fd, uintptr_t vaddr)
     {
         paging_user_unmap_range(paging_current_dir_phys(), vaddr, len);
         object_dereference(object);
+        spin_unlock(&self->mm_lock);
+        object_dereference(object);
         return -ENOMEM;
     }
 
+    spin_unlock(&self->mm_lock);
+    object_dereference(object);
     return 0;
 }
 
@@ -318,57 +348,77 @@ int device_io_in(int dev_fd, uint32_t port, uint32_t width)
 {
     object_header_t *object = device_from_fd(dev_fd, OBJECT_ACCESS_READ);
     device_body_t *dev;
+    int rc;
 
     if (!object)
         return -EINVAL;
     dev = object_body(object);
     if (!dev)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
-#if !defined(__i386__)
+#if !defined(__i386__) && !defined(__x86_64__)
     (void)port;
     (void)width;
-    return -ENODEV; /* no port I/O space exists on riscv64 */
+    rc = -ENODEV; /* no port I/O space exists on riscv64 */
 #else
     if (!device_port_range_ok(port, width, dev->io_base, dev->io_size))
-        return -EINVAL;
-
-    switch (width)
     {
-    case 1: return inb((uint16_t)port);
-    case 2: return inw((uint16_t)port);
-    case 4: return (int)inl((uint16_t)port);
-    default: return -EINVAL;
+        rc = -EINVAL;
+    }
+    else
+    {
+        switch (width)
+        {
+        case 1: rc = inb((uint16_t)port); break;
+        case 2: rc = inw((uint16_t)port); break;
+        case 4: rc = (int)inl((uint16_t)port); break;
+        default: rc = -EINVAL; break;
+        }
     }
 #endif
+    object_dereference(object);
+    return rc;
 }
 
 int device_io_out(int dev_fd, uint32_t port, uint32_t value, uint32_t width)
 {
     object_header_t *object = device_from_fd(dev_fd, OBJECT_ACCESS_WRITE);
     device_body_t *dev;
+    int rc;
 
     if (!object)
         return -EINVAL;
     dev = object_body(object);
     if (!dev)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
-#if !defined(__i386__)
+#if !defined(__i386__) && !defined(__x86_64__)
     (void)port;
     (void)value;
     (void)width;
-    return -ENODEV; /* no port I/O space exists on riscv64 */
+    rc = -ENODEV; /* no port I/O space exists on riscv64 */
 #else
     if (!device_port_range_ok(port, width, dev->io_base, dev->io_size))
-        return -EINVAL;
-
-    switch (width)
     {
-    case 1: outb((uint16_t)port, (uint8_t)value); return 0;
-    case 2: outw((uint16_t)port, (uint16_t)value); return 0;
-    case 4: outl((uint16_t)port, value); return 0;
-    default: return -EINVAL;
+        rc = -EINVAL;
+    }
+    else
+    {
+        switch (width)
+        {
+        case 1: outb((uint16_t)port, (uint8_t)value); rc = 0; break;
+        case 2: outw((uint16_t)port, (uint16_t)value); rc = 0; break;
+        case 4: outl((uint16_t)port, value); rc = 0; break;
+        default: rc = -EINVAL; break;
+        }
     }
 #endif
+    object_dereference(object);
+    return rc;
 }

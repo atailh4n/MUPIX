@@ -113,7 +113,8 @@ int madt_parse(const uint8_t *table, size_t len, struct madt_info *out)
         case MADT_TYPE_LAPIC_OVR:
             if (elen >= 12)
             {
-                const uint64_t addr = madt_u64(e + 2);
+                /* ACPI Table 5.25: bytes 2..3 reserved, bytes 4..11 64-bit address. */
+                const uint64_t addr = madt_u64(e + 4);
 
                 /* 32-bit kernel: only a low-32-bit address is usable. */
                 if ((addr >> 32) == 0 && (uint32_t)addr != 0)

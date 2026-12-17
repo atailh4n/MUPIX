@@ -77,6 +77,15 @@ int sbi_hart_start(unsigned long hartid, unsigned long start_addr,
     return ret.error == 0 ? 0 : -1;
 }
 
+int sbi_remote_sfence_vma(unsigned long hart_mask, unsigned long hart_mask_base,
+                          unsigned long start_addr, unsigned long size)
+{
+    struct sbi_ret ret =
+        sbi_call(SBI_EXT_RFENCE, SBI_RFENCE_REMOTE_SFENCE_VMA,
+                 hart_mask, hart_mask_base, start_addr, size, 0, 0);
+    return ret.error == 0 ? 0 : -1;
+}
+
 long sbi_probe_extension(long ext)
 {
     struct sbi_ret ret =

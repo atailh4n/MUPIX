@@ -123,73 +123,99 @@ static int stack_write(const phys_addr_t *frames, uint64_t stack_base,
 }
 
 /* Validate the header and every PT_LOAD before touching memory. */
-static int validate(const Elf64_Ehdr *eh, const Elf64_Phdr *ph, size_t size)
+#define ELF64_MAX_PHNUM 64u
+
+static void read_phdr64(const uint8_t *file, const Elf64_Ehdr *eh, uint16_t idx,
+                        Elf64_Phdr *out)
 {
-    if (size < sizeof(*eh))
+    const uint64_t off = eh->e_phoff + (uint64_t)idx * (uint64_t)eh->e_phentsize;
+    memcpy(out, file + off, sizeof(*out));
+}
+
+int elf64_validate(const void *data, size_t size)
+{
+    const uint8_t *file = (const uint8_t *)data;
+    Elf64_Ehdr eh;
+
+    if (!data || size < sizeof(eh))
         return -1;
-    if (eh->e_ident[EI_MAG0] != 0x7F || eh->e_ident[1] != 'E' ||
-        eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F')
+    memcpy(&eh, file, sizeof(eh));
+
+    if (eh.e_ident[EI_MAG0] != 0x7F || eh.e_ident[1] != 'E' ||
+        eh.e_ident[2] != 'L' || eh.e_ident[3] != 'F')
         return -1;
-    if (eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_ident[EI_DATA] != ELFDATA2LSB)
+    if (eh.e_ident[EI_CLASS] != ELFCLASS64 || eh.e_ident[EI_DATA] != ELFDATA2LSB)
         return -1;
-    if (eh->e_type != ET_EXEC || eh->e_machine != EM_RISCV)
+    if (eh.e_type != ET_EXEC || eh.e_machine != EM_RISCV || eh.e_version != 1)
         return -1;
-    if (eh->e_phnum == 0 || eh->e_phentsize < sizeof(Elf64_Phdr))
+    if (eh.e_ehsize < sizeof(eh))
         return -1;
-    if (eh->e_phoff > size ||
-        (uint64_t)eh->e_phnum * eh->e_phentsize > size - eh->e_phoff)
+    if (eh.e_phnum == 0 || eh.e_phnum > ELF64_MAX_PHNUM ||
+        eh.e_phentsize < sizeof(Elf64_Phdr))
         return -1;
-    if (eh->e_entry < USER_MIN_ADDR || eh->e_entry >= USER_TOP)
+    if (eh.e_phoff > size ||
+        (uint64_t)eh.e_phnum * (uint64_t)eh.e_phentsize > size - eh.e_phoff)
         return -1;
 
-    for (uint16_t i = 0; i < eh->e_phnum; i++)
+    const uint64_t stack_low = USER_TOP - USER_STACK_PAGES * PAGE_SIZE -
+                               ASLR_STACK_MAX_OFFSET;
+    if (eh.e_entry < USER_MIN_ADDR || eh.e_entry >= stack_low)
+        return -1;
+
+    int load_count = 0;
+    int entry_covered = 0;
+
+    for (uint16_t i = 0; i < eh.e_phnum; i++)
     {
-        const Elf64_Phdr *p = &ph[i];
+        Elf64_Phdr p;
+        read_phdr64(file, &eh, i, &p);
 
-        if (p->p_type != PT_LOAD || p->p_memsz == 0)
+        if (p.p_type != PT_LOAD)
             continue;
 
-        if (p->p_memsz < p->p_filesz)
+        /* Check filesz <= memsz BEFORE skipping zero-sized segments. */
+        if (p.p_memsz < p.p_filesz)
             return -1;
-        if (p->p_vaddr < USER_MIN_ADDR || p->p_vaddr >= USER_TOP)
-            return -1;
-        /* Subtraction form: also rejects p_vaddr + p_memsz overflow. */
-        if (p->p_memsz > USER_TOP - p->p_vaddr)
-            return -1;
-        if (p->p_offset > size || p->p_filesz > size - p->p_offset)
+        if (p.p_memsz == 0)
+            continue;
+
+        /* Enforce W^X: reject segments requesting both write and execute. */
+        if ((p.p_flags & (PF_W | PF_X)) == (PF_W | PF_X))
             return -1;
 
-        /* The loader maps whole pages per segment: overlapping
-         * segments would map a page twice.  user64.ld page-aligns
-         * every section, so a real program never overlaps. */
-        const uint64_t start = align_down(p->p_vaddr);
-        const uint64_t end = align_up(p->p_vaddr + p->p_memsz);
-        /*
-         * The stack is mapped after the segments, shifted down by a
-         * random ASLR offset.  Reserve the whole randomization window
-         * here so no shift can ever overlap a segment.
-         */
-        const uint64_t stack_low = USER_TOP - USER_STACK_PAGES * PAGE_SIZE -
-                                   ASLR_STACK_MAX_OFFSET;
+        if (p.p_vaddr < USER_MIN_ADDR || p.p_vaddr >= stack_low)
+            return -1;
+        if (p.p_memsz > stack_low - p.p_vaddr)
+            return -1;
+        if (p.p_offset > size || p.p_filesz > size - p.p_offset)
+            return -1;
 
-        /* The stack is mapped after the segments; an overlap would make
-         * map_user_page() panic on a double map. */
-        if (start < USER_TOP && end > stack_low)
+        const uint64_t start = align_down(p.p_vaddr);
+        const uint64_t end = align_up(p.p_vaddr + p.p_memsz);
+        if (end <= start || end > stack_low)
             return -1;
 
         for (uint16_t j = 0; j < i; j++)
         {
-            const Elf64_Phdr *q = &ph[j];
-            uint64_t qstart, qend;
-
-            if (q->p_type != PT_LOAD)
+            Elf64_Phdr q;
+            read_phdr64(file, &eh, j, &q);
+            if (q.p_type != PT_LOAD || q.p_memsz == 0)
                 continue;
-            qstart = align_down(q->p_vaddr);
-            qend = align_up(q->p_vaddr + q->p_memsz);
+            const uint64_t qstart = align_down(q.p_vaddr);
+            const uint64_t qend = align_up(q.p_vaddr + q.p_memsz);
             if (start < qend && qstart < end)
                 return -1;
         }
+
+        if (eh.e_entry >= p.p_vaddr &&
+            eh.e_entry - p.p_vaddr < p.p_memsz)
+            entry_covered = 1;
+
+        load_count++;
     }
+
+    if (load_count == 0 || !entry_covered)
+        return -1;
 
     return 0;
 }
@@ -201,8 +227,8 @@ int elf64_load(const void *data, size_t size, const char *path,
                uintptr_t *stack_base_out, auxv_image_t *aux)
 {
     const uint8_t *file = data;
-    const Elf64_Ehdr *eh = data;
-    const Elf64_Phdr *ph;
+    Elf64_Ehdr eh_copy;
+    const Elf64_Ehdr *eh = &eh_copy;
     phys_addr_t frames[USER_STACK_PAGES];
     uint64_t highest = 0;
     uintptr_t phdr_va = 0;
@@ -229,32 +255,22 @@ int elf64_load(const void *data, size_t size, const char *path,
     if ((argc > 0 && !argv) || (envc > 0 && !envp))
         return -1;
 
-    /* Bounds before forming the program-header pointer; validate()
-     * re-checks both. */
-    if (size < sizeof(*eh) || eh->e_phoff > size)
+    if (elf64_validate(data, size) < 0)
         return -1;
-
-    ph = (const Elf64_Phdr *)(file + eh->e_phoff);
-    if (validate(eh, ph, size) < 0)
-        return -1;
+    memcpy(&eh_copy, file, sizeof(eh_copy));
 
     /* ---- loadable segments ---- */
     for (uint16_t i = 0; i < eh->e_phnum; i++)
     {
-        const Elf64_Phdr *p = &ph[i];
+        Elf64_Phdr p_copy;
+        const Elf64_Phdr *p = &p_copy;
         uint64_t flags = 0;
         uint64_t seg_start, seg_end;
 
+        read_phdr64(file, eh, i, &p_copy);
         if (p->p_type != PT_LOAD || p->p_memsz == 0)
             continue;
 
-        /*
-         * AT_PHDR: where the program header table is mapped.  user64.ld
-         * places the headers inside the first PT_LOAD (FILEHDR PHDRS),
-         * so e_phoff lies in that segment's file range and the table's
-         * virtual address is p_vaddr + (e_phoff - p_offset).  The first
-         * covering segment wins; 0 means "not located".
-         */
         if (phdr_va == 0 && eh->e_phoff >= p->p_offset &&
             eh->e_phoff - p->p_offset < p->p_filesz)
             phdr_va = auxv_phdr((uintptr_t)eh->e_phoff, (uintptr_t)p->p_offset,
@@ -285,10 +301,6 @@ int elf64_load(const void *data, size_t size, const char *path,
             page = phys_to_virt(frame);
             memset(page, 0, PAGE_SIZE);
 
-            /*
-             * File bytes that fall into this page; the rest stays zero
-             * (the BSS tail and any page padding).
-             */
             const uint64_t copy_start = va > p->p_vaddr ? va : p->p_vaddr;
             const uint64_t file_end = p->p_vaddr + p->p_filesz;
             const uint64_t copy_end =
@@ -301,9 +313,11 @@ int elf64_load(const void *data, size_t size, const char *path,
                        copy_end - copy_start);
             }
 
-            /* W^X comes from p_flags; map_user_page adds U/V/A/D and R
-             * when W is requested. */
-            map_user_page(va, frame, flags);
+            if (map_user_page(va, frame, flags) < 0)
+            {
+                pmm_free(frame);
+                return -1;
+            }
         }
     }
 
@@ -314,8 +328,12 @@ int elf64_load(const void *data, size_t size, const char *path,
         if (!frames[i])
             return -1;
         memset(phys_to_virt(frames[i]), 0, PAGE_SIZE);
-        map_user_page(stack_base + (uint64_t)i * PAGE_SIZE, frames[i],
-                      PAGING_PAGE_R | PAGING_PAGE_W);
+        if (map_user_page(stack_base + (uint64_t)i * PAGE_SIZE, frames[i],
+                          PAGING_PAGE_R | PAGING_PAGE_W) < 0)
+        {
+            pmm_free(frames[i]);
+            return -1;
+        }
     }
 
     /* Strings first, downward from the stack top.  The executed path is

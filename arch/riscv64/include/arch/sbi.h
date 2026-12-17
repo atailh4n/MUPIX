@@ -17,11 +17,15 @@
 #define SBI_EXT_LEGACY_SHUTDOWN  0x08
 
 /* Modern extension IDs. */
-#define SBI_EXT_BASE 0x10
-#define SBI_EXT_TIME 0x54494D45
-#define SBI_EXT_SRST 0x53525354
-#define SBI_EXT_HSM  0x48534D
-#define SBI_EXT_DBCN 0x4442434E
+#define SBI_EXT_BASE   0x10
+#define SBI_EXT_TIME   0x54494D45
+#define SBI_EXT_RFENCE 0x52464E43
+#define SBI_EXT_SRST   0x53525354
+#define SBI_EXT_HSM    0x48534D
+#define SBI_EXT_DBCN   0x4442434E
+
+/* RFENCE functions. */
+#define SBI_RFENCE_REMOTE_SFENCE_VMA 1
 
 /* Base extension functions. */
 #define SBI_BASE_PROBE_EXT 2
@@ -94,6 +98,8 @@ void sbi_shutdown(void);
 int sbi_set_timer(uint64_t stime_value);
 int sbi_hart_start(unsigned long hartid, unsigned long start_addr,
                    unsigned long opaque);
+int sbi_remote_sfence_vma(unsigned long hart_mask, unsigned long hart_mask_base,
+                          unsigned long start_addr, unsigned long size);
 
 /*
  * sbi_probe_extension - Value of an extension, 0 when it is not available.

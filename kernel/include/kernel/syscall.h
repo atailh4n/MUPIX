@@ -332,6 +332,9 @@
 #define SYS_SET_THREAD_AREA 88
 #define SYS_GET_THREAD_AREA 89
 
+/* Query the byte size of a shm or DMA buffer capability fd (kernel/mm/shmem.c). */
+#define SYS_SHM_SIZE        90
+
 /* openat(2) dirfd: resolve against the working directory. */
 #define AT_FDCWD (-100)
 

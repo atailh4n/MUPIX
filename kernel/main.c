@@ -3,8 +3,11 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/boot.h>
+#include <kernel/config.h>
 #include <kernel/console.h>
+#if CONFIG_DAG_DEMO
 #include <kernel/dag_run.h>
+#endif
 #include <kernel/device.h>
 #include <kernel/display.h>
 #include <kernel/fat32.h>
@@ -23,46 +26,41 @@
 static partition_subdev_t disk_subdev;
 
 /*
- * Decimal 64-bit LBA without 64-bit division (i386 has no __udivdi3 in the
- * kernel): values above 4 GiB print as the high half followed by the low
- * half zero-padded to ten digits.
+ * Exact decimal 64-bit printer without 64-bit division helpers (__udivdi3).
+ * Uses restoring bitwise divide-by-10 so it works identically on i386, amd64,
+ * and riscv64 for every uint64_t up to 18446744073709551615.
  */
 static void put_dec64(uint64_t value)
 {
-    char buf[10];
+    char buf[21];
     int i = 0;
 
-    if (value > 0xFFFFFFFFu)
+    if (value == 0)
     {
-        uint32_t lo = (uint32_t)value;
-
-        console_putdec((uint32_t)(value >> 32));
-        for (int d = 9; d >= 0; d--)
-        {
-            buf[d] = (char)('0' + lo % 10);
-            lo /= 10;
-        }
-        for (int d = 0; d < 10; d++)
-            console_putc(buf[d]);
+        console_putc('0');
         return;
     }
 
+    while (value > 0)
     {
-        uint32_t v = (uint32_t)value;
+        uint64_t q = 0;
+        uint32_t r = 0;
 
-        if (v == 0)
+        for (int bit = 63; bit >= 0; bit--)
         {
-            console_putc('0');
-            return;
+            r = (r << 1) | (uint32_t)((value >> bit) & 1u);
+            if (r >= 10u)
+            {
+                r -= 10u;
+                q |= (uint64_t)1u << bit;
+            }
         }
-        while (v)
-        {
-            buf[i++] = (char)('0' + v % 10);
-            v /= 10;
-        }
-        while (i > 0)
-            console_putc(buf[--i]);
+        buf[i++] = (char)('0' + r);
+        value = q;
     }
+
+    while (i > 0)
+        console_putc(buf[--i]);
 }
 
 /* "MBR partition 1 at LBA 2048" / "GPT partition 2 (data) at LBA ..." */

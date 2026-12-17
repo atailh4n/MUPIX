@@ -12,6 +12,8 @@
 #include <arch/vga.h>
 #include <arch/keyboard.h>
 #include <stdint.h>
+#include <arch/paging.h>
+#include <kernel/console.h>
 #include <kernel/sched.h>
 #include <kernel/vm.h>
 #include <kernel/panic.h>
@@ -91,7 +93,25 @@ static const char *exception_names[] = {
     "x87 FPU Exception",
     "Alignment Check",
     "Machine Check",
+    "SIMD Floating-Point Exception",
+    "Virtualization Exception",
 };
+
+/*
+ * Clean architectural FXSAVE image (FCW = 0x037F, FTW = 0, MXCSR = 0x1F80,
+ * ST0..ST7 and XMM0..XMM7 all zero).  Restoring this via FXRSTOR guarantees
+ * zero cross-process XMM/x87 register leakage.
+ */
+static const uint8_t fpu_clean_image[512] __attribute__((aligned(16))) = {
+    [0] = 0x7F, [1] = 0x03, /* FCW: all x87 exceptions masked, 64-bit prec */
+    [4] = 0x00,             /* FTW: abridged tag word (0 = all empty) */
+    [24] = 0x80, [25] = 0x1F, [26] = 0x00, [27] = 0x00, /* MXCSR = 0x1F80 */
+};
+
+void fpu_init_live(void)
+{
+    fpu_fxrstor(fpu_clean_image);
+}
 
 #define IRQ0 32
 #define IRQ1 33
@@ -154,6 +174,13 @@ void interrupt_handler(struct regs *r)
     if (r->int_no == LAPIC_SPURIOUS_VECTOR)
         return;
 
+    if (r->int_no == LAPIC_TLB_SHOOTDOWN_VECTOR)
+    {
+        paging_tlb_shootdown_ipi();
+        lapic_eoi();
+        return;
+    }
+
     if (r->int_no == 14)
     {
         vm_handle_fault(r);
@@ -168,7 +195,24 @@ void interrupt_handler(struct regs *r)
 
     if (r->int_no < 32)
     {
-        const char *name = (r->int_no <= 18) ? exception_names[r->int_no] : "Reserved";
+        const uint32_t max_name =
+            (uint32_t)(sizeof(exception_names) / sizeof(exception_names[0]));
+        const char *name =
+            (r->int_no < max_name) ? exception_names[r->int_no] : "Reserved";
+
+        if ((r->cs & 3) == 3)
+        {
+            const sched_task_t *task = sched_get_current();
+            console_puts("[trap] user ");
+            console_puts(name);
+            console_puts(" in PID 0x");
+            console_put_hex(task ? task->pid : 0);
+            console_puts(" at EIP 0x");
+            console_put_hex(r->eip);
+            console_puts("\n");
+            sched_exit_group(-1);
+        }
+
         panic(name);
     }
 
@@ -188,7 +232,7 @@ void interrupt_handler(struct regs *r)
             else
                 outb(PIC1_CMD, PIC_EOI);
 
-            sched_tick();
+            sched_tick((r->cs & 3) == 3);
             return;
 
         case IRQ1:

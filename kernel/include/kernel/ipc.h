@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 struct object_header;
+struct sched_task;
 
 /**
  * Synchronous message IPC over endpoint objects.
@@ -126,6 +127,23 @@ int ipc_kernel_call(struct object_header *ep_obj, const uintptr_t msg[4],
  * this task owes no reply.
  */
 int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
+
+/**
+ * ipc_abort_pending_reply - Abort any reply owed by exiting task @t
+ *
+ * Safely wakes the waiting caller on the saved endpoint's reply_waiters
+ * queue without dereferencing a possibly-reaped caller task.
+ */
+void ipc_abort_pending_reply(struct sched_task *t);
+
+/**
+ * ipc_abort_reply_parts - Abort a detached pending reply outside sched lock
+ *
+ * Used by retire_other_threads() after detaching (caller, tid, ep_obj) from
+ * a retired thread under sched_state_lock.
+ */
+void ipc_abort_reply_parts(struct sched_task *caller, uint32_t caller_tid,
+                           struct object_header *ep_obj);
 
 /*
  * ENDPOINTS AS FILE DESCRIPTORS (read/write)

@@ -10,17 +10,24 @@ mkdir -p "$BUILD_DIR"
 
 echo "Building host-side tests..."
 
-# Test 1: MUPIXFS
+# Test 1: MUPIXFS (compiles the real kernel/fs/mupixfs.c)
 echo "  Building test_mupixfs..."
-clang -O2 -Wall -Wextra -std=c11 -I. tests/test_mupixfs.c -o "$BUILD_DIR/test_mupixfs"
+clang -O2 -Wall -Wextra -std=c11 -I. -Ikernel/include -Iarch/i386/include \
+	tests/test_mupixfs.c kernel/fs/mupixfs.c -o "$BUILD_DIR/test_mupixfs"
 
 # Test 2: ELF32
 echo "  Building test_elf..."
 clang -O2 -Wall -Wextra -std=c11 -I. tests/test_elf.c -o "$BUILD_DIR/test_elf"
 
-# Test 3: libc string routines
+# Test 3: libc string routines (compiles the real libc/src/string.c)
 echo "  Building test_libc_string..."
-clang -O2 -Wall -Wextra -std=c11 -I. tests/test_libc_string.c -o "$BUILD_DIR/test_libc_string"
+clang -O2 -Wall -Wextra -std=c11 -fno-builtin -I. \
+	-Dmemcpy=mupix_memcpy -Dmemcmp=mupix_memcmp -Dmemset=mupix_memset \
+	-Dmemset_explicit=mupix_memset_explicit -Dstrlen=mupix_strlen \
+	-Dstrcpy=mupix_strcpy -Dstrcmp=mupix_strcmp \
+	-c libc/src/string.c -o "$BUILD_DIR/string_renamed.o"
+clang -O2 -Wall -Wextra -std=c11 -I. -c tests/test_libc_string.c -o "$BUILD_DIR/test_libc_string.o"
+clang "$BUILD_DIR/test_libc_string.o" "$BUILD_DIR/string_renamed.o" -o "$BUILD_DIR/test_libc_string"
 
 # Test 4: PMM (compiles the real kernel/mm/pmm.c).
 # The arch memory layout is faked (linker bounds + direct-map limit);

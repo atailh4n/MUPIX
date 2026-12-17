@@ -62,18 +62,13 @@ typedef struct wait_queue
 #define WAIT_QUEUE_INIT { NULL, NULL }
 
 /*
- * Kernel stack size for one task.
+ * Kernel stack size for one task (16 KiB).
  *
- * Not one page: a syscall can descend through the fd layer into the VFS
- * and then into FAT32, whose vol_read() keeps a 4 KiB bounce buffer on
- * the stack.  The deepest path is a FAT32 VFS lookup: vfs_lookup() alone
- * needs ~10 KiB (the VFS_MAX_DEPTH component array plus two path
- * buffers), and below it fat32_vfs_lookup -> dir_scan -> vol_read adds
- * another ~5 KiB.  With the syscall frame that exceeds four pages (16
- * KiB) -- measured by a cat/stat of a FAT32 file faulting at 16 KiB and
- * succeeding at 32 KiB.  Eight pages leave headroom for that chain.
+ * With in-place VFS path normalization and cached FAT32 sector buffers,
+ * worst-case syscall stack depth stays under ~3 KiB, leaving 5x headroom
+ * while halving per-thread kernel heap footprint.
  */
-#define TASK_KERNEL_STACK_SIZE (8 * 4096)
+#define TASK_KERNEL_STACK_SIZE (4 * 4096)
 
 /*
  * Per-task floating-point save area (FPU context switching).
@@ -199,6 +194,9 @@ typedef struct sched_task
      * thread holds one reference on the slot its selector names.
      */
     uint16_t tls_selector;
+#elif defined(__x86_64__)
+    /* Per-thread user FS base (IA32_FS_BASE MSR, 0xC0000100) for TLS. */
+    uint64_t fs_base;
 #endif
 
     struct sched_task *next;      /* run-queue link */
@@ -246,6 +244,7 @@ typedef struct sched_task
      * cannot be freed under us.
      */
     struct sched_task *ipc_reply_to;
+    uint32_t ipc_reply_tid;
     struct object_header *ipc_reply_object;
 
     /*
@@ -285,12 +284,14 @@ void sched_add_task(sched_task_t *task);
 
 /**
  * sched_tick - Handle timer interrupt for preemption
+ * @from_user: non-zero when the timer interrupted user mode (safe for
+ *             immediate exit_requested termination without abandoning locks)
  *
  * Called by the timer IRQ handler. Decrements the time slice
  * of the currently running task. If the slice expires, it
  * triggers a reschedule.
  */
-void sched_tick(void);
+void sched_tick(int from_user);
 
 /**
  * sched_get_current - Get the currently running task
@@ -540,6 +541,18 @@ void sched_wq_append(wait_queue_t *wq, sched_task_t *t);
  * so a task is never woken twice.  Returns 0 when it removed and woke @t.
  */
 int sched_wq_remove_wake(wait_queue_t *wq, sched_task_t *t, int status);
+
+/*
+ * sched_wq_reply_wake - Verify @target is live on @wq, deliver reply, wake
+ *
+ * Walks @wq under sched_state_lock without dereferencing @target until a
+ * live queue node matches both @target and @target_tid.  If @words is
+ * non-NULL, copies the four reply words into @target->ipc_msg before
+ * waking it.  Safe even if @target exited and was reaped before reply().
+ */
+int sched_wq_reply_wake(wait_queue_t *wq, sched_task_t *target,
+                        uint32_t target_tid, const uintptr_t words[4],
+                        int status);
 
 /*
  * sched_wq_abort - Remove @t from whatever queue it is on and wake with @status

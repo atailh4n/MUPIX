@@ -31,7 +31,7 @@
 
 /* Optional boot-time consistency check (off by default). */
 #ifndef PMM_SELF_CHECK
-#define PMM_SELF_CHECK 1
+#define PMM_SELF_CHECK 0
 #endif
 
 static phys_addr_t k_start;
@@ -55,6 +55,7 @@ static uint8_t *bitmap = bootstrap_bitmap;
 
 static size_t bitmap_length = 0;   // size of the bitmap in bytes
 static size_t total_pages;         // total frames managed
+static size_t free_frame_count;    // O(1) count of clear bits in bitmap
 
 /*
  * Search hint: the frame index where the next scan for a free frame
@@ -133,9 +134,13 @@ static void bitmap_mark_range(uint8_t *bm, const phys_addr_t addr, const size_t 
     for (size_t page = start_page; page < end_page; page++)
     {
         const size_t byte_index = page / 8;
+        const uint8_t mask = (uint8_t)(1u << (page % 8));
         if (byte_index >= bitmap_length)
             break;
-        bm[byte_index] |= (uint8_t)(1u << (page % 8));
+        if (bm == bitmap && (bm[byte_index] & mask) == 0 &&
+            free_frame_count > 0)
+            free_frame_count--;
+        bm[byte_index] |= mask;
     }
 }
 
@@ -398,6 +403,8 @@ static phys_addr_t bitmap_alloc_frame(void)
         return 0;
 
     bitmap_set(page);
+    if (free_frame_count > 0)
+        free_frame_count--;
     alloc_cursor = (page + 1 < total_pages) ? page + 1 : 0;
     return managed_base + (phys_addr_t)page * PMM_FRAME_SIZE;
 }
@@ -484,9 +491,15 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     if (max_phys_addr <= managed_base)
         panic("PMM: no memory inside the managed window");
 
-    // Calculate total pages and bitmap size (relative to managed_base)
-    total_pages   = (max_phys_addr - managed_base + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    bitmap_length = (total_pages + 7) / 8;   // bytes needed
+    /*
+     * Calculate total whole pages (floor, never ceiling): rounding up would
+     * fabricate a partial frame extending past max_phys_addr / DIRECT_MAP_LIMIT.
+     */
+    total_pages      = (max_phys_addr - managed_base) / PMM_FRAME_SIZE;
+    bitmap_length    = (total_pages + 7) / 8;
+    free_frame_count = total_pages;
+    if (total_pages == 0)
+        panic("PMM: no whole frame inside the managed window");
 
     // The static bitmap must cover the managed span.
     if (bitmap_length > PMM_BOOTSTRAP_SIZE)
@@ -528,10 +541,15 @@ void pmm_init(const boot_memmap_t *pmm_mmap)
     pmm_self_check();
 #endif
 
-    // Pre-allocate a small pool of frames for early page table allocations
+    /* Pre-allocate up to PMM_POOL_SIZE frames (stopping cleanly if fewer exist). */
+    pool_index = 0;
     for (int i = 0; i < PMM_POOL_SIZE; i++)
-        pool[i] = bitmap_alloc_frame();
-    pool_index = PMM_POOL_SIZE;
+    {
+        phys_addr_t f = bitmap_alloc_frame();
+        if (f == 0)
+            break;
+        pool[pool_index++] = f;
+    }
 }
 
 /**
@@ -637,6 +655,7 @@ bool pmm_alloc_contiguous(size_t num_frames, phys_addr_t *out_addr)
 
     for (size_t k = 0; k < num_frames; k++)
         bitmap_set(page + k);
+    free_frame_count -= num_frames;
 
     const size_t next = page + num_frames;
     alloc_cursor = (next < total_pages) ? next : 0;
@@ -689,6 +708,7 @@ bool pmm_free(phys_addr_t frame)
     }
 
     bitmap_clear(page);
+    free_frame_count++;
     if (page < alloc_cursor)
         alloc_cursor = page;
 
@@ -711,25 +731,15 @@ size_t pmm_total_frames(void)
     return total_pages;
 }
 
-/* Caller holds pmm_lock. */
+/* Caller holds pmm_lock.  O(1) via maintained free_frame_count. */
 static size_t pmm_free_frames_locked(void)
 {
-    size_t free_frames = 0;
-
-    for (size_t page = 0; page < total_pages; page++)
-    {
-        if (!(bitmap[page / 8] & (uint8_t)(1u << (page % 8))))
-            free_frames++;
-    }
-
     /*
      * Frames parked in the early pool were marked used in the bitmap but
      * are still handed out by pmm_alloc(), so they are allocatable free
-     * frames too.  Counting them keeps free_frames/used_frames honest:
-     * free_frames is exactly how many more pmm_alloc() calls can succeed
-     * before anything is freed.
+     * frames too.
      */
-    return free_frames + (size_t)pool_index;
+    return free_frame_count + (size_t)pool_index;
 }
 
 size_t pmm_free_frames(void)

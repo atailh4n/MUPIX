@@ -10,6 +10,7 @@
 #include <arch/fpu.h>
 #include <arch/task.h>
 #include <arch/gdt.h>
+#include <arch/memlayout.h>
 #include <string.h>
 #include <arch/idt.h>
 #include <kernel/fd.h>
@@ -80,19 +81,33 @@ task_t *task_get_current()
 struct object_handle_table *task_handle_table(void)
 {
     sched_task_t *current = sched_get_current();
+    object_handle_table_t *table;
+    uint32_t irq;
+
     if (!current || !current->proc)
         return NULL;
 
+    table = __atomic_load_n(&current->proc->objects, __ATOMIC_ACQUIRE);
+    if (table)
+        return table;
+
+    table = kmalloc(sizeof(*table));
+    if (!table)
+        return NULL;
+    object_handle_table_init(table);
+
+    spin_lock_irqsave(&current->proc->fd_lock, &irq);
     if (!current->proc->objects)
     {
-        object_handle_table_t *table = kmalloc(sizeof(*table));
-        if (!table)
-            return NULL;
-        object_handle_table_init(table);
-        current->proc->objects = table;
+        __atomic_store_n(&current->proc->objects, table, __ATOMIC_RELEASE);
+        table = NULL;
     }
+    object_handle_table_t *res = current->proc->objects;
+    spin_unlock_irqrestore(&current->proc->fd_lock, irq);
 
-    return current->proc->objects;
+    if (table)
+        kfree(table);
+    return res;
 }
 
 /**
@@ -156,10 +171,16 @@ static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
 {
     sched_task_t *current = sched_get_current();
 
+    /* Keep interrupts off between LDT activation and iret (no CPU migration). */
+    asm volatile("cli" ::: "memory");
+
     /* Make this process's LDT active and pick the thread's %gs. */
     if (current && current->proc)
         arch_ldt_activate(current->proc);
     const uint16_t gs_sel = arch_tls_selector(current);
+
+    /* Preserve user arithmetic flags only; force IF=1, IOPL=0, DF=0. */
+    const uint32_t safe_eflags = (r->eflags & 0x00000DD5u) | 0x202u;
 
     const struct user_entry_frame frame = {
         .edi = r->edi,
@@ -172,7 +193,7 @@ static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
         .eax = 0, // fork() returns 0 in the child
         .eip = r->eip,
         .cs = 0x1B,
-        .eflags = r->eflags,
+        .eflags = safe_eflags,
         .useresp = r->useresp,
         .ss = 0x23,
     };
@@ -186,7 +207,7 @@ static void __attribute__((noreturn)) enter_user_from_regs(struct regs *r)
         "movw %1, %%gs \n"
         "popal \n"
         "iret \n"
-        : : "r"(&frame), "r"(gs_sel) : "memory");
+        : : "r"(&frame), "d"(gs_sel) : "eax", "memory");
     __builtin_unreachable();
 }
 
@@ -276,6 +297,8 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
             return n;
 
         len = strncpy_from_user(tmp, ustr, sizeof(tmp));
+        if (len == -ENAMETOOLONG)
+            return -E2BIG;
         if (len < 0)
             return -EFAULT;
         if (len > EXEC_MAX_STR)
@@ -367,9 +390,13 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
     }
 
     /* AT_RANDOM: 16 CSPRNG bytes, 4-byte aligned (i386 words are 4). */
+    if (sp < stack_base + sizeof(random) + 4u)
+        return 0;
     random_bytes(random, sizeof(random));
     sp -= sizeof(random);
     sp &= ~3u;
+    if (sp < stack_base)
+        return 0;
     random_va = sp;
     memcpy((void *)sp, random, sizeof(random));
 
@@ -430,27 +457,32 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
     task_handle_table();
     fd_install_console_std();
 
-    void *ks = kmalloc_fatal(TASK_KERNEL_STACK_SIZE, "user kernel stack");
-    const uintptr_t kernel_stack_top = (uintptr_t)ks + TASK_KERNEL_STACK_SIZE;
-
     /*
-     * Keep the scheduler's view in sync first: if an interrupt lands
-     * before the TSS register is updated, sched_schedule() will reload
-     * TSS.esp0 from this field when the task is resumed.
+     * Reuse this task's existing kernel stack instead of allocating a fresh
+     * 32 KiB stack on every execve (which leaked permanently on every exec).
+     * Once iret enters ring 3, the current kernel stack frame is abandoned
+     * and the next trap enters cleanly at kernel_stack_top.
      */
     sched_task_t *current = sched_get_current();
-    if (current)
-        current->kernel_stack_top = kernel_stack_top;
+    uintptr_t kernel_stack_top;
+    if (current && current->kernel_stack_top)
+    {
+        kernel_stack_top = current->kernel_stack_top;
+    }
+    else
+    {
+        void *ks = kmalloc_fatal(TASK_KERNEL_STACK_SIZE, "user kernel stack");
+        kernel_stack_top = (uintptr_t)ks + TASK_KERNEL_STACK_SIZE;
+        if (current)
+        {
+            current->stack_base = (uintptr_t)ks;
+            current->kernel_stack_top = kernel_stack_top;
+        }
+    }
     tss_set_stack(kernel_stack_top);
 
     /*
      * User stack: 4 pages = 16KB, just below the user/kernel boundary.
-     *
-     * Stack ASLR-lite: shift the whole region DOWN by a random number of
-     * pages (ASLR_STACK_PAGES slots).  Only the stack moves; the
-     * executable image stays at its linked address (PIE is future
-     * work).  The region remains far above any program segment and
-     * below KERNEL_VIRT_BASE.
      */
     const uint32_t stack_offset = (uint32_t)aslr_stack_offset();
     const uint32_t stack_base = 0xBFFFC000u - stack_offset;
@@ -459,8 +491,11 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
         const uint32_t phys = pmm_alloc();
         if (!phys)
             panic("enter_user_mode: no memory for user stack");
-        map_page(stack_base + i * 4096, phys,
-                 PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER);
+        /* Zero every stack page so stale physical RAM is never leaked. */
+        memset(phys_to_virt(phys), 0, PMM_FRAME_SIZE);
+        if (map_page(stack_base + i * 4096, phys,
+                     PAGING_PAGE_PRESENT | PAGING_PAGE_RW | PAGING_PAGE_USER) < 0)
+            panic("enter_user_mode: failed to map user stack");
     }
     /*
      * Kernel callers (init_wrapper) pass no vector: synthesize
@@ -508,26 +543,37 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
      * user stack is deterministic at _start and the i386 SysV ABI's
      * 16-byte call-site expectation holds for main.
      */
+    asm volatile("cli" ::: "memory");
     if (current && current->proc)
         arch_ldt_activate(current->proc);
     const uint16_t gs_sel = arch_tls_selector(current);
 
+    /*
+     * Clear all general-purpose registers and push a clean EFLAGS (0x202:
+     * IF=1, DF=0, IOPL=0) so no kernel pointers or flags leak into ring 3.
+     */
     asm volatile(
         "mov $0x23, %%ax \n"
         "mov %%ax, %%ds  \n"
         "mov %%ax, %%es  \n"
         "mov %%ax, %%fs  \n"
-        "movw %2, %%gs  \n"
-        "push $0x23      \n"
-        "push %1         \n"
-        "pushf           \n"
-        "pop %%eax       \n"
-        "or $0x200, %%eax\n"
-        "push %%eax      \n"
-        "push $0x1B      \n"
-        "push %0         \n"
+        "movw %2, %%gs   \n"
+        "pushl $0x23     \n"
+        "pushl %1        \n"
+        "pushl $0x202    \n"
+        "pushl $0x1B     \n"
+        "pushl %0        \n"
+        "xorl %%eax, %%eax \n"
+        "xorl %%ebx, %%ebx \n"
+        "xorl %%ecx, %%ecx \n"
+        "xorl %%edx, %%edx \n"
+        "xorl %%esi, %%esi \n"
+        "xorl %%edi, %%edi \n"
+        "xorl %%ebp, %%ebp \n"
         "iret            \n"
-        : : "r"(entry_point), "r"(user_esp), "r"(gs_sel) : "eax");
+        : : "r"(entry_point), "r"(user_esp), "d"(gs_sel)
+        : "eax", "memory");
+    __builtin_unreachable();
 }
 /**
  * task_clone - clone(2) core (see kernel/include/kernel/task.h)
@@ -625,14 +671,12 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
     }
 
     /*
-     * TLS: with CLONE_SETTLS the child gets its own LDT entry (threads of
-     * one process share the LDT, so the parent's entry must not be
-     * overwritten).  Without it the child inherits the parent's %gs entry
-     * but does not own it: nothing is freed when it exits.
+     * TLS: always go through arch_clone_tls() so a CLONE_THREAD child that
+     * inherits the parent's selector properly increments ldt_tls_refs[].
      */
-    if ((flags & CLONE_SETTLS) && tls)
     {
-        const int tls_rc = arch_clone_tls(child, parent, tls);
+        const uintptr_t tls_arg = (flags & CLONE_SETTLS) ? tls : 0;
+        const int tls_rc = arch_clone_tls(child, parent, tls_arg);
 
         if (tls_rc < 0)
         {
@@ -650,10 +694,6 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
             kfree(child);
             return tls_rc;
         }
-    }
-    else
-    {
-        child->tls_selector = parent->tls_selector;
     }
 
     /*
@@ -766,32 +806,29 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         return -ENOENT;
     }
 
-    /*
-     * exec replaces the whole process: retire every other thread before
-     * touching the shared address space, handle table or cwd.  This runs
-     * only once the image is known to exist, so a failed lookup leaves
-     * the other threads alone (a documented TH1 deviation from POSIX:
-     * a failure after this point keeps the process single-threaded).
-     */
-    sched_de_thread(current);
+    /* Validate the ELF headers BEFORE destroying sibling threads or waking joiners. */
+    if (elf_validate(elf_data, size) < 0)
+    {
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] invalid ELF image: ");
+            console_puts(path);
+            console_putc('\n');
+        }
+        return -ENOEXEC;
+    }
 
-    /*
-     * Build a brand-new address space and switch to it before loading:
-     * elf_load() maps into whatever directory is current.  The old
-     * directory stays alive until the new image is in place, and is
-     * never freed while still loaded in CR3.
-     */
     const phys_addr_t old_dir = current->proc->page_dir;
     const phys_addr_t new_dir = paging_create_user_dir();
     if (new_dir == 0)
         return -ENOMEM;
 
     /*
-     * exec releases the old address space: clear this thread's tid word
-     * and wake its futex waiters first, while the old space is still the
-     * active one (the physical futex key comes from it).  mm_release()
-     * does the same on Linux.
+     * Point of no return for multi-threading: image is validated and the new
+     * page directory exists.  Retire sibling threads and clear tid now.
      */
+    sched_de_thread(current);
+
     if (current->clear_child_tid)
     {
         int *tidptr = current->clear_child_tid;
@@ -800,29 +837,24 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         futex_clear_tid(tidptr);
     }
 
-    /*
-     * Publish the descriptor before the CR3 write: if a timer interrupt
-     * lands in between, sched_schedule() reloads CR3 from page_dir when
-     * this task is resumed, so the two can never stay out of sync.
-     */
     current->proc->page_dir = new_dir;
     paging_switch(new_dir);
 
     void (*entry_point)(void);
     uintptr_t image_end = 0;
     auxv_image_t aux = {0, 0, 0, 0};
-    if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
+    if (elf_load(elf_data, size, &entry_point, &image_end, &aux) < 0)
     {
         if (CONFIG_EXEC_TRACE)
         {
-            console_puts("[exec] invalid ELF image: ");
+            console_puts("[exec] failed to load ELF image: ");
             console_puts(path);
             console_putc('\n');
         }
         current->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
-        return -ENOEXEC;
+        return -ENOMEM;
     }
 
     /* The old image is unreachable now; release it (0 = kernel dir: no-op). */
@@ -881,7 +913,7 @@ void init_wrapper(void)
     uintptr_t image_end = 0;
     auxv_image_t aux = {0, 0, 0, 0};
 
-    if (elf_load(elf_data, &entry_point, &image_end, &aux) < 0)
+    if (elf_load(elf_data, size, &entry_point, &image_end, &aux) < 0)
     {
         console_puts("[ERR]: failed to load init ELF\n");
         while (1)

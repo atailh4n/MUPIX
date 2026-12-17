@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <arch/paging.h>
 #include <arch/trap.h>
 
 /*
@@ -43,6 +44,15 @@ static inline void arch_user_access_end(uintptr_t old)
                      : "r"((uintptr_t)SSTATUS_SUM)
                      : "memory");
 }
+
+static inline uintptr_t arch_user_limit(void)
+{
+    return (uintptr_t)USER_TOP;
+}
+
+/* Exception-table-protected usercopy helpers (arch/riscv64/kernel/usercopy.S). */
+int arch_usercopy_raw(void *dst, const void *src, size_t n);
+int arch_strncpy_from_user_raw(char *dst, const char *src, size_t max);
 
 /*
  * Enter U-mode.  Sets sscratch to @kernel_sp, sepc to @entry, sp to

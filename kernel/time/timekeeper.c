@@ -37,20 +37,32 @@ static uint64_t monotonic_anchor_ns;
 static int64_t realtime_anchor_ns;
 static int realtime_from_rtc;
 
-/* Counter value captured at the last tick by time_note_tick_counter(). */
+/*
+ * Seqlock-protected tick/counter pair plus a monotonic high-water mark so
+ * CLOCK_MONOTONIC never observes a torn update or steps backwards across
+ * CPUs.
+ */
+static volatile uint32_t time_seq;
+static volatile uint64_t time_ticks;
 static volatile uint64_t tick_counter_base;
+static volatile uint64_t last_mono_ns;
 
 /*
- * Anchor the sub-tick fraction.  Called by the arch timer handler on every
- * tick, right where the tick count advances.
+ * Publish the new global tick count and counter anchor atomically.  Called
+ * ONLY by CPU 0 inside sched_tick() when the global tick advances.
  */
-void time_note_tick_counter(void)
+void time_tick_advance(uint64_t new_ticks)
 {
-    tick_counter_base = arch_time_counter();
+    const uint32_t s = __atomic_load_n(&time_seq, __ATOMIC_RELAXED);
+
+    __atomic_store_n(&time_seq, s + 1u, __ATOMIC_RELEASE); /* odd = writing */
+    __atomic_store_n(&time_ticks, new_ticks, __ATOMIC_RELAXED);
+    __atomic_store_n(&tick_counter_base, arch_time_counter(), __ATOMIC_RELAXED);
+    __atomic_store_n(&time_seq, s + 2u, __ATOMIC_RELEASE); /* even = ready */
 }
 
 /* Sub-tick nanoseconds within the current tick, or 0 without a counter. */
-static uint64_t sub_tick_ns(void)
+static uint64_t sub_tick_ns_from(uint64_t now_cnt, uint64_t base)
 {
     const uint64_t hz = arch_time_counter_hz();
 
@@ -62,13 +74,8 @@ static uint64_t sub_tick_ns(void)
     if (!period)
         return 0;
 
-    /*
-     * Anchor read BEFORE the counter: a tick in between then yields a
-     * fraction clamped below one period while the tick count is still the
-     * old one - behind, never ahead, so the next call cannot go backwards.
-     */
-    const uint64_t base = tick_counter_base;
-    uint64_t count = arch_time_counter() - base;
+    /* Guard against minor cross-CPU counter skew (never underflow). */
+    uint64_t count = (now_cnt >= base) ? (now_cnt - base) : 0;
 
     if (count >= period)
         count = period - 1;
@@ -82,10 +89,33 @@ static uint64_t sub_tick_ns(void)
 
 uint64_t time_monotonic_ns(void)
 {
-    const uint64_t ticks = sched_get_ticks();
-    const uint64_t fine = sub_tick_ns();
+    uint64_t ticks, base, now_cnt;
+    uint32_t s1, s2;
 
-    return ticks * (uint64_t)MUPIX_TICK_NS + fine;
+    do
+    {
+        s1 = __atomic_load_n(&time_seq, __ATOMIC_ACQUIRE);
+        if (s1 & 1u)
+            continue;
+        ticks = __atomic_load_n(&time_ticks, __ATOMIC_RELAXED);
+        base = __atomic_load_n(&tick_counter_base, __ATOMIC_RELAXED);
+        now_cnt = arch_time_counter();
+        s2 = __atomic_load_n(&time_seq, __ATOMIC_ACQUIRE);
+    } while (s1 != s2);
+
+    const uint64_t fine = sub_tick_ns_from(now_cnt, base);
+    const uint64_t ns = ticks * (uint64_t)MUPIX_TICK_NS + fine;
+
+    /* Enforce strict non-decreasing monotonicity across all CPUs. */
+    for (;;)
+    {
+        uint64_t prev = __atomic_load_n(&last_mono_ns, __ATOMIC_RELAXED);
+        if (ns <= prev)
+            return prev;
+        if (__atomic_compare_exchange_n(&last_mono_ns, &prev, ns, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return ns;
+    }
 }
 
 int64_t time_realtime_ns(void)
@@ -123,6 +153,7 @@ void time_init(void)
 {
     const int64_t rtc = arch_time_rtc_epoch();
 
+    time_tick_advance(sched_get_ticks());
     monotonic_anchor_ns = time_monotonic_ns();
 
     if (rtc > 0 && rtc <= RTC_MAX_EPOCH)

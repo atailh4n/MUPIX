@@ -5,6 +5,7 @@
 #include "kernel/sched.h"
 #include <kernel/errno.h>
 #include <kernel/futex.h>
+#include <kernel/ipc.h>
 #include <kernel/kmalloc.h>
 #include <kernel/object.h>
 #include <kernel/panic.h>
@@ -16,6 +17,7 @@
 #include <arch/tls.h>
 #include <kernel/console.h>
 #include <kernel/syscall.h>
+#include <kernel/time.h>
 #include <string.h>
 
 /**
@@ -480,6 +482,57 @@ int sched_wq_remove_wake(wait_queue_t *wq, sched_task_t *t, int status)
     return 0;
 }
 
+int sched_wq_reply_wake(wait_queue_t *wq, sched_task_t *target,
+                        uint32_t target_tid, const uintptr_t words[4],
+                        int status)
+{
+    uint32_t flags;
+
+    if (!wq || !target)
+        return -1;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    /*
+     * Walk the live queue rather than dereferencing @target directly: if
+     * the caller died and was reaped before reply(), it was unlinked from
+     * @wq prior to freeing, so it will not be found here.
+     */
+    sched_task_t *found = NULL;
+    for (sched_task_t *it = wq->head; it; it = it->wait_next)
+    {
+        if (it == target && it->pid == target_tid)
+        {
+            found = it;
+            break;
+        }
+    }
+
+    if (!found)
+    {
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+        return -1;
+    }
+
+    if (words)
+    {
+        found->ipc_msg[0] = words[0];
+        found->ipc_msg[1] = words[1];
+        found->ipc_msg[2] = words[2];
+        found->ipc_msg[3] = words[3];
+    }
+
+    wq_remove(wq, found);
+    found->ipc_status = (uint32_t)status;
+    if (found->state == TASK_BLOCKED)
+        found->state = TASK_READY;
+    if (found->state == TASK_READY && found->on_cpu == 0)
+        enqueue_on(pick_cpu(), found);
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return 0;
+}
+
 int sched_wq_abort(sched_task_t *t, int status)
 {
     uint32_t flags;
@@ -664,6 +717,14 @@ void sched_schedule(void)
     struct cpu *c = this_cpu();
     const uint32_t flags = irq_disable_save();
 
+    /*
+     * Hold sched_state_lock across take_next() AND the state/on_cpu
+     * transition so retire_other_threads() can never see a popped task
+     * with on_cpu == 0, mark it zombie, and let the reaper free it while
+     * this CPU switches onto it.  Lock order: sched_state_lock -> queue_lock.
+     */
+    spin_lock(&sched_state_lock);
+
     sched_task_t *prev = c->current;
     sched_task_t *next = take_next(c);
 
@@ -671,15 +732,13 @@ void sched_schedule(void)
     while (next && next->state == TASK_ZOMBIE)
         next = take_next(c);
 
-    spin_lock(&c->queue_lock);
-
     if (!next)
         next = c->idle;
 
     if (next == prev)
     {
         c->need_resched = 0;
-        spin_unlock(&c->queue_lock);
+        spin_unlock(&sched_state_lock);
         irq_restore(flags);
         return;
     }
@@ -699,7 +758,7 @@ void sched_schedule(void)
     c->current = next;
     c->need_resched = 0;
 
-    spin_unlock(&c->queue_lock);
+    spin_unlock(&sched_state_lock);
 
     if (next->kernel_stack_top)
         tss_set_stack(next->kernel_stack_top);
@@ -772,86 +831,93 @@ void sched_add_task(sched_task_t *task)
  * passed (any CPU may do that), charges the running task a tick and
  * preempts it when its slice expires.
  */
-void sched_tick(void)
+void sched_tick(int from_user)
 {
     struct cpu *c = this_cpu();
 
-    const uint32_t now =
-        __atomic_add_fetch(&system_ticks, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&monotonic_ticks, 1, __ATOMIC_RELAXED);
-
-    uint32_t flags;
-    spin_lock_irqsave(&sched_state_lock, &flags);
-
-    sched_task_t **pp = &sleep_head;
-    while (*pp)
-    {
-        sched_task_t *t = *pp;
-
-        if ((int32_t)(now - t->wake_tick) >= 0)
-        {
-            *pp = t->sleep_next;
-            t->sleep_next = NULL;
-            if (t->state == TASK_BLOCKED)
-                t->state = TASK_READY;
-            /* Still on a CPU: its finisher will queue it. */
-            if (t->on_cpu == 0)
-                enqueue_on(pick_cpu(), t);
-        }
-        else
-        {
-            pp = &t->sleep_next;
-        }
-    }
-
     /*
-     * Timed waiters.  An unsorted list is fine: it is bounded by the
-     * number of tasks blocked with a deadline (a handful), the scan is
-     * O(n) per tick, and it needs no ordering across the 32-bit tick
-     * wrap.  Whoever removes the task from its wait queue first wins:
-     * both this loop and a futex waker hold sched_state_lock while they
-     * check @wait_queue, so a task is never woken twice.
+     * Only CPU 0 advances global wall/monotonic time and wakes timed
+     * sleepers/waiters: otherwise N CPUs would advance the clock at N * 100 Hz.
      */
-    sched_task_t **tp = &timeout_head;
-    while (*tp)
+    if (c->index == 0)
     {
-        sched_task_t *t = *tp;
+        const uint32_t now =
+            __atomic_add_fetch(&system_ticks, 1, __ATOMIC_RELAXED);
+        const uint64_t mono =
+            __atomic_add_fetch(&monotonic_ticks, 1, __ATOMIC_RELAXED);
+        time_tick_advance(mono);
 
-        if ((int32_t)(now - t->wake_tick) >= 0)
+        uint32_t flags;
+        spin_lock_irqsave(&sched_state_lock, &flags);
+
+        sched_task_t **pp = &sleep_head;
+        while (*pp)
         {
-            *tp = t->timeout_next;
-            t->timeout_next = NULL;
-            t->timeout_armed = 0;
+            sched_task_t *t = *pp;
 
-            if (t->wait_queue && t->state == TASK_BLOCKED)
+            if ((int32_t)(now - t->wake_tick) >= 0)
             {
-                wq_remove(t->wait_queue, t);
-                t->ipc_status = (uint32_t)(-ETIMEDOUT);
-                t->state = TASK_READY;
-                if (t->on_cpu == 0)
-                    enqueue_on(pick_cpu(), t);
+                *pp = t->sleep_next;
+                t->sleep_next = NULL;
+                if (t->state == TASK_BLOCKED)
+                {
+                    t->state = TASK_READY;
+                    /* Still on a CPU: its finisher will queue it. */
+                    if (t->on_cpu == 0)
+                        enqueue_on(pick_cpu(), t);
+                }
+            }
+            else
+            {
+                pp = &t->sleep_next;
             }
         }
-        else
-        {
-            tp = &t->timeout_next;
-        }
-    }
 
-    spin_unlock_irqrestore(&sched_state_lock, flags);
+        sched_task_t **tp = &timeout_head;
+        while (*tp)
+        {
+            sched_task_t *t = *tp;
+
+            if ((int32_t)(now - t->wake_tick) >= 0)
+            {
+                *tp = t->timeout_next;
+                t->timeout_next = NULL;
+                t->timeout_armed = 0;
+
+                if (t->wait_queue && t->state == TASK_BLOCKED)
+                {
+                    wq_remove(t->wait_queue, t);
+                    t->ipc_status = (uint32_t)(-ETIMEDOUT);
+                    t->state = TASK_READY;
+                    if (t->on_cpu == 0)
+                        enqueue_on(pick_cpu(), t);
+                }
+            }
+            else
+            {
+                tp = &t->timeout_next;
+            }
+        }
+
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+    }
 
     sched_task_t *cur = c->current;
     if (!cur)
         return;
 
     /*
-     * A thread of a process that called exit_group(): it asked to die at
-     * the next safe point.  A timer interrupt is one -- irqsave sections
-     * run with interrupts off, so no spinlock is held across it -- and the
-     * IRQ controller has already been acknowledged.  Never returns.
+     * Only terminate immediately on a timer tick that interrupted USER
+     * mode!  If the thread was interrupted in kernel mode (inside an
+     * interrupt-enabled syscall), it may hold locks; let it unwind and exit
+     * at the syscall return boundary instead.
      */
     if (cur->exit_requested && cur != c->idle)
-        sched_exit(cur->proc->exit_status);
+    {
+        if (from_user)
+            sched_exit(cur->proc->exit_status);
+        c->need_resched = 1;
+    }
 
     /*
      * Idle is never preempted, but it must still pick up work another CPU
@@ -987,6 +1053,9 @@ int sched_wait_child(int *status)
         if (!has_child)
             return -1;
 
+        if (cur->exit_requested)
+            return -EINTR;
+
         sched_schedule();
     }
 }
@@ -1032,7 +1101,10 @@ static void wake_for_exit(sched_task_t *t)
         wq_remove(t->wait_queue, t);
     else
         sleep_remove(t);
+    timeout_disarm(t);
 
+    /* Ensure blocked IPC/futex waiters see an error instead of 0 (success). */
+    t->ipc_status = (uint32_t)(-EINTR);
     t->state = TASK_READY;
     if (t->on_cpu == 0)
         enqueue_on(pick_cpu(), t);
@@ -1085,8 +1157,8 @@ int sched_kill_process(int pid, int sig)
         goto out;
     }
 
-    /* Protect init even when addressed through one of its thread IDs. */
-    if (target->pid == init_pid())
+    /* Protect init and every kernel thread (including AP idle tasks). */
+    if (target->pid == init_pid() || target->page_dir == 0)
     {
         rc = -EPERM;
         goto out;
@@ -1137,14 +1209,13 @@ int sched_snapshot_procs(mupix_proc_info_t *out, int max)
     {
         process_t *p = t->proc;
 
+        memset(&out[n], 0, sizeof(out[n]));
         out[n].pid = (int)(p ? p->pid : t->pid);
         out[n].tid = (int)t->pid;
         out[n].uid = p ? p->uid : 0;
         out[n].state = (uint32_t)t->state;
         if (p)
             memcpy(out[n].comm, p->comm, PROCESS_COMM_LEN);
-        else
-            out[n].comm[0] = '\0';
         out[n].comm[PROCESS_COMM_LEN - 1] = '\0';
         n++;
     }
@@ -1190,16 +1261,7 @@ sched_task_t *sched_get_current(void)
  */
 static void task_cleanup_ipc(sched_task_t *t)
 {
-    if (t->ipc_reply_to)
-    {
-        sched_wq_abort(t->ipc_reply_to, -1);
-        t->ipc_reply_to = NULL;
-    }
-    if (t->ipc_reply_object)
-    {
-        object_dereference(t->ipc_reply_object);
-        t->ipc_reply_object = NULL;
-    }
+    ipc_abort_pending_reply(t);
 }
 
 void sched_exit(int status)
@@ -1256,7 +1318,23 @@ void sched_exit(int status)
 
         /* Drops this thread's reference; the last one marks the
          * process waitable and keeps the leader zombie for the parent. */
-        process_detach_thread(proc);
+        if (process_detach_thread(proc))
+        {
+            /*
+             * Orphan reparenting: adopt any remaining children (alive or
+             * zombie) to init so they can still be reaped instead of
+             * leaking forever.
+             */
+            const uint32_t adopter = init_pid();
+            if (adopter != 0 && proc->pid != adopter)
+            {
+                for (sched_task_t *t = all_tasks; t; t = t->all_next)
+                {
+                    if (t->proc && t->proc->parent_pid == proc->pid)
+                        t->proc->parent_pid = adopter;
+                }
+            }
+        }
     }
 
     cur->state = TASK_ZOMBIE;
@@ -1285,6 +1363,10 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
     for (;;)
     {
         int running = 0;
+        sched_task_t *retired = NULL;
+        sched_task_t *reply_to = NULL;
+        uint32_t reply_tid = 0;
+        object_header_t *reply_obj = NULL;
         uint32_t flags;
 
         spin_lock_irqsave(&sched_state_lock, &flags);
@@ -1297,26 +1379,59 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
             if (t->on_cpu != 0)
             {
                 t->exit_requested = 1;
-                if (t->wait_queue && t->state == TASK_BLOCKED)
+                if (t->state == TASK_BLOCKED)
                 {
-                    wq_remove(t->wait_queue, t);
+                    if (t->wait_queue)
+                        wq_remove(t->wait_queue, t);
+                    else
+                        sleep_remove(t);
+                    timeout_disarm(t);
+                    t->ipc_status = (uint32_t)(-EINTR);
                     t->state = TASK_READY;
-                    enqueue_on(pick_cpu(), t);
                 }
                 running++;
                 continue;
             }
 
+            /*
+             * Off-CPU thread: unlink from EVERY scheduler list (wait queue,
+             * sleep list, timeout list, run queue) before retiring so no
+             * timer tick or waker can ever touch a retired zombie.
+             */
             if (t->wait_queue)
                 wq_remove(t->wait_queue, t);
-            /* It may sit READY in a run queue: unlink before retiring. */
+            sleep_remove(t);
+            timeout_disarm(t);
             rq_remove_task(t);
+
+            reply_to = t->ipc_reply_to;
+            reply_tid = t->ipc_reply_tid;
+            reply_obj = t->ipc_reply_object;
+            t->ipc_reply_to = NULL;
+            t->ipc_reply_tid = 0;
+            t->ipc_reply_object = NULL;
+
             t->state = TASK_ZOMBIE;
             t->exit_requested = 0;
-            process_detach_thread(proc);
+            retired = t;
+            break;
         }
 
         spin_unlock_irqrestore(&sched_state_lock, flags);
+
+        if (retired)
+        {
+            /*
+             * Finish IPC reply abort and TLS teardown outside
+             * sched_state_lock to preserve lock ordering.  @proc is still
+             * pinned by @cur, so @retired cannot be reaped yet.
+             */
+            if (reply_to || reply_obj)
+                ipc_abort_reply_parts(reply_to, reply_tid, reply_obj);
+            arch_thread_exit_tls(retired);
+            process_detach_thread(proc);
+            continue;
+        }
 
         if (!running)
             return;
@@ -1371,7 +1486,35 @@ void sched_de_thread(sched_task_t *cur)
 
 uint32_t sched_alloc_pid(void)
 {
-    return __atomic_fetch_add(&next_pid, 1, __ATOMIC_RELAXED);
+    uint32_t flags;
+    uint32_t cand;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    for (;;)
+    {
+        cand = next_pid++;
+        if (cand == 0 || cand > 0x7FFFFFFFu)
+        {
+            next_pid = 2;
+            cand = next_pid++;
+        }
+
+        int in_use = 0;
+        for (sched_task_t *t = all_tasks; t; t = t->all_next)
+        {
+            if (t->pid == cand || (t->proc && t->proc->pid == cand))
+            {
+                in_use = 1;
+                break;
+            }
+        }
+        if (!in_use)
+            break;
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return cand;
 }
 
 /*
@@ -1458,24 +1601,54 @@ static void dump_dec_pad(uint32_t value, int width)
  */
 void sched_dump(void)
 {
+    struct dump_row
+    {
+        uint32_t pid;
+        uint32_t tid;
+        uint32_t on_cpu;
+        task_state_t state;
+        char comm[PROCESS_COMM_LEN];
+    };
+    struct dump_row rows[64];
+    int count = 0;
     uint32_t flags;
 
-    console_puts("PID      TID      COMM             STATE   CPU\n");
-
+    /*
+     * Snapshot under sched_state_lock, then release before calling console
+     * I/O so we never nest console_lock under sched_state_lock or stall
+     * other CPUs on serial output.
+     */
     spin_lock_irqsave(&sched_state_lock, &flags);
-
-    for (sched_task_t *node = all_tasks; node; node = node->all_next)
+    for (sched_task_t *node = all_tasks; node && count < 64;
+         node = node->all_next)
     {
-        dump_dec_pad(node->proc ? node->proc->pid : node->pid, 9);
-        dump_dec_pad(node->pid, 9);
-        dump_str_pad(node->proc ? node->proc->comm : "-", 17);
-        dump_str_pad(state_name(node->state), 8);
-        if (node->on_cpu)
-            console_putdec(node->on_cpu - 1);
+        rows[count].pid = node->proc ? node->proc->pid : node->pid;
+        rows[count].tid = node->pid;
+        rows[count].on_cpu = node->on_cpu;
+        rows[count].state = node->state;
+        if (node->proc)
+            memcpy(rows[count].comm, node->proc->comm, PROCESS_COMM_LEN);
+        else
+        {
+            rows[count].comm[0] = '-';
+            rows[count].comm[1] = '\0';
+        }
+        rows[count].comm[PROCESS_COMM_LEN - 1] = '\0';
+        count++;
+    }
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+
+    console_puts("PID      TID      COMM             STATE   CPU\n");
+    for (int i = 0; i < count; i++)
+    {
+        dump_dec_pad(rows[i].pid, 9);
+        dump_dec_pad(rows[i].tid, 9);
+        dump_str_pad(rows[i].comm, 17);
+        dump_str_pad(state_name(rows[i].state), 8);
+        if (rows[i].on_cpu)
+            console_putdec(rows[i].on_cpu - 1);
         else
             console_putc('-');
         console_puts("\n");
     }
-
-    spin_unlock_irqrestore(&sched_state_lock, flags);
 }

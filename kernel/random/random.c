@@ -56,6 +56,16 @@ static inline uint32_t rotl32(uint32_t x, int n)
         b = rotl32(b, 7);                                                       \
     } while (0)
 
+/* Wipe sensitive cryptographic state on the stack (not optimized away). */
+static void wipe_mem(void *ptr, size_t len)
+{
+    volatile uint8_t *p = (volatile uint8_t *)ptr;
+
+    while (len--)
+        *p++ = 0;
+    __asm__ volatile("" : : "r"(ptr) : "memory");
+}
+
 void chacha20_block(uint32_t out[16], const uint32_t in[16])
 {
     uint32_t x[16];
@@ -80,6 +90,8 @@ void chacha20_block(uint32_t out[16], const uint32_t in[16])
 
     for (int i = 0; i < 16; i++)
         out[i] = x[i] + in[i];
+
+    wipe_mem(x, sizeof(x));
 }
 
 /* Build the RFC 8439 state words from the DRBG state. */
@@ -125,19 +137,22 @@ static void random_rekey(random_state_t *st)
     for (int i = 0; i < 3; i++)
         st->nonce[i] = out[8 + i];
     st->counter = out[11];
+
+    wipe_mem(in, sizeof(in));
+    wipe_mem(out, sizeof(out));
 }
 
 void random_state_bytes(random_state_t *st, void *buf, size_t len)
 {
     uint8_t *p = buf;
+    uint32_t in[16];
+    uint32_t out[16];
 
     if (len == 0)
         return;
 
     while (len > 0)
     {
-        uint32_t in[16];
-        uint32_t out[16];
         size_t n = len < sizeof(out) ? len : sizeof(out);
 
         state_words(st, in);
@@ -149,6 +164,8 @@ void random_state_bytes(random_state_t *st, void *buf, size_t len)
         len -= n;
     }
 
+    wipe_mem(in, sizeof(in));
+    wipe_mem(out, sizeof(out));
     random_rekey(st);
 }
 
@@ -196,6 +213,9 @@ static void entropy_mix(uint32_t key[8], uint32_t nonce[3], uint32_t *counter,
     for (int i = 0; i < 3; i++)
         nonce[i] = out[8 + i];
     *counter = out[11];
+
+    wipe_mem(in, sizeof(in));
+    wipe_mem(out, sizeof(out));
 }
 
 /*
@@ -243,6 +263,24 @@ static void random_seed_from_entropy(random_state_t *st)
     }
 
     random_state_seed(st, key, nonce, counter);
+    wipe_mem(key, sizeof(key));
+    wipe_mem(nonce, sizeof(nonce));
+    wipe_mem(&counter, sizeof(counter));
+}
+
+void random_mix_entropy(uint64_t sample)
+{
+    static uint32_t mix_seq;
+    uint32_t flags;
+
+    spin_lock_irqsave(&random_lock, &flags);
+    if (random_ready)
+    {
+        const uint32_t idx = mix_seq++;
+        entropy_mix(drbg.key, drbg.nonce, &drbg.counter,
+                    sample ^ arch_entropy_sample(), idx);
+    }
+    spin_unlock_irqrestore(&random_lock, flags);
 }
 
 /* Seed the global state; the caller holds random_lock (or owns boot). */

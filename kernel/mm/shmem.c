@@ -4,6 +4,7 @@
  */
 #include <kernel/shmem.h>
 
+#include <kernel/device.h>
 #include <kernel/fd.h>
 #include <kernel/errno.h>
 #include <kernel/kmalloc.h>
@@ -97,13 +98,18 @@ static void shm_destroy(object_header_t *object)
     shm->owns_frames = 0;
 }
 
-/* Resolve @fd to a shm object, requiring @access on the handle. */
+/* Resolve @fd to a REFERENCED shm object, requiring @access on the handle. */
 static object_header_t *shm_from_fd(int fd, uint32_t access)
 {
     object_header_t *object = fd_get_object(fd, access);
 
-    if (!object || object->type != &shm_object_type)
+    if (!object)
         return NULL;
+    if (object->type != &shm_object_type)
+    {
+        object_dereference(object);
+        return NULL;
+    }
 
     return object;
 }
@@ -232,29 +238,64 @@ int dma_phys(int fd, phys_addr_t *out)
     object_header_t *object =
         shm_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
     shm_body_t *shm;
+    int rc = 0;
 
     if (!object)
         return -EBADF;
     if (!out)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
     shm = object_body(object);
-    if (!shm || shm->first_frame == 0)
-        return -EINVAL;
+    if (!shm || shm->first_frame == 0 || !shm->is_dma)
+        rc = -EINVAL;
+    else
+        *out = shm->first_frame;
 
-    /* A plain shm is a data-sharing object and never reveals its frames. */
-    if (!shm->is_dma)
-        return -EINVAL;
+    object_dereference(object);
+    return rc;
+}
 
-    *out = shm->first_frame;
-    return 0;
+int shm_size(int fd, size_t *out)
+{
+    object_header_t *object = shm_from_fd(fd, OBJECT_ACCESS_READ);
+    shm_body_t *shm;
+    int rc = 0;
+
+    if (!object)
+        return -EBADF;
+    if (!out)
+    {
+        object_dereference(object);
+        return -EINVAL;
+    }
+
+    shm = object_body(object);
+    if (!shm || shm->size == 0)
+        rc = -EINVAL;
+    else
+        *out = shm->size;
+
+    object_dereference(object);
+    return rc;
 }
 
 int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
 {
+    /*
+     * Userspace may only select SHM_MAP_WRITABLE.  Reject SHM_MAP_UNCACHED
+     * (kernel-internal for display framebuffers) or any unknown flags so
+     * unprivileged callers cannot create WB/UC aliasing on system RAM.
+     */
+    if (flags & ~SHM_MAP_WRITABLE)
+        return -1;
+
     const int writable = (flags & SHM_MAP_WRITABLE) != 0;
     uint32_t access = OBJECT_ACCESS_READ;
     object_header_t *object;
+    int rc;
 
     if (writable)
         access |= OBJECT_ACCESS_WRITE;
@@ -263,7 +304,9 @@ int shm_map(int fd, uintptr_t vaddr, uint32_t flags)
     if (!object)
         return -1;
 
-    return shm_map_object(object, vaddr, flags);
+    rc = shm_map_object(object, vaddr, flags);
+    object_dereference(object);
+    return rc;
 }
 
 int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
@@ -276,7 +319,8 @@ int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
     if (!self || !object || object->type != &shm_object_type)
         return -1;
 
-    if (vaddr & (SHM_PAGE_SIZE - 1))
+    /* Never allow mapping the NULL page (0x00000000) or unaligned addresses. */
+    if (vaddr < SHM_PAGE_SIZE || (vaddr & (SHM_PAGE_SIZE - 1)))
         return -1;
 
     shm = object_body(object);
@@ -285,38 +329,52 @@ int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
 
     len = (size_t)shm->pages * SHM_PAGE_SIZE;
 
-    /*
-     * The whole range must be in user space and every page unmapped.
-     * paging_user_range_free() also rejects a range crossing the arch
-     * user limit (KERNEL_VIRT_BASE on i386, USER_TOP on riscv64).
-     */
-    if (!paging_user_range_free(vaddr, len))
+    /* Keep SHM mappings out of the reserved user/device MMIO window. */
+    if (vaddr < (uintptr_t)DEVICE_MMIO_AREA_BASE + (uintptr_t)DEVICE_MMIO_AREA_SIZE &&
+        (uintptr_t)DEVICE_MMIO_AREA_BASE < vaddr + len)
         return -1;
 
-    /* One VMA per shm mapping: no overlap with any existing mapping. */
-    if (vma_find_overlap(self->vmas, vaddr, vaddr + len))
+    spin_lock(&self->mm_lock);
+
+    if (!paging_user_range_free(vaddr, len) ||
+        vma_find_overlap(self->vmas, vaddr, vaddr + len))
+    {
+        spin_unlock(&self->mm_lock);
         return -1;
+    }
 
     for (uint32_t i = 0; i < shm->pages; i++)
     {
         const uintptr_t va = vaddr + (uintptr_t)i * SHM_PAGE_SIZE;
         const phys_addr_t pa = shm->first_frame + (phys_addr_t)i * SHM_PAGE_SIZE;
+        int rc;
 
 #if defined(__i386__)
         uint32_t pte_flags = PAGING_PAGE_PRESENT | PAGING_PAGE_USER |
                              (writable ? PAGING_PAGE_RW : 0);
 
-        /* Framebuffer memory must not be cached differently from the
-         * kernel's uncached MMIO mapping of the same range. */
         if (flags & SHM_MAP_UNCACHED)
             pte_flags |= PAGING_PAGE_PCD | PAGING_PAGE_PWT;
 
-        map_page((uint32_t)va, (uint32_t)pa, pte_flags);
+        rc = map_page((uint32_t)va, (uint32_t)pa, pte_flags);
+#elif defined(__x86_64__)
+        uint64_t pte_flags = PAGING_PAGE_R | (writable ? PAGING_PAGE_W : 0);
+        if (flags & SHM_MAP_UNCACHED)
+            pte_flags |= PAGING_PAGE_UNCACHED;
+        rc = map_user_page((uint64_t)va, (uint64_t)pa, pte_flags);
 #else
-        (void)flags; /* caching is not expressible in the current PTEs */
-        map_user_page((uint64_t)va, (uint64_t)pa,
-                      PAGING_PAGE_R | (writable ? PAGING_PAGE_W : 0));
+        (void)flags;
+        rc = map_user_page((uint64_t)va, (uint64_t)pa,
+                           PAGING_PAGE_R | (writable ? PAGING_PAGE_W : 0));
 #endif
+        if (rc < 0)
+        {
+            if (i > 0)
+                paging_user_unmap_range(paging_current_dir_phys(), vaddr,
+                                        (size_t)i * SHM_PAGE_SIZE);
+            spin_unlock(&self->mm_lock);
+            return -1;
+        }
     }
 
     object_reference(object);
@@ -326,10 +384,12 @@ int shm_map_object(object_header_t *object, uintptr_t vaddr, uint32_t flags)
     {
         paging_user_unmap_range(paging_current_dir_phys(), vaddr, len);
         object_dereference(object);
+        spin_unlock(&self->mm_lock);
         return -1;
     }
 
     __atomic_add_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
+    spin_unlock(&self->mm_lock);
     return 0;
 }
 
@@ -374,29 +434,40 @@ int shm_unmap(uintptr_t vaddr)
     vma_t *node;
     vma_t *removed = NULL;
     shm_body_t *shm;
+    object_header_t *obj;
     uintptr_t end;
 
     if (!self)
         return -1;
 
+    spin_lock(&self->mm_lock);
+
     node = vma_find(self->vmas, vaddr);
     if (!node || node->start != vaddr || node->kind != VMA_KIND_SHM ||
         !node->object)
+    {
+        spin_unlock(&self->mm_lock);
         return -1; /* no such mapping (also a double unmap) */
+    }
 
     end = node->end;
+    obj = node->object;
 
     if (vma_remove_range(&self->vmas, vaddr, end, &removed) < 0)
+    {
+        spin_unlock(&self->mm_lock);
         return -1;
+    }
 
     paging_user_unmap_range(paging_current_dir_phys(), vaddr, end - vaddr);
 
-    shm = object_body(node->object);
+    spin_unlock(&self->mm_lock);
+
+    shm = object_body(obj);
     if (shm)
         __atomic_sub_fetch(&shm->mappings, 1, __ATOMIC_RELAXED);
 
-    object_dereference(node->object);
-
+    object_dereference(obj);
     vma_destroy_all(removed);
     return 0;
 }

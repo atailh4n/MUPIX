@@ -131,9 +131,9 @@ int main(void)
     printf("LAPIC address override (type 5)\n");
     begin(&b, 0xFEE00000, 0);
     {
-        uint8_t e[12] = {5, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-        put32(e + 2, 0xFEC00000);
-        put32(e + 6, 0);
+        uint8_t e[12] = {5, 12, 0xAA, 0x55, 0, 0, 0, 0, 0, 0, 0, 0};
+        put32(e + 4, 0xFEC00000);
+        put32(e + 8, 0);
         entry(&b, e, sizeof(e));
     }
     CHECK(madt_parse(b.buf, b.len, &info) == 0, "parsed");

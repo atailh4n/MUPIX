@@ -317,28 +317,26 @@ static int ata_write_locked(block_device_t *block, uint64_t lba, uint32_t count,
     return (status < 0 || (status & (ATA_SR_ERR | ATA_SR_DF))) ? -1 : 0;
 }
 
-/* Serialize whole PIO transfers: one command owns the register set. */
+/* Serialize whole PIO transfers: never called from IRQ context, so keep IRQs on. */
 static int ata_read(block_device_t *block, uint64_t lba, uint32_t count,
                     void *buf)
 {
-    uint32_t irq;
     int rc;
 
-    spin_lock_irqsave(&ata_lock, &irq);
+    spin_lock(&ata_lock);
     rc = ata_read_locked(block, lba, count, buf);
-    spin_unlock_irqrestore(&ata_lock, irq);
+    spin_unlock(&ata_lock);
     return rc;
 }
 
 static int ata_write(block_device_t *block, uint64_t lba, uint32_t count,
                      const void *buf)
 {
-    uint32_t irq;
     int rc;
 
-    spin_lock_irqsave(&ata_lock, &irq);
+    spin_lock(&ata_lock);
     rc = ata_write_locked(block, lba, count, buf);
-    spin_unlock_irqrestore(&ata_lock, irq);
+    spin_unlock(&ata_lock);
     return rc;
 }
 

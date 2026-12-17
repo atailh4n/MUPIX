@@ -10,6 +10,8 @@
 #include <kernel/console.h>
 #include <kernel/object.h>
 #include <kernel/pmm.h>
+#include <kernel/errno.h>
+#include <kernel/errno_map.h>
 #include <kernel/fd.h>
 #include <kernel/futex.h>
 #include <kernel/shmem.h>
@@ -58,34 +60,32 @@ void task_bootstrap(void)
     /* The switch that brought us here left the outgoing task unqueued. */
     sched_finish_switch();
 
-    /* A brand-new task starts with interrupts disabled (the switch came
-     * from a trap or from an irqsave section); enable them here. */
-    asm volatile("csrs sstatus, %0"
-                 :
-                 : "r"((uintptr_t)2)
-                 : "memory");
-
     sched_task_t *curr = sched_get_current();
 
     /*
-     * A forked/cloned child starts with a copied trap frame.  Resume
-     * U-mode through it: the frame is placed at the top of this task's
-     * kernel stack and the normal sret path restores it.  The heap copy
-     * stays owned by the task and is freed when it is reaped.
+     * A forked/cloned child starts with a copied trap frame.  Publish
+     * CLONE_CHILD_SETTID BEFORE enabling SIE so a timer preemption cannot
+     * disturb sstatus.SUM, then enter U-mode (arch_resume_user_frame keeps
+     * interrupts off until sret sets SPIE -> SIE).
      */
     if (curr && curr->user_regs)
     {
-        /* CLONE_CHILD_SETTID: publish our tid in our own address space. */
         if (curr->set_child_tid)
         {
             const int tid = (int)curr->pid;
 
-            copy_to_user(curr->set_child_tid, &tid, sizeof(tid));
+            (void)copy_to_user(curr->set_child_tid, &tid, sizeof(tid));
             curr->set_child_tid = NULL;
         }
         arch_resume_user_frame((struct trap_frame *)curr->user_regs,
                                curr->kernel_stack_top);
     }
+
+    /* Kernel task: enable interrupts before entering its body. */
+    asm volatile("csrs sstatus, %0"
+                 :
+                 : "r"((uintptr_t)2)
+                 : "memory");
 
     if (curr && curr->entry)
         curr->entry();
@@ -276,29 +276,73 @@ int task_fork(struct regs *parent_regs)
 /* execve                                                             */
 /* ------------------------------------------------------------------ */
 
-#define EXEC_MAX_VEC  32
-#define EXEC_ARG_BUF  2048
-#define EXEC_ENV_BUF  1024
+#define EXEC_MAX_VEC        32
+#define EXEC_ARG_BUF        2048
+#define EXEC_ENV_BUF        1024
+#define EXEC_MAX_IMAGE_SIZE (2u * 1024u * 1024u) /* cap ELF load to protect kmalloc */
 
-/* Read a whole file through the VFS into a kmalloc buffer. */
-static void *load_program(const char *path, size_t *out_size)
+/*
+ * Read a whole executable directly through the VFS (never touching the
+ * caller's user FD table, so sibling threads cannot race or close it and a
+ * full FD table cannot break execve).  Verifies VFS_MAY_EXEC permission.
+ */
+static void *load_program(const char *path, size_t *out_size, int *err_out)
 {
-    struct mupix_stat st;
+    char resolved[VFS_PATH_MAX];
+    vfs_file_t *file = NULL;
+    vfs_stat_t st;
     void *buf;
-    int fd;
     size_t total = 0;
+    int rc;
 
-    if (fd_stat_path(path, &st) < 0 || st.type != MUPIX_S_IFREG || st.size == 0)
+    rc = vfs_path_from_cwd(path, resolved, sizeof(resolved));
+    if (rc != VFS_OK)
+    {
+        *err_out = errno_from_vfs(rc);
         return NULL;
+    }
 
-    fd = fd_open(path, VFS_O_RDONLY);
-    if (fd < 0)
+    rc = vfs_open(resolved, VFS_O_RDONLY, &file);
+    if (rc != VFS_OK)
+    {
+        *err_out = errno_from_vfs(rc);
         return NULL;
+    }
+
+    if (file->inode->type != VFS_FILE)
+    {
+        vfs_close(file);
+        *err_out = -EACCES;
+        return NULL;
+    }
+
+    rc = vfs_permission(file->inode, VFS_MAY_EXEC);
+    if (rc != VFS_OK)
+    {
+        vfs_close(file);
+        *err_out = errno_from_vfs(rc);
+        return NULL;
+    }
+
+    rc = vfs_stat(file->inode, &st);
+    if (rc != VFS_OK || st.size == 0)
+    {
+        vfs_close(file);
+        *err_out = (rc != VFS_OK) ? errno_from_vfs(rc) : -ENOEXEC;
+        return NULL;
+    }
+    if (st.size > EXEC_MAX_IMAGE_SIZE)
+    {
+        vfs_close(file);
+        *err_out = -ENOMEM;
+        return NULL;
+    }
 
     buf = kmalloc(st.size);
     if (!buf)
     {
-        fd_close(fd);
+        vfs_close(file);
+        *err_out = -ENOMEM;
         return NULL;
     }
 
@@ -306,27 +350,23 @@ static void *load_program(const char *path, size_t *out_size)
     {
         size_t done = 0;
 
-        if (fd_read(fd, (uint8_t *)buf + total, st.size - total, &done) < 0 ||
-            done == 0)
+        rc = vfs_read(file, (uint8_t *)buf + total, st.size - total, &done);
+        if (rc != VFS_OK || done == 0)
         {
-            fd_close(fd);
+            vfs_close(file);
             kfree(buf);
+            *err_out = (rc != VFS_OK) ? errno_from_vfs(rc) : -EIO;
             return NULL;
         }
         total += done;
     }
 
-    fd_close(fd);
+    vfs_close(file);
     *out_size = total;
+    *err_out = 0;
     return buf;
 }
 
-/*
- * Copy a NULL-terminated user string vector into kernel memory.  The
- * pointer array and every string are validated and copied with the
- * generic helpers (SUM bracketed on riscv64) while the OLD address space
- * is still active.  Returns the count or -1.
- */
 static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
                          char *kvec[], int max)
 {
@@ -340,15 +380,20 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
         char *ustr;
 
         if (n >= max)
-            return -1;
+            return -E2BIG;
         if (copy_from_user(&ustr, &vec[n], sizeof(ustr)) < 0)
-            return -1;
+            return -EFAULT;
         if (!ustr)
             return n;
 
+        if (kbuf_size == 0)
+            return -E2BIG;
+
         int len = strncpy_from_user(kbuf, ustr, kbuf_size);
+        if (len == -ENAMETOOLONG)
+            return -E2BIG;
         if (len < 0)
-            return -1;
+            return -EFAULT;
         kvec[n++] = kbuf;
         kbuf += (size_t)len;
         kbuf_size -= (size_t)len;
@@ -365,29 +410,25 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     int argc = 0, envc = 0;
     void *image;
     size_t size;
+    int load_err = -ENOENT;
     struct trap_frame frame;
     phys_addr_t old_dir, new_dir;
     uintptr_t image_end = 0;
     uintptr_t stack_base = 0;
 
     if (!current || !path || !*path)
-        return -1;
+        return -EINVAL;
 
-    /*
-     * The kernel's own caller (boot exec of /init) passes argv == NULL;
-     * anything non-NULL is a user vector and must be copied out of the
-     * old address space before it is destroyed.
-     */
     if (argv)
     {
         argc = copy_user_vec(argv, arg_buf, sizeof(arg_buf), kargv,
                              EXEC_MAX_VEC);
         if (argc < 0)
-            return -1;
+            return argc;
     }
     if (argc == 0)
     {
-        kargv[0] = (char *)path; /* kernel memory, valid for this call */
+        kargv[0] = (char *)path;
         argc = 1;
     }
 
@@ -396,51 +437,44 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         envc = copy_user_vec(envp, env_buf, sizeof(env_buf), kenvp,
                              EXEC_MAX_VEC);
         if (envc < 0)
-            return -1;
+            return envc;
     }
 
-    image = load_program(path, &size);
+    image = load_program(path, &size, &load_err);
     if (!image)
     {
-        /* Ordinary failure (the shell reports it); see CONFIG_EXEC_TRACE. */
         if (CONFIG_EXEC_TRACE)
         {
             console_puts("[exec] not found: ");
             console_puts(path);
             console_putc('\n');
         }
-        return -1;
+        return load_err;
     }
 
-    /*
-     * exec replaces the whole process: retire every other thread before
-     * touching the shared address space, handle table or cwd.  This runs
-     * only once the image is known to exist, so a failed lookup leaves
-     * the other threads alone (a documented TH1 deviation from POSIX:
-     * a failure after this point keeps the process single-threaded).
-     */
-    sched_de_thread(current);
+    /* Validate ELF64 headers BEFORE killing sibling threads or waking joiners. */
+    if (elf64_validate(image, size) < 0)
+    {
+        kfree(image);
+        if (CONFIG_EXEC_TRACE)
+        {
+            console_puts("[exec] invalid ELF64 image: ");
+            console_puts(path);
+            console_putc('\n');
+        }
+        return -ENOEXEC;
+    }
 
-    /*
-     * Build the new address space and switch to it before loading:
-     * elf64_load maps into the active directory.  The old directory is
-     * still alive (and active in satp only until the switch) until the
-     * new image is fully in place.
-     */
     old_dir = current->proc->page_dir;
     new_dir = paging_create_user_dir();
     if (new_dir == 0)
     {
         kfree(image);
-        return -1;
+        return -ENOMEM;
     }
 
-    /*
-     * exec releases the old address space: clear this thread's tid word
-     * and wake its futex waiters first, while the old space is still the
-     * active one (the physical futex key comes from it).  mm_release()
-     * does the same on Linux.
-     */
+    sched_de_thread(current);
+
     if (current->clear_child_tid)
     {
         int *tidptr = current->clear_child_tid;
@@ -460,13 +494,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         current->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
-        if (CONFIG_EXEC_TRACE)
-        {
-            console_puts("[exec] invalid ELF64 image: ");
-            console_puts(path);
-            console_putc('\n');
-        }
-        return -1;
+        return -ENOMEM;
     }
     kfree(image);
 
@@ -520,20 +548,31 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 struct object_handle_table *task_handle_table(void)
 {
     sched_task_t *current = sched_get_current();
-    if (!current)
+    object_handle_table_t *table;
+    uint32_t irq;
+
+    if (!current || !current->proc)
         return NULL;
 
-    if (!current->proc)
-        return NULL;
+    table = __atomic_load_n(&current->proc->objects, __ATOMIC_ACQUIRE);
+    if (table)
+        return table;
 
+    table = kmalloc(sizeof(*table));
+    if (!table)
+        return NULL;
+    object_handle_table_init(table);
+
+    spin_lock_irqsave(&current->proc->fd_lock, &irq);
     if (!current->proc->objects)
     {
-        object_handle_table_t *table = kmalloc(sizeof(*table));
-        if (!table)
-            return NULL;
-        object_handle_table_init(table);
-        current->proc->objects = table;
+        __atomic_store_n(&current->proc->objects, table, __ATOMIC_RELEASE);
+        table = NULL;
     }
+    object_handle_table_t *res = current->proc->objects;
+    spin_unlock_irqrestore(&current->proc->fd_lock, irq);
 
-    return current->proc->objects;
+    if (table)
+        kfree(table);
+    return res;
 }

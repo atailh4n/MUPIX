@@ -35,21 +35,21 @@ static int parse_integer(const uint8_t *aml, uint32_t end, uint32_t *pos,
         return 1;
 
     case 0x0A: /* BytePrefix */
-        if (p + 1 >= end)
+        if (end - p < 2)
             return 0;
         *value = aml[p + 1];
         *pos = p + 2;
         return 1;
 
     case 0x0B: /* WordPrefix */
-        if (p + 2 >= end)
+        if (end - p < 3)
             return 0;
         *value = (uint32_t)aml[p + 1] | ((uint32_t)aml[p + 2] << 8);
         *pos = p + 3;
         return 1;
 
     case 0x0C: /* DWordPrefix */
-        if (p + 4 >= end)
+        if (end - p < 5)
             return 0;
         *value = (uint32_t)aml[p + 1] | ((uint32_t)aml[p + 2] << 8) |
                  ((uint32_t)aml[p + 3] << 16) | ((uint32_t)aml[p + 4] << 24);
@@ -117,8 +117,8 @@ static int parse_package(const uint8_t *aml, uint32_t len, uint32_t pos,
     if (!parse_integer(aml, pkg_end, &p, &b))
         return 0;
 
-    /* SLP_TYP is 3 bits in PM1_CNT; vendors stay well below 16. */
-    if (a > 15 || b > 15)
+    /* SLP_TYP is a 3-bit field (0..7) in PM1_CNT. */
+    if (a > 7 || b > 7)
         return 0;
 
     *slp_typa = (uint8_t)a;
@@ -129,17 +129,26 @@ static int parse_package(const uint8_t *aml, uint32_t len, uint32_t pos,
 int acpi_aml_parse_s5(const uint8_t *aml, uint32_t len,
                      uint8_t *slp_typa, uint8_t *slp_typb)
 {
-    if (aml == NULL || len < 6)
+    if (aml == NULL || slp_typa == NULL || slp_typb == NULL || len < 6)
         return 0;
 
-    /* NameOp "_S5_" needs five bytes; leave room for a following 0x12. */
-    for (uint32_t i = 0; i + 5 < len; i++)
+    /* Match NameOp "_S5_" or NameOp RootChar(0x5C) "_S5_". */
+    for (uint32_t i = 0; i < len - 5; i++)
     {
-        if (aml[i] != 0x08 || aml[i + 1] != '_' || aml[i + 2] != 'S' ||
-            aml[i + 3] != '5' || aml[i + 4] != '_')
+        if (aml[i] != 0x08)
             continue;
 
-        if (parse_package(aml, len, i + 5, slp_typa, slp_typb))
+        uint32_t name_off = i + 1;
+        if (aml[name_off] == 0x5C)
+            name_off++;
+
+        if (len - name_off < 5)
+            continue;
+        if (aml[name_off] != '_' || aml[name_off + 1] != 'S' ||
+            aml[name_off + 2] != '5' || aml[name_off + 3] != '_')
+            continue;
+
+        if (parse_package(aml, len, name_off + 4, slp_typa, slp_typb))
             return 1;
         /* False positive (or malformed package): keep scanning. */
     }

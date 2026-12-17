@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/types.h>
+#include <kernel/vma.h>
 
 /*
  * Sv39 virtual layout (39-bit virtual addresses, 4 KiB granules).
@@ -151,7 +152,7 @@ phys_addr_t paging_create_user_dir(void);
  * frames (same flags) and the kernel half shared.  Returns 0 on failure,
  * after destroying anything partially built.
  */
-phys_addr_t paging_clone_dir(phys_addr_t src_phys);
+phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas);
 
 /*
  * paging_destroy_dir - Free a user address space
@@ -170,11 +171,9 @@ void paging_destroy_dir(phys_addr_t dir_phys);
  * @paddr: physical frame
  * @flags: PAGING_PAGE_R/W/X
  *
- * Allocates the missing intermediate tables from the PMM and installs a
- * leaf PTE with U, V, A and D set.  The caller must have switched to the
- * target address space first (paging_switch).
+ * Returns 0 on success, -1 on OOM or invalid/duplicate mapping.
  */
-void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags);
+int map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags);
 
 /*
  * paging_user_range_ok - Validate a user-supplied buffer

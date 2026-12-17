@@ -36,9 +36,12 @@ static struct
     uint64_t done_ns;
 } ping;
 
+static int icmp_in_receive;
+
 void icmp_reset(void)
 {
     memset(&ping, 0, sizeof(ping));
+    __atomic_store_n(&icmp_in_receive, 0, __ATOMIC_RELEASE);
 }
 
 static uint16_t get_be16(const uint8_t *p)
@@ -95,12 +98,18 @@ void icmp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
             dev->stats.rx_dropped++;
             return;
         }
+        if (__atomic_exchange_n(&icmp_in_receive, 1, __ATOMIC_ACQ_REL))
+        {
+            dev->stats.rx_dropped++;
+            return;
+        }
         dev->stats.icmp_requests++;
         memcpy(reply, pkt, len);
         reply[0] = ICMP_ECHO_REPLY;
         reply[1] = 0;
         icmp_fix_checksum(reply, len);
         ipv4_send(dev, src, NET_IP_PROTO_ICMP, reply, len);
+        __atomic_store_n(&icmp_in_receive, 0, __ATOMIC_RELEASE);
         return;
     }
 

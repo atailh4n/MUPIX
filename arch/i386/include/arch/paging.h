@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/pmm.h>
+#include <kernel/vma.h>
 
 /* multiboot_info_t: paging_init() only checks for a graphics mode. */
 struct multiboot_info;
@@ -79,8 +80,15 @@ void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info);
  *
  * Maps @vaddr in the directory currently loaded in CR3.  User mappings
  * (PAGING_PAGE_USER) must stay below KERNEL_VIRT_BASE.
+ * Returns 0 on success, -1 on page-table allocation failure.
  */
-void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
+int map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags);
+
+/** paging_tlb_shootdown_ipi - Remote CPU handler for TLB shootdown IPI. */
+void paging_tlb_shootdown_ipi(void);
+
+/** paging_tlb_shootdown_all - Flush TLBs on all online CPUs (SMP safe). */
+void paging_tlb_shootdown_all(void);
 
 /**
  * paging_user_range_ok - Validate a user-supplied buffer
@@ -226,12 +234,13 @@ void paging_destroy_dir(phys_addr_t dir_phys);
 /**
  * paging_clone_dir - Copy a user address space (fork)
  * @src_phys: Source directory, or 0 for the kernel directory
+ * @src_vmas: Parent's VMA list (used to skip non-inherited SHM/DEVICE pages)
  *
  * Allocates a new directory and eagerly copies every present user page
- * into a fresh frame, preserving the original flags (no COW).
+ * that does not belong to a SHM or DEVICE VMA, preserving flags.
  * Returns the new physical directory address, or 0 on failure.
  */
-phys_addr_t paging_clone_dir(phys_addr_t src_phys);
+phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas);
 
 /**
  * paging_switch - Load an address space into CR3

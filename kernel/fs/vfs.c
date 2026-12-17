@@ -19,15 +19,13 @@
  */
 
 static vfs_super_t *mount_list = NULL;
-
-/* One normalized path component. */
-typedef struct vfs_component {
-    char name[VFS_NAME_MAX + 1];
-} vfs_component_t;
+static spinlock_t mount_lock = SPINLOCK_INIT;
 
 int vfs_init(void)
 {
+    spin_lock(&mount_lock);
     mount_list = NULL;
+    spin_unlock(&mount_lock);
     return VFS_OK;
 }
 
@@ -36,18 +34,24 @@ int vfs_init(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * Split @path into normalized components and rebuild the canonical path
- * ("/", "/a", "/a/b").  Returns VFS_OK or VFS_ERR_NAME / VFS_ERR_TOO_DEEP.
+ * Normalize @path in place into @normalized ("/", "/a", "/a/b") and
+ * optionally record the starting byte offset of each component inside
+ * @normalized (after its leading '/') in @comp_off[0..*out_count - 1].
+ *
+ * Avoids the old 8 KiB vfs_component_t[32] stack frame completely.
  */
-static int path_normalize(const char *path, vfs_component_t *comps,
-                          uint32_t *out_count, char *normalized,
-                          size_t normalized_cap)
+static int path_normalize(const char *path, char *normalized,
+                          size_t normalized_cap, uint16_t *comp_off,
+                          uint32_t *out_count)
 {
+    char tmp[VFS_PATH_MAX];
+    uint16_t offs[VFS_MAX_DEPTH];
     uint32_t count = 0;
     size_t pos = 0;
+    size_t out = 0;
     size_t len;
 
-    if (!path || !comps || !out_count || !normalized || normalized_cap == 0)
+    if (!path || !normalized || normalized_cap == 0)
         return VFS_ERR_INVALID;
 
     len = strlen(path);
@@ -56,7 +60,7 @@ static int path_normalize(const char *path, vfs_component_t *comps,
 
     while (path[pos] != '\0')
     {
-        char name[VFS_NAME_MAX + 1];
+        size_t start;
         size_t n = 0;
 
         while (path[pos] == '/')
@@ -64,31 +68,39 @@ static int path_normalize(const char *path, vfs_component_t *comps,
         if (path[pos] == '\0')
             break;
 
+        start = pos;
         while (path[pos] != '\0' && path[pos] != '/')
         {
             if (n >= VFS_NAME_MAX)
                 return VFS_ERR_NAME;
-            name[n++] = path[pos++];
+            pos++;
+            n++;
         }
-        name[n] = '\0';
 
-        if (strcmp(name, ".") == 0)
+        if (n == 1 && path[start] == '.')
             continue;
-        if (strcmp(name, "..") == 0)
+        if (n == 2 && path[start] == '.' && path[start + 1] == '.')
         {
             if (count > 0)
+            {
                 count--;
+                out = (size_t)offs[count] - 1;
+            }
             continue;
         }
 
         if (count >= VFS_MAX_DEPTH)
             return VFS_ERR_TOO_DEEP;
+        if (out + 1 + n + 1 > sizeof(tmp))
+            return VFS_ERR_NAME;
 
-        memcpy(comps[count].name, name, n + 1);
+        tmp[out++] = '/';
+        offs[count] = (uint16_t)out;
+        memcpy(tmp + out, path + start, n);
+        out += n;
         count++;
     }
 
-    /* Rebuild the canonical form. */
     if (count == 0)
     {
         if (normalized_cap < 2)
@@ -98,51 +110,16 @@ static int path_normalize(const char *path, vfs_component_t *comps,
     }
     else
     {
-        size_t out = 0;
-
-        for (uint32_t i = 0; i < count; i++)
-        {
-            size_t clen = strlen(comps[i].name);
-
-            if (out + 1 + clen + 1 > normalized_cap)
-                return VFS_ERR_NAME;
-            normalized[out++] = '/';
-            memcpy(normalized + out, comps[i].name, clen);
-            out += clen;
-        }
+        if (out + 1 > normalized_cap)
+            return VFS_ERR_NAME;
+        memcpy(normalized, tmp, out);
         normalized[out] = '\0';
     }
 
-    *out_count = count;
-    return VFS_OK;
-}
-
-/* Build the parent path of a normalized component list ("/" when count == 1). */
-static int path_parent(const vfs_component_t *comps, uint32_t count,
-                       char *out, size_t cap)
-{
-    size_t pos = 0;
-
-    if (count <= 1)
-    {
-        if (cap < 2)
-            return VFS_ERR_NAME;
-        out[0] = '/';
-        out[1] = '\0';
-        return VFS_OK;
-    }
-
-    for (uint32_t i = 0; i + 1 < count; i++)
-    {
-        size_t clen = strlen(comps[i].name);
-
-        if (pos + 1 + clen + 1 > cap)
-            return VFS_ERR_NAME;
-        out[pos++] = '/';
-        memcpy(out + pos, comps[i].name, clen);
-        pos += clen;
-    }
-    out[pos] = '\0';
+    if (comp_off && count > 0)
+        memcpy(comp_off, offs, count * sizeof(uint16_t));
+    if (out_count)
+        *out_count = count;
     return VFS_OK;
 }
 
@@ -154,13 +131,11 @@ static int path_parent(const vfs_component_t *comps, uint32_t count,
  */
 int vfs_path_from_cwd(const char *in, char *out, size_t cap)
 {
-    vfs_component_t comps[VFS_MAX_DEPTH];
     char joined[VFS_PATH_MAX];
     sched_task_t *task;
     const char *cwd;
     size_t ilen;
     size_t clen;
-    uint32_t count = 0;
 
     if (!in || !out || cap == 0)
         return VFS_ERR_INVALID;
@@ -172,7 +147,7 @@ int vfs_path_from_cwd(const char *in, char *out, size_t cap)
         return VFS_ERR_NAME;     /* over-long: -ENAMETOOLONG */
 
     if (in[0] == '/')
-        return path_normalize(in, comps, &count, out, cap);
+        return path_normalize(in, out, cap, NULL, NULL);
 
     task = sched_get_current();
     cwd = (task && task->proc && task->proc->cwd[0]) ? task->proc->cwd : "/";
@@ -197,7 +172,7 @@ int vfs_path_from_cwd(const char *in, char *out, size_t cap)
         memcpy(joined + clen + 1, in, ilen + 1);
     }
 
-    return path_normalize(joined, comps, &count, out, cap);
+    return path_normalize(joined, out, cap, NULL, NULL);
 }
 
 /*
@@ -207,28 +182,39 @@ int vfs_path_from_cwd(const char *in, char *out, size_t cap)
 static int path_resolve_parent(const char *path, vfs_inode_t **parent_out,
                                char *name_out, size_t name_cap)
 {
-    vfs_component_t comps[VFS_MAX_DEPTH];
+    uint16_t comp_off[VFS_MAX_DEPTH];
     char normalized[VFS_PATH_MAX];
-    char parent_path[VFS_PATH_MAX];
     uint32_t count = 0;
     vfs_inode_t *parent = NULL;
+    const char *leaf;
+    size_t leaf_len;
+    const char *parent_path;
     int rc;
 
     if (!path || !parent_out || !name_out || name_cap == 0)
         return VFS_ERR_INVALID;
 
-    rc = path_normalize(path, comps, &count, normalized, sizeof(normalized));
+    rc = path_normalize(path, normalized, sizeof(normalized), comp_off, &count);
     if (rc != VFS_OK)
         return rc;
     if (count == 0)
         return VFS_ERR_INVALID; /* "/" has no parent entry */
 
-    if (strlen(comps[count - 1].name) + 1 > name_cap)
+    leaf = normalized + comp_off[count - 1];
+    leaf_len = strlen(leaf);
+    if (leaf_len + 1 > name_cap)
         return VFS_ERR_NAME;
+    memcpy(name_out, leaf, leaf_len + 1);
 
-    rc = path_parent(comps, count, parent_path, sizeof(parent_path));
-    if (rc != VFS_OK)
-        return rc;
+    if (count == 1)
+    {
+        parent_path = "/";
+    }
+    else
+    {
+        normalized[comp_off[count - 1] - 1] = '\0';
+        parent_path = normalized;
+    }
 
     rc = vfs_lookup(parent_path, &parent);
     if (rc != VFS_OK)
@@ -239,7 +225,6 @@ static int path_resolve_parent(const char *path, vfs_inode_t **parent_out,
         return VFS_ERR_NOT_DIR;
     }
 
-    strcpy(name_out, comps[count - 1].name);
     *parent_out = parent;
     return VFS_OK;
 }
@@ -252,6 +237,30 @@ void vfs_inode_reference(vfs_inode_t *inode)
 {
     if (inode)
         __atomic_add_fetch(&inode->refcount, 1, __ATOMIC_RELAXED);
+}
+
+int vfs_inode_try_reference(vfs_inode_t *inode)
+{
+    uint32_t old;
+
+    if (!inode)
+        return 0;
+
+    old = __atomic_load_n(&inode->refcount, __ATOMIC_RELAXED);
+    do
+    {
+        if (old == 0)
+            return 0;
+    } while (!__atomic_compare_exchange_n(&inode->refcount, &old, old + 1,
+                                         0, __ATOMIC_ACQUIRE,
+                                         __ATOMIC_RELAXED));
+    return 1;
+}
+
+void vfs_super_inode_added(vfs_super_t *sb)
+{
+    if (sb)
+        __atomic_add_fetch(&sb->live_inodes, 1, __ATOMIC_RELAXED);
 }
 
 /*
@@ -283,13 +292,25 @@ void vfs_inode_dereference(vfs_inode_t *inode)
     if (sb && sb->ops && sb->ops->destroy_inode)
         sb->ops->destroy_inode(inode);
     kfree(inode);
+
+    if (sb)
+    {
+        uint32_t live = __atomic_load_n(&sb->live_inodes, __ATOMIC_RELAXED);
+        while (live > 0 &&
+               !__atomic_compare_exchange_n(&sb->live_inodes, &live, live - 1,
+                                            0, __ATOMIC_RELEASE,
+                                            __ATOMIC_RELAXED))
+        {
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
 /* Mount table                                                        */
 /* ------------------------------------------------------------------ */
 
-static vfs_super_t *mount_find(const char *path)
+/* Caller holds mount_lock. */
+static vfs_super_t *mount_find_locked(const char *path)
 {
     for (vfs_super_t *sb = mount_list; sb; sb = sb->next)
         if (strcmp(sb->mount_path, path) == 0)
@@ -297,15 +318,30 @@ static vfs_super_t *mount_find(const char *path)
     return NULL;
 }
 
-static vfs_super_t *mount_find_or_null(const char *path)
+/* Look up mount at @path and return a REFERENCED root inode, or NULL. */
+static vfs_inode_t *mount_get_root(const char *path)
 {
-    return path ? mount_find(path) : NULL;
+    vfs_super_t *sb;
+    vfs_inode_t *root = NULL;
+
+    if (!path)
+        return NULL;
+
+    spin_lock(&mount_lock);
+    sb = mount_find_locked(path);
+    if (sb && sb->root)
+    {
+        root = sb->root;
+        vfs_inode_reference(root);
+    }
+    spin_unlock(&mount_lock);
+    return root;
 }
 
 int vfs_mount(const char *path, const vfs_fs_type_t *type,
               block_device_t *dev)
 {
-    vfs_component_t comps[VFS_MAX_DEPTH];
+    uint16_t comp_off[VFS_MAX_DEPTH];
     char normalized[VFS_PATH_MAX];
     uint32_t count = 0;
     vfs_super_t *sb;
@@ -314,30 +350,48 @@ int vfs_mount(const char *path, const vfs_fs_type_t *type,
     if (!path || !type || !type->mount)
         return VFS_ERR_INVALID;
 
-    rc = path_normalize(path, comps, &count, normalized, sizeof(normalized));
+    rc = path_normalize(path, normalized, sizeof(normalized), comp_off, &count);
     if (rc != VFS_OK)
         return rc;
 
-    if (mount_find(normalized))
+    spin_lock(&mount_lock);
+    if (mount_find_locked(normalized))
+    {
+        spin_unlock(&mount_lock);
         return VFS_ERR_EXISTS;
-
+    }
     if (strcmp(normalized, "/") == 0)
     {
         /* "/" is the root mount and must be the first one. */
         if (mount_list)
+        {
+            spin_unlock(&mount_lock);
             return VFS_ERR_EXISTS;
+        }
     }
-    else
+    else if (!mount_find_locked("/"))
+    {
+        spin_unlock(&mount_lock);
+        return VFS_ERR_NO_MOUNT;
+    }
+    spin_unlock(&mount_lock);
+
+    if (strcmp(normalized, "/") != 0)
     {
         char parent[VFS_PATH_MAX];
         vfs_inode_t *dir = NULL;
 
-        if (!mount_find("/"))
-            return VFS_ERR_NO_MOUNT;
-
-        rc = path_parent(comps, count, parent, sizeof(parent));
-        if (rc != VFS_OK)
-            return rc;
+        if (count <= 1)
+        {
+            parent[0] = '/';
+            parent[1] = '\0';
+        }
+        else
+        {
+            size_t plen = (size_t)comp_off[count - 1] - 1;
+            memcpy(parent, normalized, plen);
+            parent[plen] = '\0';
+        }
 
         rc = vfs_lookup(parent, &dir);
         if (rc != VFS_OK)
@@ -356,6 +410,7 @@ int vfs_mount(const char *path, const vfs_fs_type_t *type,
     memset(sb, 0, sizeof(*sb));
     sb->type = type;
     sb->dev = dev;
+    sb->lock = (spinlock_t)SPINLOCK_INIT;
     strcpy(sb->mount_path, normalized);
 
     rc = type->mount(sb, dev);
@@ -366,20 +421,32 @@ int vfs_mount(const char *path, const vfs_fs_type_t *type,
     }
     if (!sb->root)
     {
+        if (sb->ops && sb->ops->destroy_super)
+            sb->ops->destroy_super(sb);
         kfree(sb);
         return VFS_ERR_INVALID;
     }
 
+    spin_lock(&mount_lock);
+    if (mount_find_locked(normalized) ||
+        (strcmp(normalized, "/") == 0 && mount_list != NULL))
+    {
+        spin_unlock(&mount_lock);
+        vfs_inode_dereference(sb->root);
+        if (sb->ops && sb->ops->destroy_super)
+            sb->ops->destroy_super(sb);
+        kfree(sb);
+        return VFS_ERR_EXISTS;
+    }
     sb->next = mount_list;
     mount_list = sb;
+    spin_unlock(&mount_lock);
     return VFS_OK;
 }
 
 int vfs_umount(const char *path)
 {
-    vfs_component_t comps[VFS_MAX_DEPTH];
     char normalized[VFS_PATH_MAX];
-    uint32_t count = 0;
     vfs_super_t *sb;
     vfs_super_t **link;
     vfs_inode_t *root;
@@ -388,25 +455,36 @@ int vfs_umount(const char *path)
     if (!path)
         return VFS_ERR_INVALID;
 
-    rc = path_normalize(path, comps, &count, normalized, sizeof(normalized));
+    rc = path_normalize(path, normalized, sizeof(normalized), NULL, NULL);
     if (rc != VFS_OK)
         return rc;
 
+    spin_lock(&mount_lock);
     for (link = &mount_list; *link; link = &(*link)->next)
         if (strcmp((*link)->mount_path, normalized) == 0)
             break;
     sb = *link;
     if (!sb)
+    {
+        spin_unlock(&mount_lock);
         return VFS_ERR_NO_MOUNT;
+    }
 
-    if (sb->open_files > 0)
+    spin_lock(&sb->lock);
+    if (sb->open_files > 0 ||
+        __atomic_load_n(&sb->live_inodes, __ATOMIC_ACQUIRE) > 1 ||
+        (sb->root && __atomic_load_n(&sb->root->refcount, __ATOMIC_ACQUIRE) > 1))
+    {
+        spin_unlock(&sb->lock);
+        spin_unlock(&mount_lock);
         return VFS_ERR_BUSY;
-    if (sb->root && sb->root->refcount > 1)
-        return VFS_ERR_BUSY;
+    }
+    spin_unlock(&sb->lock);
 
     *link = sb->next;
     root = sb->root;
     sb->root = NULL;
+    spin_unlock(&mount_lock);
 
     /* Release the mount's root reference, then the superblock itself. */
     vfs_inode_dereference(root);
@@ -462,43 +540,34 @@ int vfs_permission(vfs_inode_t *inode, uint32_t mask)
 
 int vfs_lookup(const char *path, vfs_inode_t **out)
 {
-    vfs_component_t comps[VFS_MAX_DEPTH];
+    uint16_t comp_off[VFS_MAX_DEPTH];
     char normalized[VFS_PATH_MAX];
-    char accum[VFS_PATH_MAX];
     uint32_t count = 0;
-    vfs_super_t *root_mount;
     vfs_inode_t *current;
+    size_t total_len;
     int rc;
 
     if (!path || !out)
         return VFS_ERR_INVALID;
 
-    rc = path_normalize(path, comps, &count, normalized, sizeof(normalized));
+    rc = path_normalize(path, normalized, sizeof(normalized), comp_off, &count);
     if (rc != VFS_OK)
         return rc;
 
-    root_mount = mount_find("/");
-    if (!root_mount || !root_mount->root)
+    current = mount_get_root("/");
+    if (!current)
         return VFS_ERR_NO_MOUNT;
 
-    current = root_mount->root;
-    vfs_inode_reference(current);
-
-    accum[0] = '\0';
+    total_len = strlen(normalized);
     for (uint32_t i = 0; i < count; i++)
     {
-        vfs_super_t *mounted;
+        size_t end = (i + 1 < count) ? (size_t)comp_off[i + 1] - 1 : total_len;
+        char saved = normalized[end];
+        const char *comp = normalized + comp_off[i];
+        vfs_inode_t *mounted_root;
         vfs_inode_t *next = NULL;
-        size_t used = strlen(accum);
 
-        /* Accumulate "/component" (or just "/component" from empty). */
-        if (used + 1 + strlen(comps[i].name) + 1 > sizeof(accum))
-        {
-            vfs_inode_dereference(current);
-            return VFS_ERR_NAME;
-        }
-        accum[used++] = '/';
-        strcpy(accum + used, comps[i].name);
+        normalized[end] = '\0';
 
         /*
          * Every component is reached by searching its containing
@@ -523,12 +592,12 @@ int vfs_lookup(const char *path, vfs_inode_t **out)
          * before the parent filesystem is asked for the component: a
          * mount point need not exist as an entry yet.
          */
-        mounted = mount_find_or_null(accum);
-        if (mounted && mounted->root)
+        mounted_root = mount_get_root(normalized);
+        if (mounted_root)
         {
-            vfs_inode_reference(mounted->root);
             vfs_inode_dereference(current);
-            current = mounted->root;
+            current = mounted_root;
+            normalized[end] = saved;
             continue;
         }
 
@@ -538,7 +607,8 @@ int vfs_lookup(const char *path, vfs_inode_t **out)
             return VFS_ERR_NOT_DIR;
         }
 
-        rc = current->ops->lookup(current, comps[i].name, &next);
+        rc = current->ops->lookup(current, comp, &next);
+        normalized[end] = saved;
         if (rc != VFS_OK)
         {
             vfs_inode_dereference(current);
@@ -656,10 +726,9 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out)
     file->lock = (spinlock_t)SPINLOCK_INIT;
     if (inode->sb)
     {
-        uint32_t irq;
-        spin_lock_irqsave(&inode->sb->lock, &irq);
+        spin_lock(&inode->sb->lock);
         inode->sb->open_files++;
-        spin_unlock_irqrestore(&inode->sb->lock, irq);
+        spin_unlock(&inode->sb->lock);
     }
 
     *out = file;
@@ -773,7 +842,6 @@ int vfs_unlink(const char *path)
 
 int vfs_truncate(vfs_inode_t *inode)
 {
-    uint32_t irq;
     int rc;
 
     if (!inode)
@@ -789,15 +857,14 @@ int vfs_truncate(vfs_inode_t *inode)
     if (!inode->ops || !inode->ops->truncate)
         return VFS_ERR_READ_ONLY;
 
-    spin_lock_irqsave(&inode->lock, &irq);
+    spin_lock(&inode->lock);
     rc = inode->ops->truncate(inode);
-    spin_unlock_irqrestore(&inode->lock, irq);
+    spin_unlock(&inode->lock);
     return rc;
 }
 
 int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
 {
-    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !buf || !done)
@@ -810,7 +877,7 @@ int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
      * for every process sharing this file object, and the filesystem sees
      * one operation at a time on this inode (its read hint is inode data).
      */
-    spin_lock_irqsave(&file->lock, &irq);
+    spin_lock(&file->lock);
     if (file->inode->type == VFS_DIR)
         rc = VFS_ERR_IS_DIR;
     else if (!(file->flags & VFS_O_RDONLY))
@@ -825,13 +892,12 @@ int vfs_read(vfs_file_t *file, void *buf, size_t len, size_t *done)
             file->pos += (uint32_t)*done;
         spin_unlock(&file->inode->lock);
     }
-    spin_unlock_irqrestore(&file->lock, irq);
+    spin_unlock(&file->lock);
     return rc;
 }
 
 int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
 {
-    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !buf || !done)
@@ -839,7 +905,7 @@ int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
 
     *done = 0;
 
-    spin_lock_irqsave(&file->lock, &irq);
+    spin_lock(&file->lock);
     if (file->inode->type == VFS_DIR)
         rc = VFS_ERR_IS_DIR;
     else if (!(file->flags & VFS_O_WRONLY))
@@ -858,19 +924,18 @@ int vfs_write(vfs_file_t *file, const void *buf, size_t len, size_t *done)
             file->pos += (uint32_t)*done;
         spin_unlock(&file->inode->lock);
     }
-    spin_unlock_irqrestore(&file->lock, irq);
+    spin_unlock(&file->lock);
     return rc;
 }
 
 int vfs_readdir(vfs_file_t *file, char *name, size_t cap, uint32_t *ino)
 {
-    uint32_t irq;
     int rc;
 
     if (!file || !file->inode || !name || !ino || cap == 0)
         return VFS_ERR_INVALID;
 
-    spin_lock_irqsave(&file->lock, &irq);
+    spin_lock(&file->lock);
     if (file->inode->type != VFS_DIR)
         rc = VFS_ERR_NOT_DIR;
     else if (!file->inode->ops || !file->inode->ops->readdir)
@@ -885,7 +950,7 @@ int vfs_readdir(vfs_file_t *file, char *name, size_t cap, uint32_t *ino)
         if (rc == VFS_OK)
             file->pos++;
     }
-    spin_unlock_irqrestore(&file->lock, irq);
+    spin_unlock(&file->lock);
     return rc;
 }
 
@@ -898,11 +963,10 @@ int vfs_close(vfs_file_t *file)
     {
         if (file->inode->sb)
         {
-            uint32_t irq;
-            spin_lock_irqsave(&file->inode->sb->lock, &irq);
+            spin_lock(&file->inode->sb->lock);
             if (file->inode->sb->open_files > 0)
                 file->inode->sb->open_files--;
-            spin_unlock_irqrestore(&file->inode->sb->lock, irq);
+            spin_unlock(&file->inode->sb->lock);
         }
         vfs_inode_dereference(file->inode);
     }
@@ -912,14 +976,13 @@ int vfs_close(vfs_file_t *file)
 
 int vfs_stat(vfs_inode_t *inode, vfs_stat_t *out)
 {
-    uint32_t irq;
     int rc;
 
     if (!inode || !out)
         return VFS_ERR_INVALID;
 
     /* size is mutable; the read is serialized with writes. */
-    spin_lock_irqsave(&inode->lock, &irq);
+    spin_lock(&inode->lock);
     if (inode->ops && inode->ops->stat)
         rc = inode->ops->stat(inode, out);
     else
@@ -931,6 +994,6 @@ int vfs_stat(vfs_inode_t *inode, vfs_stat_t *out)
         out->nlink = inode->nlink;
         rc = VFS_OK;
     }
-    spin_unlock_irqrestore(&inode->lock, irq);
+    spin_unlock(&inode->lock);
     return rc;
 }

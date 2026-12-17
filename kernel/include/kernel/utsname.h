@@ -42,6 +42,8 @@ struct mupix_utsname
 /* The architecture name, from the compiler's predefined macros. */
 #if defined(__riscv) && (__riscv_xlen == 64)
 #define MUPIX_UNAME_MACHINE "riscv64"
+#elif defined(__x86_64__)
+#define MUPIX_UNAME_MACHINE "x86_64"
 #elif defined(__i386__)
 #define MUPIX_UNAME_MACHINE "i386"
 #else

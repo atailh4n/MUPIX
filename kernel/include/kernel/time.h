@@ -138,12 +138,13 @@ int64_t arch_time_rtc_epoch(void);
 uint64_t arch_time_counter(void);
 
 /*
- * time_note_tick_counter - anchor the monotonic sub-tick fraction
+ * time_tick_advance - publish a new global tick count and counter anchor
  *
- * Called by the arch timer handler on every tick, exactly where the tick
- * count advances, so the fraction is measured from the tick boundary.
+ * Called ONLY by CPU 0's timer handler inside sched_tick() when the global
+ * tick count increments.  Updates (ticks, counter_base) atomically under a
+ * seqlock so time_monotonic_ns() never observes a torn pair or steps back.
  */
-void time_note_tick_counter(void);
+void time_tick_advance(uint64_t new_ticks);
 uint64_t arch_time_counter_hz(void);
 
 #endif /* KERNEL_TIME_H */

@@ -247,10 +247,12 @@ typedef struct vfs_super {
     struct vfs_super *next;
     char mount_path[VFS_PATH_MAX];
     uint32_t open_files;
+    uint32_t live_inodes; /* atomic: number of live inodes belonging to sb */
     /*
      * Filesystem-wide mutable state: @open_files here, and for FAT32 all
      * allocation/FAT/FSInfo/dirty-bit updates (every on-disk mutation).
-     * Pure reads never take it.
+     * Never taken from IRQ context, so plain spin_lock() is safe and
+     * keeps hardware interrupts enabled during slow block I/O.
      */
     spinlock_t lock;
 } vfs_super_t;
@@ -409,6 +411,21 @@ int vfs_stat(vfs_inode_t *inode, vfs_stat_t *out);
 
 /** vfs_inode_reference - Add one reference to @inode. */
 void vfs_inode_reference(vfs_inode_t *inode);
+
+/**
+ * vfs_inode_try_reference - Increment @inode->refcount only if non-zero.
+ *
+ * Returns 1 if a reference was acquired, 0 if @inode is already dying.
+ */
+int vfs_inode_try_reference(vfs_inode_t *inode);
+
+/**
+ * vfs_super_inode_added - Record that a newly allocated inode belongs to @sb.
+ *
+ * Paired automatically with the decrement in vfs_inode_dereference() when
+ * refcount reaches zero, preventing vfs_umount() while non-root inodes exist.
+ */
+void vfs_super_inode_added(vfs_super_t *sb);
 
 /**
  * vfs_inode_dereference - Drop one reference

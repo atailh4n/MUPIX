@@ -74,13 +74,18 @@ static void display_destroy(object_header_t *object)
     }
 }
 
-/* Resolve @fd to a display object, requiring @access on the handle. */
+/* Resolve @fd to a REFERENCED display object, requiring @access on the handle. */
 static object_header_t *display_from_fd(int fd, uint32_t access)
 {
     object_header_t *object = fd_get_object(fd, access);
 
-    if (!object || object->type != &display_object_type)
+    if (!object)
         return NULL;
+    if (object->type != &display_object_type)
+    {
+        object_dereference(object);
+        return NULL;
+    }
 
     return object;
 }
@@ -173,19 +178,25 @@ int display_info(int fd, struct mupix_display_info *out)
     object_header_t *object = display_from_fd(fd, OBJECT_ACCESS_READ);
     struct mupix_display_info info;
     display_body_t *display;
+    int rc;
 
     if (!object)
         return -EINVAL;
     if (!out)
+    {
+        object_dereference(object);
         return -EFAULT;
+    }
 
     display = object_body(object);
     info.width = display->width;
     info.height = display->height;
     info.pitch = display->pitch;
     info.bpp = display->bpp;
+    object_dereference(object);
 
-    return copy_to_user(out, &info, sizeof(info)) < 0 ? -EFAULT : 0;
+    rc = copy_to_user(out, &info, sizeof(info));
+    return rc < 0 ? -EFAULT : 0;
 }
 
 int display_map(int fd, uintptr_t vaddr, int writable)
@@ -203,17 +214,17 @@ int display_map(int fd, uintptr_t vaddr, int writable)
 
     display = object_body(object);
     if (!display || !display->shm)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
-    /*
-     * Reuse the shm mapping machinery: the mapping is a VMA_KIND_SHM node
-     * holding a reference to the adopted object, so unmap and reap handle
-     * it exactly like any other shared mapping.  Framebuffer memory is
-     * mapped uncached on i386, where the kernel maps it through MMIO.
-     */
     flags = (writable ? SHM_MAP_WRITABLE : 0) | SHM_MAP_UNCACHED;
     if (shm_map_object(display->shm, vaddr, flags) < 0)
+    {
+        object_dereference(object);
         return -EINVAL;
+    }
 
     spin_lock_irqsave(&display->lock, &irq);
     if (!display->console_detached)
@@ -222,6 +233,7 @@ int display_map(int fd, uintptr_t vaddr, int writable)
         detach = 1;
     }
     spin_unlock_irqrestore(&display->lock, irq);
+    object_dereference(object);
 
     /* User space owns the pixels from here on. */
     if (detach)
@@ -241,10 +253,6 @@ int display_flush(int fd, int x, int y, int w, int h)
 
     display = object_body(object);
 
-    /*
-     * Clamp a possibly negative / oversized rectangle to the screen.  The
-     * arithmetic is 64-bit so no user-supplied int can overflow it.
-     */
     x0 = x;
     y0 = y;
     w0 = w;
@@ -261,15 +269,22 @@ int display_flush(int fd, int x, int y, int w, int h)
         y0 = 0;
     }
     if (w0 <= 0 || h0 <= 0)
+    {
+        object_dereference(object);
         return 0;
+    }
 
     if (x0 >= display->width || y0 >= display->height)
+    {
+        object_dereference(object);
         return 0;
+    }
     if (w0 > (int64_t)display->width - x0)
         w0 = (int64_t)display->width - x0;
     if (h0 > (int64_t)display->height - y0)
         h0 = (int64_t)display->height - y0;
 
+    object_dereference(object);
     arch_fb_flush((uint32_t)x0, (uint32_t)y0, (uint32_t)w0, (uint32_t)h0);
     return 0;
 }
@@ -277,22 +292,23 @@ int display_flush(int fd, int x, int y, int w, int h)
 int display_read_input(int fd, char *buf, int len)
 {
     object_header_t *object = display_from_fd(fd, OBJECT_ACCESS_READ);
+    char ch = 0;
     size_t done = 0;
     int rc;
 
     if (!object)
         return -EINVAL;
+    object_dereference(object);
+
     if (!buf || len <= 0)
         return -EINVAL;
 
-    /* Only the byte that is actually written has to be writable. */
-    if (!paging_user_range_ok((uintptr_t)buf, 1, true))
-        return -EFAULT;
-
-    /* The console read path owns the blocking and the user store. */
-    rc = console_input_read(buf, 1, &done);
+    /* Read into a kernel bounce byte, then fault-safely copy to user. */
+    rc = console_input_read(&ch, 1, &done);
     if (rc < 0)
         return rc;
+    if (done > 0 && copy_to_user(buf, &ch, 1) < 0)
+        return -EFAULT;
 
     return (int)done;
 }

@@ -11,6 +11,7 @@
 #include <arch/spinlock.h>
 #include <arch/tls.h>
 
+#include <arch/paging.h>
 #include <kernel/errno.h>
 #include <kernel/process.h>
 #include <kernel/sched.h>
@@ -164,9 +165,33 @@ uint16_t arch_tls_selector(const sched_task_t *t)
     return USER_DATA_SELECTOR;
 }
 
+/* Return true if @sel is safe to load into a ring-3 data segment register. */
+static int selector_is_valid_user_data(const process_t *p, uint32_t sel)
+{
+    const uint16_t s = (uint16_t)(sel & 0xFFFFu);
+
+    if (s == 0 || s == USER_DATA_SELECTOR)
+        return 1;
+
+    /* Must be RPL 3 and TI = 1 (LDT). */
+    if ((s & 7u) != 7u)
+        return 0;
+
+    const int idx = (int)(s >> 3);
+    if (idx < 2 || idx >= LDT_ENTRY_COUNT)
+        return 0;
+
+    /* Require Present (0x80), DPL=3 (0x60), S=1 (0x10), and data segment (bit 3 == 0). */
+    const uint8_t acc = p->ldt[idx].access;
+    if ((acc & 0xF8u) != 0xF0u)
+        return 0;
+
+    return 1;
+}
+
 void arch_user_return_gs(struct regs *r)
 {
-    /* Kernel-mode frames keep the %gs they entered with. */
+    /* Kernel-mode frames keep the selectors they entered with. */
     if (!r || (r->cs & 3) != 3)
         return;
 
@@ -174,8 +199,24 @@ void arch_user_return_gs(struct regs *r)
     if (!t || !t->proc)
         return;
 
-    arch_ldt_activate(t->proc);
-    r->gs = arch_tls_selector(t);
+    process_t *p = t->proc;
+    uint32_t flags;
+
+    arch_ldt_activate(p);
+
+    spin_lock_irqsave(&p->ldt_lock, &flags);
+    uint16_t gs_sel = arch_tls_selector(t);
+    if (!selector_is_valid_user_data(p, gs_sel))
+        gs_sel = USER_DATA_SELECTOR;
+    r->gs = gs_sel;
+
+    if (!selector_is_valid_user_data(p, r->ds))
+        r->ds = USER_DATA_SELECTOR;
+    if (!selector_is_valid_user_data(p, r->es))
+        r->es = USER_DATA_SELECTOR;
+    if (!selector_is_valid_user_data(p, r->fs))
+        r->fs = USER_DATA_SELECTOR;
+    spin_unlock_irqrestore(&p->ldt_lock, flags);
 }
 
 /* ------------------------------------------------------------------ */
@@ -272,6 +313,17 @@ static void ldt_decode_user(struct user_desc *info, const struct gdt_entry *e)
     info->useable = (e->granularity >> 4) & 1;
 }
 
+/* Validate that a non-empty user_desc produces a safe, present ring-3 data segment. */
+static int ldt_desc_valid_for_tls(const struct user_desc *info)
+{
+    if (info->seg_not_present)
+        return 0;
+    /* contents: 0 = data, 1 = expand-down data; 2/3 = code (reject for %gs). */
+    if (info->contents >= 2)
+        return 0;
+    return 1;
+}
+
 int arch_set_thread_area(uintptr_t u_info)
 {
     struct user_desc info;
@@ -280,12 +332,22 @@ int arch_set_thread_area(uintptr_t u_info)
     uint32_t flags;
     int idx;
     int cur;
+    struct gdt_entry old_desc;
+    uint16_t old_sel;
+    uint32_t old_ref_idx;
+    uint32_t old_ref_cur = 0;
 
     if (!t || !t->proc)
         return -ESRCH;
     p = t->proc;
 
     if (copy_from_user(&info, (const void *)u_info, sizeof(info)) < 0)
+        return -EFAULT;
+
+    if (!ldt_desc_empty(&info) && !ldt_desc_valid_for_tls(&info))
+        return -EINVAL;
+
+    if (!paging_user_range_ok((uint32_t)u_info, sizeof(info), true))
         return -EFAULT;
 
     spin_lock_irqsave(&p->ldt_lock, &flags);
@@ -295,10 +357,6 @@ int arch_set_thread_area(uintptr_t u_info)
 
     if (idx == -1)
     {
-        /*
-         * Allocate: a thread keeps its own entry across calls, otherwise
-         * take the first free one (Linux's get_free_idx()).
-         */
         idx = (cur >= 0) ? cur : tls_first_free(p);
         if (idx < 0)
         {
@@ -313,17 +371,18 @@ int arch_set_thread_area(uintptr_t u_info)
     }
     else if (p->ldt_tls_refs[idx - LDT_TLS_FIRST] != 0 && idx != cur)
     {
-        /* Somebody else's entry: never overwrite another thread's TLS. */
         spin_unlock_irqrestore(&p->ldt_lock, flags);
         return -EINVAL;
     }
 
+    old_desc = p->ldt[idx];
+    old_sel = t->tls_selector;
+    old_ref_idx = p->ldt_tls_refs[idx - LDT_TLS_FIRST];
+    if (cur >= 0)
+        old_ref_cur = p->ldt_tls_refs[cur - LDT_TLS_FIRST];
+
     if (ldt_desc_empty(&info))
     {
-        /*
-         * Linux clears the descriptor for an all-zero user_desc.  If it
-         * was this thread's entry, drop the reference too.
-         */
         if (idx == cur)
         {
             tls_release_locked(p, cur);
@@ -336,7 +395,6 @@ int arch_set_thread_area(uintptr_t u_info)
     }
     else
     {
-        /* Moving to another slot drops the old reference. */
         if (cur >= 0 && cur != idx)
             tls_release_locked(p, cur);
 
@@ -347,15 +405,24 @@ int arch_set_thread_area(uintptr_t u_info)
         t->tls_selector = (uint16_t)LDT_SELECTOR(idx);
     }
 
-    /* A changed LDT invalidates every CPU's cached descriptor. */
     p->ldt_generation = ldt_new_generation();
 
     spin_unlock_irqrestore(&p->ldt_lock, flags);
 
-    /* Linux writes the chosen entry number back to the caller. */
     info.entry_number = (unsigned int)idx;
     if (copy_to_user((void *)u_info, &info, sizeof(info)) < 0)
+    {
+        /* Roll back on user copy fault. */
+        spin_lock_irqsave(&p->ldt_lock, &flags);
+        p->ldt[idx] = old_desc;
+        p->ldt_tls_refs[idx - LDT_TLS_FIRST] = old_ref_idx;
+        if (cur >= 0 && cur != idx)
+            p->ldt_tls_refs[cur - LDT_TLS_FIRST] = old_ref_cur;
+        t->tls_selector = old_sel;
+        p->ldt_generation = ldt_new_generation();
+        spin_unlock_irqrestore(&p->ldt_lock, flags);
         return -EFAULT;
+    }
 
     return 0;
 }
@@ -429,6 +496,9 @@ int arch_clone_tls(sched_task_t *child, sched_task_t *parent, uintptr_t tls)
     /* musl passes a pointer to a user_desc (the i386 clone ABI). */
     if (copy_from_user(&info, (const void *)tls, sizeof(info)) < 0)
         return -EFAULT;
+
+    if (ldt_desc_empty(&info) || !ldt_desc_valid_for_tls(&info))
+        return -EINVAL;
 
     spin_lock_irqsave(&p->ldt_lock, &flags);
     idx = tls_first_free(p);

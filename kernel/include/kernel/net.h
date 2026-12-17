@@ -204,6 +204,9 @@ int ethernet_send(netdev_t *dev, const uint8_t dst[NET_MAC_LEN],
 /* Frame dispatcher (called by net_receive). */
 void ethernet_receive(netdev_t *dev, const uint8_t *frame, size_t len);
 
+/* Non-zero while executing inside net_receive() (prevents RX->ARP->poll recursion). */
+int net_in_rx(void);
+
 /* ------------------------------------------------------------------ */
 /* ARP                                                                 */
 /* ------------------------------------------------------------------ */

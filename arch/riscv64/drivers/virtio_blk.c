@@ -115,10 +115,10 @@ static int virtio_blk_rw(block_device_t *block, uint64_t lba, uint32_t count,
     virtio_blk_dev_t *dev = block->driver_data;
     virtio_queue_t *q = &dev->vdev.queue;
     uint8_t *data = buf;
-    uint32_t irq;
     int rc = 0;
 
-    spin_lock_irqsave(&dev->lock, &irq);
+    /* Never invoked from an IRQ handler: keep timer IRQs alive while polling. */
+    spin_lock(&dev->lock);
 
     while (count > 0)
     {
@@ -171,7 +171,7 @@ static int virtio_blk_rw(block_device_t *block, uint64_t lba, uint32_t count,
         count -= chunk;
     }
 
-    spin_unlock_irqrestore(&dev->lock, irq);
+    spin_unlock(&dev->lock);
     return rc;
 }
 

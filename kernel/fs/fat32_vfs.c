@@ -36,8 +36,17 @@
 #define FAT32_VFS_FILE_MODE 0644u
 #define FAT32_VFS_RO_MODE   0444u
 
+typedef struct fat32_vfs_inode_data fat32_vfs_inode_data_t;
+
+/* Per-superblock private state: volume + live non-root inode cache. */
+typedef struct fat32_vfs_sb {
+    fat32_volume_t volume;
+    fat32_vfs_inode_data_t *inodes;
+} fat32_vfs_sb_t;
+
 /* Per-inode private state. */
-typedef struct fat32_vfs_inode_data {
+struct fat32_vfs_inode_data {
+    vfs_inode_t *inode;
     fat32_volume_t *volume;
     uint32_t first_cluster;
     uint32_t size;
@@ -52,6 +61,11 @@ typedef struct fat32_vfs_inode_data {
     uint32_t dir_cluster;
     uint32_t entry_offset;
     bool entry_valid;
+
+    /* Per-superblock open-inode cache linkage (protected by sb->lock). */
+    fat32_vfs_inode_data_t *next;
+    fat32_vfs_inode_data_t *prev;
+    bool cached;
 
     /*
      * Sequential-read hint: the cluster that contains last_pos.  It is
@@ -78,7 +92,7 @@ typedef struct fat32_vfs_inode_data {
      */
     fat32_file_t wfile;
     bool wfile_valid;
-} fat32_vfs_inode_data_t;
+};
 
 /* Map the FAT32 status codes onto the VFS vocabulary. */
 static int fat32_vfs_status(int rc)
@@ -116,6 +130,52 @@ static int fat32_vfs_status(int rc)
     }
 }
 
+/* Caller holds sb->lock.  Returns a REFERENCED cached inode, or NULL. */
+static vfs_inode_t *fat32_cache_find_locked(fat32_vfs_sb_t *fsb,
+                                            uint32_t dir_cluster,
+                                            uint32_t entry_offset)
+{
+    for (fat32_vfs_inode_data_t *d = fsb->inodes; d; d = d->next)
+    {
+        if (d->entry_valid && d->dir_cluster == dir_cluster &&
+            d->entry_offset == entry_offset)
+        {
+            if (vfs_inode_try_reference(d->inode))
+                return d->inode;
+        }
+    }
+    return NULL;
+}
+
+/* Caller holds sb->lock. */
+static void fat32_cache_insert_locked(fat32_vfs_sb_t *fsb,
+                                      fat32_vfs_inode_data_t *data)
+{
+    data->prev = NULL;
+    data->next = fsb->inodes;
+    if (fsb->inodes)
+        fsb->inodes->prev = data;
+    fsb->inodes = data;
+    data->cached = true;
+}
+
+/* Caller holds sb->lock. */
+static void fat32_cache_remove_locked(fat32_vfs_sb_t *fsb,
+                                      fat32_vfs_inode_data_t *data)
+{
+    if (!data->cached)
+        return;
+    if (data->prev)
+        data->prev->next = data->next;
+    else
+        fsb->inodes = data->next;
+    if (data->next)
+        data->next->prev = data->prev;
+    data->next = NULL;
+    data->prev = NULL;
+    data->cached = false;
+}
+
 /*
  * Build an inode from a directory entry.  @has_entry is false only for the
  * mount root, which has no short entry of its own.
@@ -124,6 +184,7 @@ static vfs_inode_t *fat32_vfs_make_inode(vfs_super_t *sb,
                                         const fat32_dir_entry_t *entry,
                                         bool has_entry, uint32_t ino)
 {
+    fat32_vfs_sb_t *fsb = sb->data;
     vfs_inode_t *inode;
     fat32_vfs_inode_data_t *data;
 
@@ -138,7 +199,8 @@ static vfs_inode_t *fat32_vfs_make_inode(vfs_super_t *sb,
 
     memset(inode, 0, sizeof(*inode));
     memset(data, 0, sizeof(*data));
-    data->volume = sb->data;
+    data->inode = inode;
+    data->volume = &fsb->volume;
     data->first_cluster = entry->first_cluster;
     data->size = entry->size;
     data->attributes = entry->attributes;
@@ -163,6 +225,7 @@ static vfs_inode_t *fat32_vfs_make_inode(vfs_super_t *sb,
     inode->sb = sb;
     inode->ops = NULL; /* set by the caller */
     inode->data = data;
+    vfs_super_inode_added(sb);
     return inode;
 }
 
@@ -186,9 +249,11 @@ static int fat32_vfs_entry(const vfs_inode_t *inode, fat32_dir_entry_t *entry)
 static int fat32_vfs_lookup(vfs_inode_t *dir, const char *name,
                             vfs_inode_t **out)
 {
+    fat32_vfs_sb_t *fsb;
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
     vfs_inode_t *inode;
+    vfs_inode_t *cached;
     int rc;
 
     if (!dir || !name || !out)
@@ -197,18 +262,46 @@ static int fat32_vfs_lookup(vfs_inode_t *dir, const char *name,
         return VFS_ERR_NOT_DIR;
 
     dd = dir->data;
-    if (!dd || !dd->volume)
+    fsb = dir->sb ? dir->sb->data : NULL;
+    if (!dd || !dd->volume || !fsb)
         return VFS_ERR_INVALID;
 
+    spin_lock(&dir->sb->lock);
     rc = fat32_lookup_in(dd->volume, dd->first_cluster, name, &entry);
     if (rc != FAT32_OK)
+    {
+        spin_unlock(&dir->sb->lock);
         return fat32_vfs_status(rc);
+    }
+
+    cached = fat32_cache_find_locked(fsb, entry.dir_cluster,
+                                     entry.entry_offset);
+    if (cached)
+    {
+        spin_unlock(&dir->sb->lock);
+        *out = cached;
+        return VFS_OK;
+    }
+    spin_unlock(&dir->sb->lock);
 
     inode = fat32_vfs_make_inode(dir->sb, &entry, true, entry.first_cluster);
     if (!inode)
         return VFS_ERR_NO_MEMORY;
-
     inode->ops = dir->ops;
+
+    spin_lock(&dir->sb->lock);
+    cached = fat32_cache_find_locked(fsb, entry.dir_cluster,
+                                     entry.entry_offset);
+    if (cached)
+    {
+        spin_unlock(&dir->sb->lock);
+        vfs_inode_dereference(inode);
+        *out = cached;
+        return VFS_OK;
+    }
+    fat32_cache_insert_locked(fsb, inode->data);
+    spin_unlock(&dir->sb->lock);
+
     *out = inode;
     return VFS_OK;
 }
@@ -333,7 +426,6 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
     fat32_vfs_inode_data_t *data;
     fat32_dir_entry_t entry;
     fat32_file_t file;
-    uint32_t irq;
     int rc;
 
     if (!inode || !buf || !done)
@@ -357,7 +449,7 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
      * concurrent unlink/truncate of the same name.  The inode lock (held
      * by the VFS above us) already serializes operations on this inode.
      */
-    spin_lock_irqsave(&inode->sb->lock, &irq);
+    spin_lock(&inode->sb->lock);
 
     if (data->wfile_valid && data->wfile.pos == pos &&
         data->wfile.size == data->size &&
@@ -372,7 +464,7 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
         rc = fat32_open_entry(data->volume, &entry, &file);
         if (rc != FAT32_OK)
         {
-            spin_unlock_irqrestore(&inode->sb->lock, irq);
+            spin_unlock(&inode->sb->lock);
             return fat32_vfs_status(rc);
         }
         file.pos = pos;
@@ -385,7 +477,7 @@ static int fat32_vfs_write(vfs_inode_t *inode, const void *buf, size_t len,
      * on disk (never the requested length).
      */
     rc = fat32_write(&file, buf, len, done);
-    spin_unlock_irqrestore(&inode->sb->lock, irq);
+    spin_unlock(&inode->sb->lock);
 
     data->first_cluster = file.first_cluster;
     data->size = file.size;
@@ -410,7 +502,6 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
 {
     fat32_vfs_inode_data_t *data;
     fat32_dir_entry_t entry;
-    uint32_t irq;
     int rc;
 
     if (!inode)
@@ -426,9 +517,9 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
     if (rc != VFS_OK)
         return rc;
 
-    spin_lock_irqsave(&inode->sb->lock, &irq);
+    spin_lock(&inode->sb->lock);
     rc = fat32_truncate(data->volume, &entry);
-    spin_unlock_irqrestore(&inode->sb->lock, irq);
+    spin_unlock(&inode->sb->lock);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -443,10 +534,10 @@ static int fat32_vfs_truncate(vfs_inode_t *inode)
 static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
                             uint32_t mode, vfs_inode_t **out)
 {
+    fat32_vfs_sb_t *fsb;
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
     vfs_inode_t *inode;
-    uint32_t irq;
     int rc;
 
     (void)mode; /* FAT32 has no permission bits */
@@ -456,14 +547,15 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
         return VFS_ERR_NOT_DIR;
 
     dd = dir->data;
-    if (!dd || !dd->volume)
+    fsb = dir->sb ? dir->sb->data : NULL;
+    if (!dd || !dd->volume || !fsb)
         return VFS_ERR_INVALID;
 
     /* Directory mutation: one writer on this volume at a time. */
-    spin_lock_irqsave(&dir->sb->lock, &irq);
+    spin_lock(&dir->sb->lock);
     rc = fat32_create(dd->volume, dd->first_cluster, name,
                       FAT32_ATTR_ARCHIVE, &entry);
-    spin_unlock_irqrestore(&dir->sb->lock, irq);
+    spin_unlock(&dir->sb->lock);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -471,13 +563,17 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
     if (!inode)
     {
         /* Roll back the on-disk entry so a failed open leaves no file. */
-        spin_lock_irqsave(&dir->sb->lock, &irq);
+        spin_lock(&dir->sb->lock);
         fat32_unlink(dd->volume, dd->first_cluster, name);
-        spin_unlock_irqrestore(&dir->sb->lock, irq);
+        spin_unlock(&dir->sb->lock);
         return VFS_ERR_NO_MEMORY;
     }
 
     inode->ops = dir->ops;
+    spin_lock(&dir->sb->lock);
+    fat32_cache_insert_locked(fsb, inode->data);
+    spin_unlock(&dir->sb->lock);
+
     *out = inode;
     return VFS_OK;
 }
@@ -485,10 +581,10 @@ static int fat32_vfs_create(vfs_inode_t *dir, const char *name,
 static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
                            uint32_t mode, vfs_inode_t **out)
 {
+    fat32_vfs_sb_t *fsb;
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
     vfs_inode_t *inode;
-    uint32_t irq;
     int rc;
 
     (void)mode; /* FAT32 has no permission bits */
@@ -498,12 +594,13 @@ static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
         return VFS_ERR_NOT_DIR;
 
     dd = dir->data;
-    if (!dd || !dd->volume)
+    fsb = dir->sb ? dir->sb->data : NULL;
+    if (!dd || !dd->volume || !fsb)
         return VFS_ERR_INVALID;
 
-    spin_lock_irqsave(&dir->sb->lock, &irq);
+    spin_lock(&dir->sb->lock);
     rc = fat32_mkdir(dd->volume, dd->first_cluster, name, &entry);
-    spin_unlock_irqrestore(&dir->sb->lock, irq);
+    spin_unlock(&dir->sb->lock);
     if (rc != FAT32_OK)
         return fat32_vfs_status(rc);
 
@@ -512,6 +609,10 @@ static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
         return VFS_ERR_NO_MEMORY;
 
     inode->ops = dir->ops;
+    spin_lock(&dir->sb->lock);
+    fat32_cache_insert_locked(fsb, inode->data);
+    spin_unlock(&dir->sb->lock);
+
     *out = inode;
     return VFS_OK;
 }
@@ -519,13 +620,14 @@ static int fat32_vfs_mkdir(vfs_inode_t *dir, const char *name,
 /*
  * unlink removes files only.  There is no rmdir or recursive delete in
  * this phase, so a directory is rejected with VFS_ERR_INVALID (the FAT32
- * core itself would return FAT32_ERR_IS_DIR).
+ * core itself would return FAT32_ERR_IS_DIR).  Refuse to unlink a file
+ * that is currently open so clusters are never freed under active handles.
  */
 static int fat32_vfs_unlink(vfs_inode_t *dir, const char *name)
 {
+    fat32_vfs_sb_t *fsb;
     fat32_vfs_inode_data_t *dd;
     fat32_dir_entry_t entry;
-    uint32_t irq;
     int rc;
 
     if (!dir || !name)
@@ -534,19 +636,36 @@ static int fat32_vfs_unlink(vfs_inode_t *dir, const char *name)
         return VFS_ERR_NOT_DIR;
 
     dd = dir->data;
-    if (!dd || !dd->volume)
+    fsb = dir->sb ? dir->sb->data : NULL;
+    if (!dd || !dd->volume || !fsb)
         return VFS_ERR_INVALID;
 
-    /* Name lookup is a pure read; only the removal mutates the volume. */
+    spin_lock(&dir->sb->lock);
     rc = fat32_lookup_in(dd->volume, dd->first_cluster, name, &entry);
     if (rc != FAT32_OK)
+    {
+        spin_unlock(&dir->sb->lock);
         return fat32_vfs_status(rc);
+    }
     if (entry.attributes & FAT32_ATTR_DIRECTORY)
+    {
+        spin_unlock(&dir->sb->lock);
         return VFS_ERR_INVALID;
+    }
 
-    spin_lock_irqsave(&dir->sb->lock, &irq);
+    for (fat32_vfs_inode_data_t *d = fsb->inodes; d; d = d->next)
+    {
+        if (d->entry_valid && d->dir_cluster == entry.dir_cluster &&
+            d->entry_offset == entry.entry_offset &&
+            __atomic_load_n(&d->inode->refcount, __ATOMIC_ACQUIRE) > 0)
+        {
+            spin_unlock(&dir->sb->lock);
+            return VFS_ERR_BUSY;
+        }
+    }
+
     rc = fat32_unlink(dd->volume, dd->first_cluster, name);
-    spin_unlock_irqrestore(&dir->sb->lock, irq);
+    spin_unlock(&dir->sb->lock);
     return fat32_vfs_status(rc);
 }
 
@@ -577,8 +696,20 @@ static const vfs_inode_ops_t fat32_vfs_inode_ops = {
 
 static void fat32_vfs_destroy_inode(vfs_inode_t *inode)
 {
-    if (inode)
-        kfree(inode->data); /* the VFS frees the inode struct itself */
+    if (!inode)
+        return;
+
+    fat32_vfs_inode_data_t *data = inode->data;
+    if (data)
+    {
+        if (data->cached && inode->sb && inode->sb->data)
+        {
+            spin_lock(&inode->sb->lock);
+            fat32_cache_remove_locked(inode->sb->data, data);
+            spin_unlock(&inode->sb->lock);
+        }
+        kfree(data); /* the VFS frees the inode struct itself */
+    }
 }
 
 static void fat32_vfs_destroy_super(vfs_super_t *sb)
@@ -594,7 +725,7 @@ static const vfs_super_ops_t fat32_vfs_super_ops = {
 
 static int fat32_vfs_mount(vfs_super_t *sb, block_device_t *dev)
 {
-    fat32_volume_t *volume;
+    fat32_vfs_sb_t *fsb;
     fat32_dir_entry_t root_entry;
     vfs_inode_t *root;
     int rc;
@@ -602,32 +733,33 @@ static int fat32_vfs_mount(vfs_super_t *sb, block_device_t *dev)
     if (!sb || !dev)
         return VFS_ERR_INVALID;
 
-    volume = kmalloc(sizeof(*volume));
-    if (!volume)
+    fsb = kmalloc(sizeof(*fsb));
+    if (!fsb)
         return VFS_ERR_NO_MEMORY;
+    memset(fsb, 0, sizeof(*fsb));
 
-    rc = fat32_mount(volume, dev);
+    rc = fat32_mount(&fsb->volume, dev);
     if (rc != FAT32_OK)
     {
-        kfree(volume);
+        kfree(fsb);
         return fat32_vfs_status(rc);
     }
 
     /* The root inode borrows the volume from the superblock. */
-    sb->data = volume;
+    sb->data = fsb;
 
     memset(&root_entry, 0, sizeof(root_entry));
     root_entry.attributes = FAT32_ATTR_DIRECTORY;
-    root_entry.first_cluster = volume->root_cluster;
-    root_entry.dir_cluster = volume->root_cluster;
+    root_entry.first_cluster = fsb->volume.root_cluster;
+    root_entry.dir_cluster = fsb->volume.root_cluster;
     root_entry.entry_offset = 0;
 
     root = fat32_vfs_make_inode(sb, &root_entry, false,
-                                volume->root_cluster);
+                                fsb->volume.root_cluster);
     if (!root)
     {
         sb->data = NULL;
-        kfree(volume);
+        kfree(fsb);
         return VFS_ERR_NO_MEMORY;
     }
     root->ops = &fat32_vfs_inode_ops;

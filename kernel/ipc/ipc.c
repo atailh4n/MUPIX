@@ -8,11 +8,11 @@
 #include <kernel/fd.h>
 #include <kernel/object.h>
 #include <kernel/sched.h>
+#include <kernel/syscall.h>
 #include <kernel/task.h>
 
 #include <arch/paging.h>
 #include <arch/spinlock.h>
-#include <arch/user.h>
 #include <string.h>
 
 /*
@@ -114,8 +114,13 @@ int ipc_endpoint_create(void)
     if (!current)
         return -1;
 
+    /*
+     * Owner-only by default: a root-owned service published under /services
+     * cannot be opened by an unprivileged UID to impersonate the server or
+     * siphon DMA capabilities.
+     */
     security.owner_id = current->proc->uid;
-    security.mode = OBJECT_ACCESS_ALL;
+    security.mode = 0;
 
     object = object_create(&endpoint_type_desc, sizeof(endpoint_body_t),
                            &security);
@@ -139,36 +144,23 @@ int ipc_endpoint_create(void)
     return fd;
 }
 
-/* Resolve @fd to an endpoint object, requiring @access on the handle. */
+/*
+ * Resolve @fd to a REFERENCED endpoint object, requiring @access on the
+ * handle.  Caller must object_dereference() the returned object.
+ */
 static object_header_t *endpoint_object_from_fd(int fd, uint32_t access)
 {
     object_header_t *object = fd_get_object(fd, access);
 
-    if (!object || object->type != &endpoint_type_desc)
+    if (!object)
         return NULL;
+    if (object->type != &endpoint_type_desc)
+    {
+        object_dereference(object);
+        return NULL;
+    }
 
     return object;
-}
-
-/* Copy a staged message to the receiver's validated user buffer. */
-static void ipc_copy_words_out(const uintptr_t words[4], uintptr_t *user_buf)
-{
-    const uintptr_t old = arch_user_access_begin();
-
-    for (int i = 0; i < 4; i++)
-        user_buf[i] = words[i];
-
-    arch_user_access_end(old);
-}
-
-/* Store the transferred handle in the receiver's validated user int. */
-static void ipc_copy_cap_out(int *cap_out, int value)
-{
-    const uintptr_t old = arch_user_access_begin();
-
-    *cap_out = value;
-
-    arch_user_access_end(old);
 }
 
 int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
@@ -180,9 +172,13 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     sched_task_t *receiver;
     uint32_t flags;
     int cap_handle;
+    int status;
 
     if (!ep || !self)
+    {
+        object_dereference(ep_obj);
         return -1;
+    }
 
     spin_lock_irqsave(&ep->lock, &flags);
 
@@ -200,6 +196,7 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
              */
             sched_wq_append(&ep->receivers, receiver);
             spin_unlock_irqrestore(&ep->lock, flags);
+            object_dereference(ep_obj);
             return -1;
         }
 
@@ -211,6 +208,7 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
         receiver->ipc_call = 0;
         sched_wake(receiver, 0);
         spin_unlock_irqrestore(&ep->lock, flags);
+        object_dereference(ep_obj);
         return 0; /* handed off: the receiver may not have copied it yet */
     }
 
@@ -225,7 +223,9 @@ int ipc_send(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     sched_block_prepare(&ep->senders);
     spin_unlock_irqrestore(&ep->lock, flags);
 
-    return sched_block_finish();
+    status = sched_block_finish();
+    object_dereference(ep_obj);
+    return status;
 }
 
 /*
@@ -257,7 +257,10 @@ static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
     ep_obj = endpoint_object_from_fd(fd, OBJECT_ACCESS_READ);
     ep = ep_obj ? object_body(ep_obj) : NULL;
     if (!ep)
+    {
+        object_dereference(ep_obj);
         return -1;
+    }
 
     spin_lock_irqsave(&ep->lock, &flags);
 
@@ -287,6 +290,7 @@ static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
              * reply queue alive until we answer.
              */
             self->ipc_reply_to = sender;
+            self->ipc_reply_tid = sender->pid;
             self->ipc_reply_object = ep_obj;
             object_reference(ep_obj);
             sched_wq_append(&ep->reply_waiters, sender);
@@ -301,6 +305,7 @@ static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
         for (int i = 0; i < 4; i++)
             msg[i] = self->ipc_msg[i];
         *cap_out = self->ipc_cap_handle;
+        object_dereference(ep_obj);
         return 0;
     }
 
@@ -319,6 +324,7 @@ static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
     cap_out = self->ipc_cap_out;
     self->ipc_user_buf = NULL;
     self->ipc_cap_out = NULL;
+    object_dereference(ep_obj);
 
     if (status < 0)
         return -1;
@@ -332,7 +338,7 @@ static int ipc_recv_words(int fd, uintptr_t msg[4], int *cap_out)
 int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
 {
     uintptr_t msg[4];
-    int cap;
+    int cap = -1;
 
     if (!user_buf || !cap_out)
         return -1;
@@ -346,8 +352,18 @@ int ipc_recv(int fd, uintptr_t *user_buf, int *cap_out)
     if (ipc_recv_words(fd, msg, &cap) < 0)
         return -1;
 
-    ipc_copy_words_out(msg, user_buf);
-    ipc_copy_cap_out(cap_out, cap);
+    /*
+     * Fault-safe user copies: another thread could unmap user_buf or cap_out
+     * while we slept in ipc_recv_words().  Close any transferred capability
+     * on fault so it never leaks.
+     */
+    if (copy_to_user(user_buf, msg, sizeof(msg)) < 0 ||
+        copy_to_user(cap_out, &cap, sizeof(cap)) < 0)
+    {
+        if (cap >= 0)
+            fd_close(cap);
+        return -1;
+    }
     return 0;
 }
 
@@ -387,6 +403,7 @@ static int ipc_call_words(object_header_t *ep_obj, uintptr_t m0, uintptr_t m1,
         receiver->ipc_cap_handle = -1; /* call carries no capability */
         receiver->ipc_call = 0;
         receiver->ipc_reply_to = self;
+        receiver->ipc_reply_tid = self->pid;
         receiver->ipc_reply_object = ep_obj;
         object_reference(ep_obj);
         sched_wake(receiver, 0);
@@ -416,18 +433,28 @@ int ipc_call(int fd, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
     object_header_t *ep_obj =
         endpoint_object_from_fd(fd, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
     sched_task_t *self = sched_get_current();
+    int rc;
 
     if (!ep_obj || !self || !out_buf)
+    {
+        object_dereference(ep_obj);
         return -1;
+    }
 
     if (!paging_user_range_ok((uintptr_t)out_buf, sizeof(uintptr_t) * 4, true))
+    {
+        object_dereference(ep_obj);
         return -1;
+    }
 
-    if (ipc_call_words(ep_obj, m0, m1, m2, m3) < 0)
+    rc = ipc_call_words(ep_obj, m0, m1, m2, m3);
+    object_dereference(ep_obj);
+    if (rc < 0)
         return -1;
 
     /* reply() stored the reply words in our ipc_msg. */
-    ipc_copy_words_out(self->ipc_msg, out_buf);
+    if (copy_to_user(out_buf, self->ipc_msg, sizeof(self->ipc_msg)) < 0)
+        return -1;
     return 0;
 }
 
@@ -452,33 +479,79 @@ int ipc_reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3)
 {
     sched_task_t *self = sched_get_current();
     sched_task_t *caller;
+    uint32_t caller_tid;
     object_header_t *ep_obj;
     endpoint_body_t *ep;
+    uintptr_t words[4] = { m0, m1, m2, m3 };
     uint32_t flags;
     int rc;
 
-    if (!self || !self->ipc_reply_to)
+    if (!self || !self->ipc_reply_to || !self->ipc_reply_object)
         return -1;
 
     caller = self->ipc_reply_to;
+    caller_tid = self->ipc_reply_tid;
     ep_obj = self->ipc_reply_object;
     ep = object_body(ep_obj);
 
-    /* Write the words before waking: the caller may run immediately. */
-    caller->ipc_msg[0] = m0;
-    caller->ipc_msg[1] = m1;
-    caller->ipc_msg[2] = m2;
-    caller->ipc_msg[3] = m3;
+    self->ipc_reply_to = NULL;
+    self->ipc_reply_tid = 0;
+    self->ipc_reply_object = NULL;
 
+    /*
+     * Never dereference @caller before verifying it is still waiting on
+     * ep->reply_waiters: a killed caller may already have been reaped and
+     * freed.  sched_wq_reply_wake() performs the liveness check, message
+     * copy and wake atomically under sched_state_lock.
+     */
     spin_lock_irqsave(&ep->lock, &flags);
-    rc = sched_wq_remove_wake(&ep->reply_waiters, caller, 0);
+    rc = sched_wq_reply_wake(&ep->reply_waiters, caller, caller_tid, words, 0);
     spin_unlock_irqrestore(&ep->lock, flags);
 
-    self->ipc_reply_to = NULL;
-    self->ipc_reply_object = NULL;
     object_dereference(ep_obj);
-
     return rc == 0 ? 0 : -1;
+}
+
+void ipc_abort_reply_parts(struct sched_task *caller, uint32_t caller_tid,
+                           struct object_header *ep_obj)
+{
+    endpoint_body_t *ep;
+    uint32_t flags;
+
+    if (caller && ep_obj)
+    {
+        ep = object_body(ep_obj);
+        if (ep)
+        {
+            spin_lock_irqsave(&ep->lock, &flags);
+            sched_wq_reply_wake(&ep->reply_waiters, caller, caller_tid,
+                                NULL, -1);
+            spin_unlock_irqrestore(&ep->lock, flags);
+        }
+    }
+
+    if (ep_obj)
+        object_dereference(ep_obj);
+}
+
+void ipc_abort_pending_reply(struct sched_task *t)
+{
+    sched_task_t *caller;
+    uint32_t caller_tid;
+    object_header_t *ep_obj;
+
+    if (!t)
+        return;
+
+    caller = t->ipc_reply_to;
+    caller_tid = t->ipc_reply_tid;
+    ep_obj = t->ipc_reply_object;
+
+    t->ipc_reply_to = NULL;
+    t->ipc_reply_tid = 0;
+    t->ipc_reply_object = NULL;
+
+    ipc_abort_reply_parts(caller, caller_tid, ep_obj);
 }
 
 /* ------------------------------------------------------------------ */
@@ -521,17 +594,8 @@ int ipc_endpoint_read(int fd, void *buf, size_t len, size_t *done)
         nbytes > (uintptr_t)IPC_MSG_PAYLOAD_MAX)
         return -EINVAL; /* no truncation: the message is consumed and lost */
 
-    /*
-     * @buf is user memory, and the receive above may have blocked: the
-     * caller's SUM window (riscv64) does not survive a context switch, so
-     * bracket this copy again, exactly like the other IPC copies.
-     */
-    {
-        const uintptr_t old = arch_user_access_begin();
-
-        memcpy(buf, (const uint8_t *)&msg[1], (size_t)nbytes);
-        arch_user_access_end(old);
-    }
+    /* @buf is a kernel bounce buffer provided by sys_readfd(). */
+    memcpy(buf, (const uint8_t *)&msg[1], (size_t)nbytes);
     *done = (size_t)nbytes;
     return 0;
 }
@@ -555,16 +619,8 @@ int ipc_endpoint_write(int fd, const void *buf, size_t len, size_t *done)
             chunk = IPC_MSG_PAYLOAD_MAX;
 
         msg[0] = (uintptr_t)chunk;
-        /*
-         * @src is user memory and a previous send may have blocked, so
-         * each chunk copy gets its own SUM window (no-op on i386).
-         */
-        {
-            const uintptr_t old = arch_user_access_begin();
-
-            memcpy(&msg[1], src + total, chunk);
-            arch_user_access_end(old);
-        }
+        /* @src is a kernel bounce buffer provided by sys_writefd(). */
+        memcpy(&msg[1], src + total, chunk);
 
         /* Synchronous send: blocks until a receiver takes this chunk. */
         if (ipc_send(fd, msg[0], msg[1], msg[2], msg[3],

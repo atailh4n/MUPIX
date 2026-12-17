@@ -9,6 +9,8 @@
 #include <arch/trap.h>
 #include <arch/timer.h>
 #include <arch/user.h>
+#include <kernel/errno.h>
+#include <kernel/ex_table.h>
 #include <kernel/panic.h>
 #include <kernel/sched.h>
 #include <kernel/syscall.h>
@@ -228,22 +230,25 @@ static void fpu_save_user_entry(void)
  * restored, interrupts disabled): give the task its FP context back.
  * A fresh task gets FS = Initial so its first FP instruction works.
  */
+/* Zeroed FP frame loaded for fresh/exec'd tasks so f0..f31 & fcsr never leak. */
+static const struct fpu_frame fpu_zero_frame;
+
 void fpu_restore_user(struct trap_frame *frame)
 {
     sched_task_t *t = sched_get_current();
 
     (void)frame;
 
+    sstatus_set_fs(SSTATUS_FS_INITIAL);
     if (t && t->fpu.valid)
     {
-        sstatus_set_fs(SSTATUS_FS_INITIAL);
         fpu_load(fpu_area(t));
-        /* fld writes F registers and marks FS Dirty; the copy in memory
-         * is now current, so record it as Clean. */
         sstatus_set_fs(SSTATUS_FS_CLEAN);
     }
     else
     {
+        /* Explicitly clear hardware f0..f31 and fcsr to prevent cross-process leaks. */
+        fpu_load(&fpu_zero_frame);
         sstatus_set_fs(SSTATUS_FS_INITIAL);
     }
 }
@@ -286,7 +291,7 @@ static void trap_dispatch(struct trap_frame *f)
     {
         if (code == IRQ_S_TIMER)
         {
-            timer_tick();
+            timer_tick(user);
             return;
         }
         console_puts("[trap] unexpected interrupt ");
@@ -325,20 +330,34 @@ static void trap_dispatch(struct trap_frame *f)
              */
             sched_task_t *current = sched_get_current();
             struct trap_frame *saved = NULL;
-            const uint32_t nr = (uint32_t)f->a7;
-            const int published =
-                current && (nr == SYS_FORK || nr == SYS_CLONE);
-
-            if (published)
+            if (f->a7 > 0xFFFFFFFFULL)
             {
-                saved = (struct trap_frame *)current->user_regs;
-                current->user_regs = (struct regs *)f;
+                f->a0 = (uint64_t)(int64_t)-ENOSYS;
             }
+            else
+            {
+                const uint32_t nr = (uint32_t)f->a7;
+                const int published =
+                    current && (nr == SYS_FORK || nr == SYS_CLONE);
 
-            f->a0 = (uint64_t)syscall_dispatch((uint32_t)f->a7, args);
+                if (published)
+                {
+                    saved = (struct trap_frame *)current->user_regs;
+                    current->user_regs = (struct regs *)f;
+                }
 
-            if (published)
-                current->user_regs = (struct regs *)saved;
+                /*
+                 * Enable S-mode interrupts during syscall dispatch so timer
+                 * preemption, network/sleep ticks, and cross-hart exit_group
+                 * stay responsive.  Disable again before trap return.
+                 */
+                asm volatile("csrs sstatus, %0" : : "r"(1ULL << 1) : "memory");
+                f->a0 = (uint64_t)syscall_dispatch(nr, args);
+                asm volatile("csrc sstatus, %0" : : "r"(1ULL << 1) : "memory");
+
+                if (published)
+                    current->user_regs = (struct regs *)saved;
+            }
 
             /*
              * A sibling called exit_group(): this thread was asked to die
@@ -399,10 +418,19 @@ static void trap_dispatch(struct trap_frame *f)
     case EXC_INSTRUCTION_PAGE_FAULT:
     case EXC_LOAD_PAGE_FAULT:
     case EXC_STORE_PAGE_FAULT:
-        /* Only U-mode faults are recoverable; in the kernel they are fatal. */
+    {
+        /* Recoverable usercopy fault registered in .ex_table. */
+        const uintptr_t fixup = ex_table_lookup((uintptr_t)f->sepc);
+        if (fixup != 0)
+        {
+            f->sepc = (uint64_t)fixup;
+            return;
+        }
+        /* Any other S-mode page fault is a genuine kernel bug. */
         print_trap(f);
         panic("page fault from S-mode");
         break;
+    }
 
     case EXC_ILLEGAL_INSTRUCTION:
         /* The only legal-instruction probe we run is rdtime. */

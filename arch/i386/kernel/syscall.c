@@ -64,7 +64,14 @@ void syscall_handler(struct regs *r)
     if (published)
         current->user_regs = r;
 
+    /*
+     * Re-enable interrupts during syscall execution so SMP TLB shootdown
+     * IPIs, timer ticks, and cross-CPU exit_group() preemption are never
+     * blocked for the duration of a syscall.
+     */
+    asm volatile("sti");
     const intptr_t result = syscall_dispatch(r->eax, args);
+    asm volatile("cli");
 
     if (published)
         current->user_regs = saved_regs;

@@ -125,12 +125,14 @@ int fdt_init(const void *blob)
     if (be32(p) != FDT_MAGIC)
         return -1;
     totalsize = be32(p + 4);
-    if (totalsize < FDT_HEADER_SIZE)
+    if (totalsize < 36u)
         return -1;
 
     version = be32(p + 20);
     last_comp = be32(p + 24);
     if (version < 16 || last_comp > 17)
+        return -1;
+    if (version >= 17 && totalsize < FDT_HEADER_SIZE)
         return -1;
 
     fdt.blob = p;
@@ -138,7 +140,11 @@ int fdt_init(const void *blob)
     fdt.off_struct = be32(p + 8);
     fdt.off_strings = be32(p + 12);
     fdt.size_strings = be32(p + 32);
-    fdt.size_struct = be32(p + 36);
+    fdt.size_struct = (version >= 17)
+                          ? be32(p + 36)
+                          : (fdt.off_struct <= totalsize
+                                 ? totalsize - fdt.off_struct
+                                 : 0);
 
     if (!range_ok(fdt.off_struct, fdt.size_struct, totalsize))
         return -1;
@@ -154,6 +160,23 @@ int fdt_init(const void *blob)
 
 uint32_t fdt_root_offset(void)
 {
+    const uint8_t *sb;
+    uint32_t off = 0;
+
+    if (!fdt_valid)
+        return 0;
+
+    sb = fdt.blob + fdt.off_struct;
+    while (off <= fdt.size_struct && fdt.size_struct - off >= 4)
+    {
+        uint32_t token = be32(sb + off);
+        if (token == FDT_NOP)
+        {
+            off += 4;
+            continue;
+        }
+        return off;
+    }
     return 0;
 }
 
@@ -181,8 +204,8 @@ void fdt_cells(uint32_t *addr_cells, uint32_t *size_cells)
 
     if (*addr_cells == 0 || *addr_cells > 4)
         *addr_cells = 2;
-    if (*size_cells == 0 || *size_cells > 4)
-        *size_cells = 2;
+    if (*size_cells > 4)
+        *size_cells = 1;
 }
 
 uint64_t fdt_read_cells(const void *prop, uint32_t index, uint32_t cells)
@@ -340,7 +363,8 @@ int fdt_find_path(const char *path, uint32_t *out)
 static int find_node(int kind, const char *needle, uint32_t *out)
 {
     const uint8_t *sb;
-    uint32_t size, off = 0, cur_node = 0;
+    uint32_t size, off = 0;
+    uint32_t node_stack[FDT_MAX_DEPTH];
     int depth = 0;
 
     if (!fdt_valid || !needle || !out)
@@ -360,7 +384,8 @@ static int find_node(int kind, const char *needle, uint32_t *out)
 
         if (token == FDT_BEGIN_NODE)
         {
-            cur_node = off - 4;
+            if (depth < FDT_MAX_DEPTH)
+                node_stack[depth] = off - 4;
             start = off;
             k = 0;
             while (start + k < size && sb[start + k] != '\0')
@@ -399,7 +424,7 @@ static int find_node(int kind, const char *needle, uint32_t *out)
                 return -1;
             off += padded;
 
-            if (depth > 0)
+            if (depth > 0 && depth <= FDT_MAX_DEPTH)
             {
                 int match = 0;
 
@@ -426,7 +451,7 @@ static int find_node(int kind, const char *needle, uint32_t *out)
 
                 if (match)
                 {
-                    *out = cur_node;
+                    *out = node_stack[depth - 1];
                     return 0;
                 }
             }

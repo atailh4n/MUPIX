@@ -21,7 +21,7 @@
  * one directory-entry buffer per scan are all the temporary storage used.
  */
 
-#define FAT32_MAX_DEVICE_SECTOR 4096
+#define FAT32_MAX_DEVICE_SECTOR FAT32_MAX_SECTOR
 #define FAT32_EOC              0x0FFFFFF8u
 #define FAT32_BAD              0x0FFFFFF7u
 #define FAT32_CLUSTER_MASK     0x0FFFFFFFu
@@ -73,14 +73,69 @@ static uint32_t pow2_shift(uint32_t value)
     return shift;
 }
 
+static void cache_acquire(fat32_volume_t *vol)
+{
+    while (__atomic_exchange_n(&vol->cache_lock, 1, __ATOMIC_ACQUIRE) != 0)
+    {
+        while (__atomic_load_n(&vol->cache_lock, __ATOMIC_RELAXED) != 0)
+        {
+#if defined(__i386__) || defined(__x86_64__)
+            __asm__ volatile("pause");
+#endif
+        }
+    }
+}
+
+static void cache_release(fat32_volume_t *vol)
+{
+    __atomic_store_n(&vol->cache_lock, 0, __ATOMIC_RELEASE);
+}
+
+void fat32_cache_invalidate(fat32_volume_t *vol)
+{
+    if (!vol)
+        return;
+    cache_acquire(vol);
+    for (uint32_t i = 0; i < FAT32_CACHE_SLOTS; i++)
+        vol->cache[i].valid = false;
+    cache_release(vol);
+}
+
+/* Caller holds vol->cache_lock. */
+static fat32_cache_slot_t *cache_find_or_victim(fat32_volume_t *vol,
+                                                uint64_t lba, bool *hit)
+{
+    fat32_cache_slot_t *victim = &vol->cache[0];
+
+    for (uint32_t i = 0; i < FAT32_CACHE_SLOTS; i++)
+    {
+        fat32_cache_slot_t *s = &vol->cache[i];
+
+        if (s->valid && s->lba == lba)
+        {
+            *hit = true;
+            return s;
+        }
+        if (!s->valid)
+        {
+            victim = s;
+            break;
+        }
+        if ((int32_t)(s->lru - victim->lru) < 0)
+            victim = s;
+    }
+
+    *hit = false;
+    return victim;
+}
+
 /*
- * Read @len bytes at @off regardless of the device's sector size.  Each
- * iteration reads one whole device sector into a stack bounce buffer and
- * copies the overlap; the device sector size is capped at 4096.
+ * Read @len bytes at @off regardless of the device's sector size.  Uses
+ * the volume's write-through sector cache instead of a 4 KiB stack bounce
+ * buffer so hot FAT/directory sectors stay resident without blowing stacks.
  */
 static int vol_read(fat32_volume_t *vol, uint64_t off, void *buf, size_t len)
 {
-    uint8_t bounce[FAT32_MAX_DEVICE_SECTOR];
     uint8_t *out = buf;
     uint32_t sector_size;
     uint32_t shift;
@@ -108,14 +163,29 @@ static int vol_read(fat32_volume_t *vol, uint64_t off, void *buf, size_t len)
         const uint64_t lba = off >> shift;
         const uint32_t within = (uint32_t)(off & (sector_size - 1));
         size_t chunk = (size_t)(sector_size - within);
+        fat32_cache_slot_t *slot;
+        bool hit = false;
 
         if (chunk > len)
             chunk = len;
 
-        if (block_read(vol->dev, lba, 1, bounce) < 0)
-            return FAT32_ERR_IO;
+        cache_acquire(vol);
+        slot = cache_find_or_victim(vol, lba, &hit);
+        if (!hit)
+        {
+            if (block_read(vol->dev, lba, 1, slot->data) < 0)
+            {
+                slot->valid = false;
+                cache_release(vol);
+                return FAT32_ERR_IO;
+            }
+            slot->lba = lba;
+            slot->valid = true;
+        }
+        slot->lru = ++vol->cache_clock;
+        memcpy(out, slot->data + within, chunk);
+        cache_release(vol);
 
-        memcpy(out, bounce + within, chunk);
         out += chunk;
         off += chunk;
         len -= chunk;
@@ -126,14 +196,13 @@ static int vol_read(fat32_volume_t *vol, uint64_t off, void *buf, size_t len)
 
 /*
  * Write @len bytes at @off regardless of the device's sector size.  Each
- * device sector is read-modify-written unless the request covers it
- * completely, so partial-sector metadata writes never clobber neighbours.
- * The same validation as vol_read() applies.
+ * device sector is write-through via the volume's sector cache: partial
+ * sectors load the cached/on-disk contents first, modify, and immediately
+ * flush through block_write().
  */
 static int vol_write(fat32_volume_t *vol, uint64_t off, const void *buf,
                      size_t len)
 {
-    uint8_t bounce[FAT32_MAX_DEVICE_SECTOR];
     const uint8_t *in = buf;
     uint32_t sector_size;
     uint32_t shift;
@@ -159,21 +228,40 @@ static int vol_write(fat32_volume_t *vol, uint64_t off, const void *buf,
         const uint64_t lba = off >> shift;
         const uint32_t within = (uint32_t)(off & (sector_size - 1));
         size_t chunk = (size_t)(sector_size - within);
+        fat32_cache_slot_t *slot;
+        bool hit = false;
 
         if (chunk > len)
             chunk = len;
 
+        cache_acquire(vol);
+        slot = cache_find_or_victim(vol, lba, &hit);
+
         /* A partial sector must keep the bytes around the request. */
-        if (within != 0 || chunk != sector_size)
+        if (!hit && (within != 0 || chunk != sector_size))
         {
-            if (block_read(vol->dev, lba, 1, bounce) < 0)
+            if (block_read(vol->dev, lba, 1, slot->data) < 0)
+            {
+                slot->valid = false;
+                cache_release(vol);
                 return FAT32_ERR_IO;
+            }
         }
 
-        memcpy(bounce + within, in, chunk);
+        memcpy(slot->data + within, in, chunk);
 
-        if (block_write(vol->dev, lba, 1, bounce) < 0)
+        if (block_write(vol->dev, lba, 1, slot->data) < 0)
+        {
+            /* Never leave failed unwritten data resident in cache. */
+            slot->valid = false;
+            cache_release(vol);
             return FAT32_ERR_IO;
+        }
+
+        slot->lba = lba;
+        slot->valid = true;
+        slot->lru = ++vol->cache_clock;
+        cache_release(vol);
 
         in += chunk;
         off += chunk;
@@ -200,9 +288,9 @@ static int cluster_offset(fat32_volume_t *vol, uint32_t cluster,
     return FAT32_OK;
 }
 
-/* Raw 32-bit FAT entry for @cluster from the active FAT. */
-static int fat_entry_raw(fat32_volume_t *vol, uint32_t cluster,
-                         uint32_t *value)
+/* Unmasked 32-bit FAT entry for @cluster from the active FAT. */
+static int fat_entry_read32(fat32_volume_t *vol, uint32_t cluster,
+                            uint32_t *value)
 {
     uint64_t off;
     uint8_t raw[4];
@@ -220,7 +308,21 @@ static int fat_entry_raw(fat32_volume_t *vol, uint32_t cluster,
     if (rc != FAT32_OK)
         return rc;
 
-    *value = le32(raw) & FAT32_CLUSTER_MASK;
+    *value = le32(raw);
+    return FAT32_OK;
+}
+
+/* Masked 28-bit FAT entry for @cluster from the active FAT. */
+static int fat_entry_raw(fat32_volume_t *vol, uint32_t cluster,
+                         uint32_t *value)
+{
+    uint32_t full;
+    int rc = fat_entry_read32(vol, cluster, &full);
+
+    if (rc != FAT32_OK)
+        return rc;
+
+    *value = full & FAT32_CLUSTER_MASK;
     return FAT32_OK;
 }
 
@@ -248,7 +350,7 @@ static int fat_set_entry(fat32_volume_t *vol, uint32_t cluster,
         (uint64_t)vol->fat_size * vol->bytes_per_sector)
         return FAT32_ERR_CORRUPT;
 
-    rc = fat_entry_raw(vol, cluster, &old);
+    rc = fat_entry_read32(vol, cluster, &old);
     if (rc != FAT32_OK)
         return rc;
 
@@ -354,17 +456,19 @@ static void fsinfo_store(fat32_volume_t *vol, uint32_t free_count,
 static void fsinfo_update(fat32_volume_t *vol, int alloc_delta,
                           uint32_t next_free)
 {
-    uint8_t sector[FAT32_MAX_DEVICE_SECTOR];
+    uint8_t sector[512];
     const uint64_t off = (uint64_t)vol->fsinfo_sector *
                          vol->bytes_per_sector;
     uint32_t free_count;
     uint32_t next;
 
     if (!vol->fsinfo_present || vol->fsinfo_sector == 0 ||
+        vol->fsinfo_sector >= vol->reserved_sectors ||
+        vol->bytes_per_sector < sizeof(sector) ||
         vol->bytes_per_sector > FAT32_MAX_DEVICE_SECTOR)
         return;
 
-    if (vol_read(vol, off, sector, vol->bytes_per_sector) != FAT32_OK)
+    if (vol_read(vol, off, sector, sizeof(sector)) != FAT32_OK)
         return;
     if (le32(sector) != 0x41615252 || le32(sector + 484) != 0x61417272 ||
         le32(sector + 508) != 0xAA550000)
@@ -396,7 +500,7 @@ static void fsinfo_update(fat32_volume_t *vol, int alloc_delta,
     put32(sector + 488, free_count);
     put32(sector + 492, next);
 
-    if (vol_write(vol, off, sector, vol->bytes_per_sector) != FAT32_OK)
+    if (vol_write(vol, off + 488, sector + 488, 8) != FAT32_OK)
         return;
 
     fsinfo_store(vol, free_count, next);
@@ -1028,7 +1132,7 @@ static int valid_bytes_per_sector(uint32_t bps)
 int fat32_mount(fat32_volume_t *vol, block_device_t *dev)
 {
     uint8_t bpb[512];
-    uint8_t fsinfo_sector[FAT32_MAX_DEVICE_SECTOR];
+    uint8_t fsinfo_sector[512];
     uint32_t bytes_per_sector;
     uint32_t fat_size;
     uint32_t total_sectors;
@@ -1148,11 +1252,12 @@ int fat32_mount(fat32_volume_t *vol, block_device_t *dev)
 
     /* --- FSInfo: hints only, never a mount failure ------------------- */
     fsinfo_sector_number = le16(bpb + 48);
-    if (fsinfo_sector_number != 0 && fsinfo_sector_number != 0xFFFF)
+    if (fsinfo_sector_number != 0 && fsinfo_sector_number != 0xFFFF &&
+        fsinfo_sector_number < reserved_sectors)
     {
         vol->fsinfo_sector = fsinfo_sector_number;
         rc = vol_read(vol, (uint64_t)fsinfo_sector_number * bytes_per_sector,
-                      fsinfo_sector, bytes_per_sector);
+                      fsinfo_sector, sizeof(fsinfo_sector));
         if (rc == FAT32_OK &&
             le32(fsinfo_sector) == 0x41615252 &&
             le32(fsinfo_sector + 484) == 0x61417272 &&
@@ -1853,16 +1958,18 @@ static int short_check_cb(void *ctx, const fat32_dir_entry_t *entry)
     return 0;
 }
 
-static bool short_exists(fat32_volume_t *vol, uint32_t dir_cluster,
-                         const char *display)
+static int short_exists(fat32_volume_t *vol, uint32_t dir_cluster,
+                        const char *display)
 {
     short_check_t check;
+    int rc;
 
     check.display = display;
     check.found = false;
-    if (dir_scan(vol, dir_cluster, short_check_cb, &check) != FAT32_OK)
-        return true; /* on error be conservative and avoid the name */
-    return check.found;
+    rc = dir_scan(vol, dir_cluster, short_check_cb, &check);
+    if (rc != FAT32_OK)
+        return rc;
+    return check.found ? 1 : 0;
 }
 
 /*
@@ -1914,9 +2021,14 @@ static int short_name_for(fat32_volume_t *vol, uint32_t dir_cluster,
 
     for (uint32_t n = 1; n <= 9999999u; n++)
     {
+        int exists;
+
         make_tail(out11, base, base_len, ext, ext_len, n);
         display_83(out11, display);
-        if (!short_exists(vol, dir_cluster, display))
+        exists = short_exists(vol, dir_cluster, display);
+        if (exists < 0)
+            return exists;
+        if (exists == 0)
         {
             const size_t len = strlen(name);
 
@@ -2272,12 +2384,16 @@ int fat32_write(fat32_file_t *file, const void *buf, size_t len, size_t *done)
     {
         uint32_t ecur = wcur;
         uint32_t eidx = widx;
+        uint32_t esteps = 0;
 
         while (eidx < target_index)
         {
             uint32_t next;
             bool end;
             uint32_t fresh;
+
+            if (++esteps >= vol->cluster_count)
+                return FAT32_ERR_CORRUPT;
 
             rc = chain_next(vol, ecur, &next, &end);
             if (rc != FAT32_OK)
@@ -2380,6 +2496,11 @@ int fat32_write(fat32_file_t *file, const void *buf, size_t len, size_t *done)
             }
             wcur = next;
             widx++;
+            if (widx >= vol->cluster_count)
+            {
+                rc = FAT32_ERR_CORRUPT;
+                break;
+            }
         }
     }
 
@@ -2587,16 +2708,18 @@ int fat32_unlink(fat32_volume_t *vol, uint32_t dir_cluster, const char *name)
     if (rc != FAT32_OK)
         return rc;
 
+    /* Unlink directory entry FIRST so an I/O error never leaves a live
+     * entry pointing to freed/reallocated clusters. */
+    rc = dir_delete_entry(vol, dir_cluster, entry.entry_offset);
+    if (rc != FAT32_OK)
+        return rc;
+
     if (entry.first_cluster != 0)
     {
         rc = fat_free_chain(vol, entry.first_cluster);
         if (rc != FAT32_OK)
             return rc;
     }
-
-    rc = dir_delete_entry(vol, dir_cluster, entry.entry_offset);
-    if (rc != FAT32_OK)
-        return rc;
 
     return op_end(vol, FAT32_OK);
 }

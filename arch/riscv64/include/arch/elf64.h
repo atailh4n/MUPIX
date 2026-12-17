@@ -41,6 +41,9 @@
  * envp and the auxiliary vector on it.  Returns 0 or -1; on failure the
  * caller owns (and must destroy) the partially populated address space.
  */
+/* Validate an ELF64 riscv64 image before mutating process state. */
+int elf64_validate(const void *data, size_t size);
+
 int elf64_load(const void *data, size_t size, const char *path,
                const char *const argv[], int argc,
                const char *const envp[], int envc,

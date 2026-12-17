@@ -172,6 +172,16 @@ int arp_resolve(netdev_t *dev, uint32_t ip, uint8_t mac[NET_MAC_LEN])
 
     arp_request(dev, ip);
 
+    /*
+     * Never spin-poll net_poll() from inside net_receive() (e.g. an ICMP
+     * echo reply or TCP ACK for an uncached peer): doing so allows a
+     * crafted packet flood from uncached IPs to recurse infinitely and
+     * smash the kernel stack.  Send the ARP probe and let the caller drop
+     * this reply; the peer's next packet will hit the populated cache.
+     */
+    if (net_in_rx())
+        return -1;
+
     for (uint32_t i = 0; i < NET_WAIT_ITERS; i++)
     {
         net_poll(dev);

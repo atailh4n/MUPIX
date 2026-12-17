@@ -207,9 +207,14 @@ trap_entry_\n:
     sret
 
 .Lreturn_s:
+    /*
+     * Do NOT reload x4 (tp) from TF_TP(sp): in S-mode tp always points at
+     * THIS hart's struct cpu.  If a preempted kernel thread migrated from
+     * hart 0 to hart 1, reloading TF_TP would overwrite hart 1's per-CPU
+     * pointer with hart 0's!
+     */
     ld      x1, TF_RA(sp)
     ld      x3, TF_GP(sp)
-    ld      x4, TF_TP(sp)
     ld      x5, TF_T0(sp)
     ld      x6, TF_T1(sp)
     ld      x7, TF_T2(sp)
@@ -290,6 +295,38 @@ arch_enter_user:
     csrc    sstatus, t1
     li      t1, 0x2000             /* FS = Initial */
     csrs    sstatus, t1
+
+    /* Clear all user-visible GPRs (including kernel tp) before sret. */
+    li      x1, 0
+    li      x3, 0
+    li      x4, 0
+    li      x5, 0
+    li      x6, 0
+    li      x7, 0
+    li      x8, 0
+    li      x9, 0
+    li      x10, 0
+    li      x11, 0
+    li      x12, 0
+    li      x13, 0
+    li      x14, 0
+    li      x15, 0
+    li      x16, 0
+    li      x17, 0
+    li      x18, 0
+    li      x19, 0
+    li      x20, 0
+    li      x21, 0
+    li      x22, 0
+    li      x23, 0
+    li      x24, 0
+    li      x25, 0
+    li      x26, 0
+    li      x27, 0
+    li      x28, 0
+    li      x29, 0
+    li      x30, 0
+    li      x31, 0
 
     sret
     .size arch_enter_user, . - arch_enter_user

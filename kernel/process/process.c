@@ -76,24 +76,16 @@ process_t *process_fork(process_t *parent, uint32_t pid)
     child->parent_pid = parent->pid;
     child->uid = parent->uid;
     child->gid = parent->gid;
-    strcpy(child->cwd, parent->cwd);
+
+    {
+        uint32_t cwd_flags;
+        spin_lock_irqsave(&parent->cwd_lock, &cwd_flags);
+        strcpy(child->cwd, parent->cwd);
+        spin_unlock_irqrestore(&parent->cwd_lock, cwd_flags);
+    }
+
     /* fork keeps the name; a following exec replaces it. */
     memcpy(child->comm, parent->comm, sizeof(child->comm));
-
-    /*
-     * Descriptor inheritance: the child gets a private table whose
-     * handles reference the same objects (same file offsets) as the
-     * parent's.  fd_map is copied verbatim because the handle values in
-     * the duplicate table are identical.
-     */
-    memcpy(child->fd_map, parent->fd_map, sizeof(child->fd_map));
-    child->fd_cloexec = parent->fd_cloexec;
-    child->fd_nonblock = parent->fd_nonblock;
-
-    child->brk_start = parent->brk_start;
-    child->brk_current = parent->brk_current;
-    child->brk_limit = parent->brk_limit;
-    child->mmap_hint = parent->mmap_hint;
 
     /*
      * The LDT is part of the process, so fork copies it: the TLS blocks are
@@ -101,35 +93,66 @@ process_t *process_fork(process_t *parent, uint32_t pid)
      */
     arch_process_clone_tls(child, parent);
 
-    /* Eagerly copy the user half of the address space (no COW). */
-    child->page_dir = paging_clone_dir(parent->page_dir);
+    /*
+     * Snapshot address space, VMAs and brk/mmap metadata under mm_lock so a
+     * concurrent sibling thread cannot mutate page tables or VMA nodes
+     * mid-fork.  SHM and DEVICE VMAs are skipped in both paging_clone_dir()
+     * and vma_clone().
+     */
+    spin_lock(&parent->mm_lock);
+    child->brk_start = parent->brk_start;
+    child->brk_current = parent->brk_current;
+    child->brk_limit = parent->brk_limit;
+    child->mmap_hint = parent->mmap_hint;
+    child->mmap_top = parent->mmap_top;
+
+    child->page_dir = paging_clone_dir(parent->page_dir, parent->vmas);
     if (child->page_dir == 0)
+    {
+        spin_unlock(&parent->mm_lock);
         goto fail;
+    }
+
+    if (vma_clone(parent->vmas, &child->vmas) < 0)
+    {
+        spin_unlock(&parent->mm_lock);
+        goto fail_dir;
+    }
+    spin_unlock(&parent->mm_lock);
 
     /*
-     * Device mappings are not inherited: vma_clone() below skips their
-     * nodes, and paging_clone_dir() skips the reserved device MMIO area
-     * (its leaves point at hardware, not RAM).
+     * Descriptor inheritance: snapshot fd_map, flags and handle table
+     * atomically under parent->fd_lock.
      */
-    if (vma_clone(parent->vmas, &child->vmas) < 0)
-        goto fail_dir;
-
-    if (parent->objects)
     {
-        object_handle_table_t *table =
-            (object_handle_table_t *)kmalloc(sizeof(*table));
+        uint32_t fd_flags;
+        spin_lock_irqsave(&parent->fd_lock, &fd_flags);
+        memcpy(child->fd_map, parent->fd_map, sizeof(child->fd_map));
+        child->fd_cloexec = parent->fd_cloexec;
+        child->fd_nonblock = parent->fd_nonblock;
 
-        if (!table)
-            goto fail_vma;
-        object_handle_table_init(table);
-
-        if (object_handle_table_duplicate(parent->objects, table) != OBJ_OK)
+        if (parent->objects)
         {
-            object_handle_table_destroy(table);
-            kfree(table);
-            goto fail_vma;
+            object_handle_table_t *table =
+                (object_handle_table_t *)kmalloc(sizeof(*table));
+
+            if (!table)
+            {
+                spin_unlock_irqrestore(&parent->fd_lock, fd_flags);
+                goto fail_vma;
+            }
+            object_handle_table_init(table);
+
+            if (object_handle_table_duplicate(parent->objects, table) != OBJ_OK)
+            {
+                spin_unlock_irqrestore(&parent->fd_lock, fd_flags);
+                object_handle_table_destroy(table);
+                kfree(table);
+                goto fail_vma;
+            }
+            child->objects = table;
         }
-        child->objects = table;
+        spin_unlock_irqrestore(&parent->fd_lock, fd_flags);
     }
 
     return child;

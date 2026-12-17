@@ -11,10 +11,10 @@
 #include <kernel/fd.h>
 #include <kernel/types.h>
 #include <kernel/vfs.h>
+#include <arch/spinlock.h>
 
 #if defined(__i386__)
 #include <arch/gdt.h>
-#include <arch/spinlock.h>
 #include <arch/tls.h>
 #endif
 
@@ -82,6 +82,7 @@ typedef struct process
     /* ---- shared address-space state (moved from sched_task_t) ---- */
     phys_addr_t page_dir;
 
+    spinlock_t fd_lock;   /* protects objects, fd_map, fd_cloexec, fd_nonblock */
     struct object_handle_table *objects;
     handle_t fd_map[FD_MAX];
     uint64_t fd_cloexec;
@@ -89,13 +90,16 @@ typedef struct process
 
     uint32_t uid;
     uint32_t gid;
+    spinlock_t cwd_lock;  /* protects cwd */
     char cwd[VFS_PATH_MAX];
 
+    spinlock_t mm_lock;   /* protects vmas, brk_*, mmap_*, user page tables */
     struct vma *vmas;
     uintptr_t brk_start;
     uintptr_t brk_current;
     uintptr_t brk_limit;
     uintptr_t mmap_hint;
+    uintptr_t mmap_top;
 
 #if defined(__i386__)
     /*
@@ -125,7 +129,8 @@ static inline void process_comm_from_path(char comm[PROCESS_COMM_LEN],
 
     if (!comm)
         return;
-    comm[0] = '\0';
+    for (size_t i = 0; i < PROCESS_COMM_LEN; i++)
+        comm[i] = '\0';
     if (!path || !*path)
         return;
 

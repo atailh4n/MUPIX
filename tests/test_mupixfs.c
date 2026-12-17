@@ -15,20 +15,17 @@
 #include <stdint.h>
 #include <assert.h>
 
-#define MUPIXFS_MAGIC "MFF1"
-#define MUPIXFS_MAX_FILENAME 64
+#include <kernel/fs.h>
+#include <kernel/vfs.h>
 
-struct mupixfs_header {
-    char magic[4];
-    uint32_t num_files;
-    uint32_t image_size;
-} __attribute__((packed));
-
-struct mupixfs_entry {
-    char name[MUPIXFS_MAX_FILENAME];
-    uint32_t offset;
-    uint32_t size;
-} __attribute__((packed));
+/* Kernel stubs for linking the real kernel/fs/mupixfs.c. */
+void console_clear(void) {}
+void console_puts(const char *s) { (void)s; }
+void console_putc(char c) { (void)c; }
+void console_put_hex(uint32_t v) { (void)v; }
+void *kmalloc(size_t sz) { return malloc(sz); }
+void kfree(void *p) { free(p); }
+void vfs_super_inode_added(vfs_super_t *sb) { (void)sb; }
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -105,14 +102,19 @@ static void test_valid_image() {
     TEST_ASSERT_EQ(entries[1].offset, entries[0].offset + entries[0].size, "Second file offset");
     TEST_ASSERT_EQ(entries[1].size, 200, "Second file size");
     
-    // Verify file data
-    uint8_t *file1_data = (uint8_t *)img + entries[0].offset;
+    // Verify file data via the real kernel driver
+    mupixfs_init(img);
+    size_t sz1 = 0, sz2 = 0;
+    uint8_t *file1_data = (uint8_t *)mupixfs_load_file("init", &sz1);
+    TEST_ASSERT(file1_data != NULL && sz1 == 100, "mupixfs_load_file loads init");
     TEST_ASSERT_EQ(file1_data[0], 0xAA, "First file data pattern");
     TEST_ASSERT_EQ(file1_data[99], 0xAA, "First file data end");
     
-    uint8_t *file2_data = (uint8_t *)img + entries[1].offset;
+    uint8_t *file2_data = (uint8_t *)mupixfs_load_file("shell", &sz2);
+    TEST_ASSERT(file2_data != NULL && sz2 == 200, "mupixfs_load_file loads shell");
     TEST_ASSERT_EQ(file2_data[0], 0xBB, "Second file data pattern");
     TEST_ASSERT_EQ(file2_data[199], 0xBB, "Second file data end");
+    TEST_ASSERT(mupixfs_load_file("nonexistent", &sz1) == NULL, "Missing file returns NULL");
     
     free(img);
 }
@@ -150,11 +152,16 @@ static void test_invalid_magic() {
     void *img = create_test_image(&img_size);
     
     struct mupixfs_header *hdr = (struct mupixfs_header *)img;
-    // Corrupt magic
+    // Corrupt magic and verify real driver refuses it and clears state
     hdr->magic[0] = 'X';
-    
-    int magic_ok = (memcmp(hdr->magic, MUPIXFS_MAGIC, 4) == 0);
-    TEST_ASSERT(!magic_ok, "Detects invalid magic");
+    mupixfs_init(img);
+    TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Driver rejects invalid magic");
+
+    // Corrupt num_files exceeding image_size
+    hdr->magic[0] = 'M';
+    hdr->num_files = 100000;
+    mupixfs_init(img);
+    TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Driver rejects oversized num_files");
     
     free(img);
 }
@@ -200,25 +207,39 @@ static void test_max_filename() {
     TEST_ASSERT_EQ(strlen(entry.name), 63, "Truncates long filename");
 }
 
-// Test offset arithmetic overflow
+// Test offset arithmetic overflow and non-NUL entry name in real driver
 static void test_offset_overflow() {
     printf("\n=== Test: Offset Arithmetic Overflow ===\n");
     
-    struct mupixfs_entry entry;
-    entry.offset = 0xFFFFFFFF;
-    entry.size = 0x1000;
-    
-    // Check overflow detection
-    uint64_t end = (uint64_t)entry.offset + entry.size;
-    int overflow = (end > 0xFFFFFFFF);
-    TEST_ASSERT(overflow, "Detects offset+size overflow");
-    
-    // Test boundary at max uint32
-    entry.offset = 0xFFFFFFF0;
-    entry.size = 0x20;
-    end = (uint64_t)entry.offset + entry.size;
-    overflow = (end > 0xFFFFFFFF);
-    TEST_ASSERT(overflow, "Detects boundary overflow");
+    size_t img_size;
+    void *img = create_test_image(&img_size);
+    struct mupixfs_entry *entries = (struct mupixfs_entry *)((uint8_t *)img + sizeof(struct mupixfs_header));
+
+    /* 32-bit wrap: offset + size wraps to 0x10 (< image_size). */
+    entries[0].offset = 0xFFFFFFF0u;
+    entries[0].size = 0x20u;
+    /* Overlap with header/table (offset < data_start). */
+    entries[1].offset = 4u;
+    entries[1].size = 8u;
+    mupixfs_init(img);
+    TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL,
+                "Driver rejects 32-bit offset+size wraparound");
+    TEST_ASSERT(mupixfs_load_file("shell", NULL) == NULL,
+                "Driver rejects offset overlapping header/table");
+
+    /* Unterminated 64-byte filename must not over-read. */
+    memset(entries[0].name, 'Z', sizeof(entries[0].name));
+    entries[0].offset = (uint32_t)(sizeof(struct mupixfs_header) + 2 * sizeof(struct mupixfs_entry));
+    entries[0].size = 16;
+    char full64[65];
+    memset(full64, 'Z', 64);
+    full64[64] = '\0';
+    mupixfs_init(img);
+    size_t sz = 0;
+    TEST_ASSERT(mupixfs_load_file(full64, &sz) != NULL && sz == 16,
+                "Driver safely handles non-NUL 64-byte filename");
+
+    free(img);
 }
 
 // Test structure packing

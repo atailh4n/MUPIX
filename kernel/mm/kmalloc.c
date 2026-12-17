@@ -34,7 +34,14 @@
 
 #define KMALLOC_ALIGN       ((size_t)_Alignof(max_align_t))
 #define KMALLOC_ALIGN_MASK  (KMALLOC_ALIGN - 1)
-#define KMALLOC_MIN_PAYLOAD 8u
+#define KMALLOC_MIN_PAYLOAD (2u * sizeof(void *))
+#define KMALLOC_FREE_BINS   16u
+
+/* Intrusive free-list links stored inside a FREE block's payload (0 header overhead). */
+typedef struct kmalloc_free_node {
+    struct kmalloc_block *fprev;
+    struct kmalloc_block *fnext;
+} kmalloc_free_node_t;
 
 /* Magic values to detect stale, double-freed or corrupt block headers. */
 #define KMALLOC_MAGIC_LIVE   0x4B4D414Cu /* "KMAL" */
@@ -72,6 +79,8 @@ _Static_assert((KMALLOC_HDR_SIZE & KMALLOC_ALIGN_MASK) == 0,
 static kmalloc_block_t *heap_start = NULL;
 static uintptr_t heap_end = 0;
 static int heap_initialized = 0;
+static kmalloc_block_t *free_bins[KMALLOC_FREE_BINS];
+static uint32_t free_bin_mask = 0;
 
 /*
  * One lock for the whole heap list.  Leaf lock: kmalloc/kfree never call
@@ -83,6 +92,59 @@ static spinlock_t heap_lock = SPINLOCK_INIT;
 static inline uintptr_t block_payload(const kmalloc_block_t *block)
 {
     return (uintptr_t)block + KMALLOC_HDR_SIZE;
+}
+
+static inline kmalloc_free_node_t *block_free_node(kmalloc_block_t *block)
+{
+    return (kmalloc_free_node_t *)block_payload(block);
+}
+
+/* Map block payload size to a segregated bin [0, KMALLOC_FREE_BINS - 1]. */
+static uint32_t kmalloc_bin_index(size_t size)
+{
+    uint32_t bin = 0;
+    size_t thresh = 32;
+
+    while (bin + 1 < KMALLOC_FREE_BINS && size >= thresh)
+    {
+        thresh <<= 1;
+        bin++;
+    }
+    return bin;
+}
+
+static void free_list_insert(kmalloc_block_t *block)
+{
+    const uint32_t bin = kmalloc_bin_index(block->size);
+    kmalloc_block_t *head = free_bins[bin];
+    kmalloc_free_node_t *node = block_free_node(block);
+
+    node->fprev = NULL;
+    node->fnext = head;
+    if (head)
+        block_free_node(head)->fprev = block;
+    free_bins[bin] = block;
+    free_bin_mask |= (1u << bin);
+}
+
+static void free_list_remove(kmalloc_block_t *block)
+{
+    const uint32_t bin = kmalloc_bin_index(block->size);
+    kmalloc_free_node_t *node = block_free_node(block);
+
+    if (node->fprev)
+        block_free_node(node->fprev)->fnext = node->fnext;
+    else
+        free_bins[bin] = node->fnext;
+
+    if (node->fnext)
+        block_free_node(node->fnext)->fprev = node->fprev;
+
+    node->fprev = NULL;
+    node->fnext = NULL;
+
+    if (!free_bins[bin])
+        free_bin_mask &= ~(1u << bin);
 }
 
 static void report_bad_free(const char *why, uintptr_t ptr)
@@ -127,8 +189,12 @@ void kmalloc_init(size_t heap_size)
     block->prev    = NULL;
     block->next    = NULL;
 
+    memset(free_bins, 0, sizeof(free_bins));
+    free_bin_mask = 0;
+
     heap_start = block;
     heap_end   = base + span;
+    free_list_insert(block);
     heap_initialized = 1;
 
     console_puts("[OK] kmalloc init"); console_putc('\n');
@@ -146,8 +212,8 @@ void *kmalloc(size_t size)
     if (!heap_initialized)
         return NULL;
 
-    if (size == 0)
-        size = KMALLOC_ALIGN;
+    if (size < KMALLOC_MIN_PAYLOAD)
+        size = KMALLOC_MIN_PAYLOAD;
     if (size > (size_t)-1 - KMALLOC_ALIGN_MASK)
         return NULL;
     size = (size + KMALLOC_ALIGN_MASK) & ~KMALLOC_ALIGN_MASK;
@@ -155,36 +221,59 @@ void *kmalloc(size_t size)
     uint32_t flags;
     spin_lock_irqsave(&heap_lock, &flags);
 
-    kmalloc_block_t *curr = heap_start;
-    while (curr)
+    /*
+     * Segregated free-list lookup: check the exact bin first, then jump in
+     * O(1) via bitmask to the smallest non-empty larger bin.
+     */
+    const uint32_t start_bin = kmalloc_bin_index(size);
+    kmalloc_block_t *curr = NULL;
+
+    for (kmalloc_block_t *cand = free_bins[start_bin]; cand;
+         cand = block_free_node(cand)->fnext)
     {
-        if ((curr->flags & KMALLOC_FLAG_FREE) && curr->size >= size)
+        if (cand->size >= size)
         {
-            const size_t remain = curr->size - size;
-
-            /* Split only when the tail can be a valid block of its own. */
-            if (remain >= KMALLOC_HDR_SIZE + KMALLOC_MIN_PAYLOAD)
-            {
-                kmalloc_block_t *split =
-                    (kmalloc_block_t *)(block_payload(curr) + size);
-                split->size  = remain - KMALLOC_HDR_SIZE;
-                split->magic = KMALLOC_MAGIC_LIVE;
-                split->flags = KMALLOC_FLAG_FREE;
-                split->prev  = curr;
-                split->next  = curr->next;
-                if (split->next)
-                    split->next->prev = split;
-
-                curr->next  = split;
-                curr->size  = size;
-            }
-
-            curr->flags &= ~KMALLOC_FLAG_FREE;
-            void *result = (void *)block_payload(curr);
-            spin_unlock_irqrestore(&heap_lock, flags);
-            return result;
+            curr = cand;
+            break;
         }
-        curr = curr->next;
+    }
+
+    if (!curr && start_bin + 1 < KMALLOC_FREE_BINS)
+    {
+        const uint32_t higher = free_bin_mask & (~0u << (start_bin + 1));
+        if (higher != 0)
+        {
+            const uint32_t bin = (uint32_t)__builtin_ctz(higher);
+            curr = free_bins[bin];
+        }
+    }
+
+    if (curr)
+    {
+        free_list_remove(curr);
+
+        const size_t remain = curr->size - size;
+        if (remain >= KMALLOC_HDR_SIZE + KMALLOC_MIN_PAYLOAD)
+        {
+            kmalloc_block_t *split =
+                (kmalloc_block_t *)(block_payload(curr) + size);
+            split->size  = remain - KMALLOC_HDR_SIZE;
+            split->magic = KMALLOC_MAGIC_LIVE;
+            split->flags = KMALLOC_FLAG_FREE;
+            split->prev  = curr;
+            split->next  = curr->next;
+            if (split->next)
+                split->next->prev = split;
+
+            curr->next  = split;
+            curr->size  = size;
+            free_list_insert(split);
+        }
+
+        curr->flags &= ~KMALLOC_FLAG_FREE;
+        void *result = (void *)block_payload(curr);
+        spin_unlock_irqrestore(&heap_lock, flags);
+        return result;
     }
 
     spin_unlock_irqrestore(&heap_lock, flags);
@@ -326,6 +415,7 @@ void kfree(void *ptr)
     kmalloc_block_t *prev = block->prev;
     if (prev && (prev->flags & KMALLOC_FLAG_FREE))
     {
+        free_list_remove(prev);
         prev->size += KMALLOC_HDR_SIZE + block->size;
         prev->next = block->next;
         if (block->next)
@@ -343,6 +433,7 @@ void kfree(void *ptr)
     kmalloc_block_t *next = block->next;
     if (next && (next->flags & KMALLOC_FLAG_FREE))
     {
+        free_list_remove(next);
         block->size += KMALLOC_HDR_SIZE + next->size;
         block->next = next->next;
         if (next->next)
@@ -355,5 +446,6 @@ void kfree(void *ptr)
         next->next  = NULL;
     }
 
+    free_list_insert(block);
     spin_unlock_irqrestore(&heap_lock, flags);
 }

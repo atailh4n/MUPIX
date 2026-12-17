@@ -52,9 +52,21 @@ typedef struct {
 #define PF_W 0x2
 #define PF_R 0x4
 
+#define ET_EXEC    2
+#define EM_386     3
+#define ELFCLASS32 1
+#define ELFDATA2LSB 1
+
+/*
+ * elf_validate - Validate an ELF32 i386 image before mutating process state
+ * Returns 0 if valid, -1 if malformed or out-of-bounds.
+ */
+int elf_validate(const void *elf_data, size_t elf_size);
+
 /*
  * elf_load - Load one ELF32 i386 image into the active user space
  * @elf_data:   whole file, in kernel memory
+ * @elf_size:   exact byte size of @elf_data
  * @entry:      receives e_entry
  * @image_end:  optional, receives the highest loaded segment end
  * @aux:        optional, receives AT_PHDR/AT_PHENT/AT_PHNUM/AT_ENTRY
@@ -62,7 +74,7 @@ typedef struct {
  *
  * Returns 0 or -1.
  */
-int elf_load(void *elf_data, void (**entry)(void), uintptr_t *image_end,
-             auxv_image_t *aux);
+int elf_load(const void *elf_data, size_t elf_size, void (**entry)(void),
+             uintptr_t *image_end, auxv_image_t *aux);
 
 #endif

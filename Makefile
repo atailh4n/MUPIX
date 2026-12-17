@@ -8,10 +8,10 @@ ENABLE_EXEC_TRACE ?= 0
 ENABLE_EXIT_TRACE ?= 0
 ENABLE_DAG_DEMO ?= 0
 ENABLE_DISPLAY_DEMO ?= 0
-# The kernel keeps the NIC on i386 (netsrv cannot drive virtio-pci from
-# ring 3); on riscv64 the user-space network server owns it.  See
+# The kernel keeps the NIC on i386/amd64 (netsrv cannot drive virtio-pci
+# from ring 3); on riscv64 the user-space network server owns it.  See
 # kernel/include/kernel/config.h.
-ENABLE_KERNEL_NET ?= $(if $(filter i386,$(ARCH)),1,0)
+ENABLE_KERNEL_NET ?= $(if $(filter i386 amd64,$(ARCH)),1,0)
 BUILD_DIR ?= build
 
 include arch/$(ARCH)/make.config
@@ -65,7 +65,7 @@ endif
 USER_CFLAGS_EFF = $(USER_CFLAGS)
 USER_DEPFLAGS   = $(DEPFLAGS)
 ifneq ($(findstring tcc,$(USER_CC_CMD)),)
-ifeq ($(ARCH),riscv64)
+ifneq ($(ARCH),i386)
 $(error USER_CC=tcc is only supported for ARCH=i386)
 endif
 # tcc rejects the clang freestanding flags and predates the compiler type
@@ -102,6 +102,7 @@ ARCH_OBJS = \
 	arch/i386/boot/syscall_entry.o \
 	arch/i386/boot/switch.o \
 	arch/i386/boot/ap_trampoline.o \
+	arch/i386/boot/usercopy.o \
 	arch/i386/kernel/arch_init.o \
 	arch/i386/kernel/percpu.o \
 	arch/i386/kernel/time.o \
@@ -128,6 +129,39 @@ ARCH_OBJS = \
 	arch/i386/drivers/virtio_gpu.o \
 	arch/i386/drivers/virtio_net.o \
 	arch/i386/multiboot/multiboot.o
+else ifeq ($(ARCH),amd64)
+ARCH_OBJS = \
+	arch/amd64/boot/boot.o \
+	arch/amd64/boot/vectors.o \
+	arch/amd64/boot/syscall_entry.o \
+	arch/amd64/boot/switch.o \
+	arch/amd64/boot/ap_trampoline.o \
+	arch/amd64/boot/usercopy.o \
+	arch/amd64/kernel/arch_init.o \
+	arch/amd64/kernel/percpu.o \
+	arch/amd64/kernel/time.o \
+	arch/amd64/kernel/gdt.o \
+	arch/amd64/kernel/idt.o \
+	arch/amd64/kernel/paging.o \
+	arch/amd64/kernel/mmio.o \
+	arch/amd64/kernel/smp.o \
+	arch/amd64/kernel/syscall.o \
+	arch/amd64/kernel/task.o \
+	arch/amd64/kernel/elf64.o \
+	arch/amd64/kernel/console.o \
+	arch/amd64/kernel/fb.o \
+	arch/amd64/kernel/panic.o \
+	arch/amd64/acpi/acpi.o \
+	arch/amd64/apic/apic.o \
+	arch/amd64/apic/lapic.o \
+	arch/amd64/apic/ioapic.o \
+	arch/amd64/drivers/vga.o \
+	arch/amd64/drivers/keyboard.o \
+	arch/amd64/drivers/ata.o \
+	arch/amd64/drivers/pci.o \
+	arch/amd64/drivers/virtio_gpu.o \
+	arch/amd64/drivers/virtio_net.o \
+	arch/amd64/multiboot/multiboot2.o
 else ifeq ($(ARCH),riscv64)
 # Minimal bring-up kernel: boot, paging, console, SBI, FDT, timer,
 # traps and main only.
@@ -147,6 +181,7 @@ ARCH_OBJS = \
 	arch/riscv64/kernel/timer.o \
 	arch/riscv64/kernel/trap.o \
 	arch/riscv64/kernel/trap_entry.o \
+	arch/riscv64/kernel/usercopy.o \
 	arch/riscv64/kernel/syscall.o \
 	arch/riscv64/drivers/virtio_mmio.o \
 	arch/riscv64/drivers/virtio_blk.o \
@@ -191,8 +226,7 @@ KERNEL_OBJS = \
 	kernel/process/process.o \
 	kernel/time/time_math.o \
 	kernel/time/timekeeper.o \
-	kernel/dag/dag.o \
-	kernel/dag/dag_run.o \
+	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
@@ -204,7 +238,6 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
-	kernel/block/block_ipc.o \
 	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
@@ -230,6 +263,54 @@ KERNEL_OBJS = \
 	kernel/pci/pci.o \
 	$(VIRTIO_OBJS) \
 	$(NET_OBJS)
+else ifeq ($(ARCH),amd64)
+KERNEL_OBJS = \
+	kernel/main.o \
+	kernel/panic.o \
+	kernel/mm/pmm.o \
+	kernel/mm/kmalloc.o \
+	kernel/mm/memmap.o \
+	kernel/mm/vma.o \
+	kernel/mm/user_vm.o \
+	kernel/mm/sched.o \
+	kernel/process/process.o \
+	kernel/time/time_math.o \
+	kernel/time/timekeeper.o \
+	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
+	kernel/exec/auxv.o \
+	kernel/random/random.o \
+	kernel/object/object.o \
+	kernel/object/service.o \
+	kernel/device/device.o \
+	kernel/ipc/ipc.o \
+	kernel/ipc/pipe.o \
+	kernel/ipc/futex.o \
+	kernel/mm/shmem.o \
+	kernel/display/display.o \
+	kernel/block/block.o \
+	kernel/block/partition.o \
+	kernel/console/console.o \
+	kernel/console/console_obj.o \
+	kernel/console/fb_console.o \
+	kernel/drivers/fb.o \
+	kernel/gpu/virtio_gpu.o \
+	libc/src/font8x8.o \
+	kernel/syscall/syscall.o \
+	kernel/syscall/errno.o \
+	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
+	kernel/acpi/acpi_aml.o \
+	kernel/acpi/acpi_madt.o \
+	kernel/fs/mupixfs.o \
+	kernel/fs/fat32.o \
+	kernel/fs/fat32_vfs.o \
+	kernel/fs/vfs.o \
+	kernel/fs/fd.o \
+	kernel/fs/boot_selftest.o \
+	libc/src/string.o \
+	libc/src/stdlib.o \
+	kernel/pci/pci.o \
+	$(VIRTIO_OBJS) \
+	$(NET_OBJS)
 else
 # riscv64: generic kernel core plus the object manager, the VFS/fd layer
 # the two filesystems and the riscv64 ELF64 loader.
@@ -245,8 +326,7 @@ KERNEL_OBJS = \
 	kernel/process/process.o \
 	kernel/time/time_math.o \
 	kernel/time/timekeeper.o \
-	kernel/dag/dag.o \
-	kernel/dag/dag_run.o \
+	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
 	kernel/exec/auxv.o \
 	kernel/random/random.o \
 	kernel/object/object.o \
@@ -258,7 +338,6 @@ KERNEL_OBJS = \
 	kernel/mm/shmem.o \
 	kernel/display/display.o \
 	kernel/block/block.o \
-	kernel/block/block_ipc.o \
 	kernel/block/partition.o \
 	kernel/console/console.o \
 	kernel/console/console_obj.o \
@@ -292,6 +371,9 @@ OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
 ifeq ($(ARCH),i386)
 LIBC_CRT0    = libc/src/crt0.o
 LIBC_SYSCALL = libc/src/syscall.o
+else ifeq ($(ARCH),amd64)
+LIBC_CRT0    = libc/src/crt0_amd64.o
+LIBC_SYSCALL = libc/src/syscall_amd64.o
 else
 LIBC_CRT0    = libc/src/crt0_riscv.o
 LIBC_SYSCALL = libc/src/syscall_riscv.o
@@ -480,6 +562,8 @@ $(R64_INITRD_OBJ): $(R64_INITRD_SRC)
 # i386 vs ELF64 riscv64 with __global_pointer$).
 ifeq ($(ARCH),i386)
 USER_LDSCRIPT = user/user.ld
+else ifeq ($(ARCH),amd64)
+USER_LDSCRIPT = user/user_amd64.ld
 else
 USER_LDSCRIPT = user/user64.ld
 endif
@@ -560,8 +644,8 @@ $(BARCH)/user/devtest/devtest: $(BARCH)/user/devtest/devtest.o $(BUILD_LIBC) $(U
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
 # The block server links only its own architecture's disk backend: ATA PIO
-# on i386, virtio-blk on riscv64 (see user/blksrv/dev.h).
-ifeq ($(ARCH),i386)
+# on i386/amd64, virtio-blk on riscv64 (see user/blksrv/dev.h).
+ifneq ($(filter i386 amd64,$(ARCH)),)
 BLKSRV_BACKEND = $(BARCH)/user/blksrv/ata.o
 else
 BLKSRV_BACKEND = $(BARCH)/user/blksrv/virtio_blk.o
@@ -815,10 +899,10 @@ $(BARCH)/user/proctest/proctest: $(BARCH)/user/proctest/proctest.o $(BUILD_LIBC)
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
 
-# crt0 assembly
-$(BARCH)/libc/src/crt0.o: libc/src/crt0.asm
+# crt0 assembly (GAS .S compiled via clang, no NASM required)
+$(BARCH)/libc/src/crt0.o: libc/src/crt0.S
 	@mkdir -p $(dir $@)
-	$(AS) $(ASFLAGS) $< -o $@
+	$(CC) $(USER_CFLAGS) $(TARGET) -c $< -o $@
 
 # riscv64 userlibc: startup, syscall entry and the C sources, all built
 # with the userland flags (lp64d) in the dedicated directory.
@@ -849,6 +933,16 @@ run: all
 
 run-headless: all
 	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
+else ifeq ($(ARCH),amd64)
+run: uefi-img
+	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
+		-bios /usr/share/ovmf/OVMF.fd \
+		-drive format=raw,file=$(UEFI_IMG) -serial stdio
+
+run-headless: uefi-img
+	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
+		-bios /usr/share/ovmf/OVMF.fd \
+		-drive format=raw,file=$(UEFI_IMG) -serial stdio -display none -no-reboot
 else
 run: all
 	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display curses
@@ -864,8 +958,60 @@ endif
 # image without GRUB's boot image.
 ISO_DIR = $(BUILD_DIR)/iso
 
-# The bootable ISO is an i386/multiboot artifact.
-ifeq ($(ARCH),i386)
+# Bootable UEFI GPT+FAT32 disk/USB image for amd64 (works on real 64-bit PCs).
+UEFI_EFI     = $(BARCH)/BOOTX64.EFI
+UEFI_IMG     = $(BARCH)/mupix-uefi.img
+UEFI_IMG_MB ?= 40
+
+GRUB_EFI_MODS = part_gpt part_msdos fat normal multiboot2 all_video efi_gop search search_fs_file configfile
+GRUB_EFI_INST = $(GRUB_EFI_MODS) terminal echo sleep halt reboot videoinfo
+
+ifeq ($(ARCH),amd64)
+$(UEFI_EFI): iso/boot/grub/grub_amd64.cfg
+	@mkdir -p $(dir $@)
+	@if command -v grub-mkstandalone >/dev/null 2>&1; then \
+		grub-mkstandalone -O x86_64-efi \
+			--locales="" --themes="" --fonts="" \
+			--modules="$(GRUB_EFI_MODS)" \
+			--install-modules="$(GRUB_EFI_INST)" \
+			-o $@ "boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg"; \
+	elif command -v grub2-mkstandalone >/dev/null 2>&1; then \
+		grub2-mkstandalone -O x86_64-efi \
+			--locales="" --themes="" --fonts="" \
+			--modules="$(GRUB_EFI_MODS)" \
+			--install-modules="$(GRUB_EFI_INST)" \
+			-o $@ "boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg"; \
+	else \
+		echo "Error: grub-mkstandalone (grub-efi-amd64-bin) is required for uefi-img"; \
+		exit 1; \
+	fi
+
+uefi-img: $(UEFI_EFI) $(KERNEL_BIN) $(INITRD) scripts/mk_uefi_img.py
+	python3 scripts/mk_uefi_img.py $(UEFI_IMG) $(UEFI_IMG_MB) \
+		EFI/BOOT/BOOTX64.EFI=$(UEFI_EFI) \
+		boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg \
+		boot/kernel.bin=$(KERNEL_BIN) \
+		boot/mupixfs.img=$(INITRD)
+
+iso: $(KERNEL_BIN) $(INITRD)
+	@rm -rf $(ISO_DIR)
+	@mkdir -p $(ISO_DIR)/boot/grub
+	@cp $(KERNEL_BIN) $(ISO_DIR)/boot/kernel.bin
+	@cp $(INITRD) $(ISO_DIR)/boot/mupixfs.img
+	@cp iso/boot/grub/grub_amd64.cfg $(ISO_DIR)/boot/grub/grub.cfg
+	@if command -v grub-mkrescue >/dev/null 2>&1; then \
+		grub-mkrescue -o mupix-amd64.iso $(ISO_DIR); \
+	elif command -v grub2-mkrescue >/dev/null 2>&1; then \
+		grub2-mkrescue -o mupix-amd64.iso $(ISO_DIR); \
+	else \
+		echo "Error: grub-mkrescue (plus xorriso) is required to build the ISO; use 'make ARCH=amd64 uefi-img' for a direct UEFI USB image."; \
+		exit 1; \
+	fi
+else ifeq ($(ARCH),i386)
+uefi-img:
+	@echo "uefi-img is for ARCH=amd64 (run: make ARCH=amd64 uefi-img)"
+	@exit 1
+
 iso: $(KERNEL_BIN) $(INITRD)
 	@rm -rf $(ISO_DIR)
 	@mkdir -p $(ISO_DIR)/boot/grub
@@ -883,8 +1029,12 @@ iso: $(KERNEL_BIN) $(INITRD)
 		exit 1; \
 	fi
 else
+uefi-img:
+	@echo "uefi-img is only supported for ARCH=amd64"
+	@exit 1
+
 iso:
-	@echo "iso is only supported for ARCH=i386"
+	@echo "iso is only supported for ARCH=i386 and ARCH=amd64"
 	@exit 1
 endif
 
@@ -919,8 +1069,15 @@ run-disk: disk
 		-device virtio-blk-device,drive=hd0
 endif
 
-# Bootable USB image: the GRUB ISO is hybrid (it boots from a raw disk as
-# well as from CD-ROM), so the ISO itself is the image to dd.
+# Bootable USB image: on i386 the hybrid GRUB ISO; on amd64 the UEFI GPT+FAT32 image.
+ifeq ($(ARCH),amd64)
+USB_IMG = $(UEFI_IMG)
+
+usb: uefi-img
+	@echo "Ready: $(USB_IMG) ($(shell du -h $(USB_IMG) | cut -f1))"
+	@echo "Write it to a USB stick (replace /dev/sdX carefully!) with:"
+	@echo "  sudo dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress conv=fsync"
+else
 USB_IMG = build/mupix-usb.img
 
 usb: iso
@@ -929,6 +1086,7 @@ usb: iso
 	@echo "Created $(USB_IMG) ($(shell du -h mupix.iso | cut -f1))"
 	@echo "Write it to a USB stick with:"
 	@echo "  dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress && sync"
+endif
 
 # Test targets
 test: test-build test-host
@@ -1020,4 +1178,4 @@ check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
 # Phony targets
-.PHONY: all build clean distclean run run-headless run-disk disk iso usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run musl-i386 musl-run-i386
+.PHONY: all build clean distclean run run-headless run-disk disk iso uefi-img usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run musl-i386 musl-run-i386

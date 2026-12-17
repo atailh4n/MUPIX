@@ -180,9 +180,12 @@ static void test_open_close(void)
                                &table, &handle, &granted),
                    OBJ_OK, "open by name");
     TEST_ASSERT(handle != OBJECT_HANDLE_INVALID, "handle is valid");
-    TEST_ASSERT(granted == OBJECT_ACCESS_ALL, "default security grants all");
+    TEST_ASSERT(granted == OBJECT_ACCESS_READ,
+                "least privilege grants only requested access");
     TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_READ) == object,
                 "handle resolves to the object");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_WRITE) == NULL,
+                "unrequested write bit is not granted");
 
     /* The handle now owns the only reference. */
     object_dereference(object);
@@ -308,6 +311,37 @@ static void test_access(void)
     TEST_ASSERT_EQ(object_open(object_root(), "acc", OBJECT_ACCESS_WRITE, 8,
                                &table, &handle, NULL),
                    OBJ_ERR_ACCESS, "open with un-granted bit fails");
+
+    TEST_ASSERT_EQ(object_open(object_root(), "acc", 0, 8,
+                               &table, &handle, NULL),
+                   OBJ_ERR_ACCESS, "open with zero access fails");
+
+    /* Owner requesting READ only gets READ (no privilege inflation). */
+    TEST_ASSERT_EQ(object_open(object_root(), "acc", OBJECT_ACCESS_READ, 7,
+                               &table, &handle, &granted),
+                   OBJ_OK, "owner opens read-only");
+    TEST_ASSERT_EQ(granted, OBJECT_ACCESS_READ,
+                   "owner read-only grant is not inflated");
+    TEST_ASSERT(object_from_handle(&table, handle, OBJECT_ACCESS_WRITE) == NULL,
+                "owner read-only handle denies write");
+    TEST_ASSERT_EQ(object_close(&table, handle), OBJ_OK,
+                   "close owner read-only handle");
+
+    /* mode == 0 object: non-owner cannot bypass even with access == 0. */
+    {
+        object_security_t locked = { .owner_id = 0, .mode = 0 };
+        object_header_t *priv = make_named("priv", &counting_type, 0, &locked);
+        TEST_ASSERT(priv != NULL, "mode-0 object created");
+        TEST_ASSERT_EQ(object_open(object_root(), "priv", 0, 8,
+                                   &table, &handle, NULL),
+                       OBJ_ERR_ACCESS,
+                       "non-owner cannot open mode-0 object with access == 0");
+        TEST_ASSERT_EQ(object_open(object_root(), "priv", OBJECT_ACCESS_READ, 8,
+                                   &table, &handle, NULL),
+                       OBJ_ERR_ACCESS,
+                       "non-owner cannot open mode-0 object with READ");
+        cleanup_named(priv);
+    }
 
     cleanup_named(object);
     object_handle_table_destroy(&table);

@@ -64,6 +64,7 @@ typedef struct virtio_net_dev
     uint16_t tx_next;
 
     uint32_t hdr_len; /* virtio-net header before each frame */
+    spinlock_t rx_lock;
     spinlock_t tx_lock;
 } virtio_net_dev_t;
 
@@ -152,26 +153,42 @@ static void vnet_rx_post_all(void)
 static int vnet_poll(netdev_t *net)
 {
     virtio_net_dev_t *dev = net->driver_data;
+    uint8_t frame_copy[NET_BUF_SIZE];
     int count = 0;
-    uint32_t id, len;
 
     if (!dev->ready)
         return 0;
 
-    /* One pass over the RX ring at most: the device can only have
-     * consumed descriptors we posted. */
+    /*
+     * One pass over the RX ring at most.  Hold rx_lock ONLY while popping
+     * the used descriptor, copying the payload out, and re-posting the
+     * descriptor; drop rx_lock before invoking net_receive() so re-entrant
+     * polling or concurrent TX cannot deadlock.
+     */
     for (uint32_t budget = 0; budget < NET_RX_BUFS; budget++)
     {
+        uint32_t id = 0, len = 0;
+        size_t frame_len = 0;
+        int have_frame = 0;
+
+        spin_lock(&dev->rx_lock);
         if (!virtio_queue_pop_used(dev->rxq, &id, &len))
+        {
+            spin_unlock(&dev->rx_lock);
             break;
+        }
 
         if (id < NET_RX_BUFS)
         {
             if (len >= dev->hdr_len && len <= NET_BUF_SIZE)
             {
-                net_receive(net, dev->rx_buf[id] + dev->hdr_len,
-                            len - dev->hdr_len);
-                count++;
+                frame_len = len - dev->hdr_len;
+                if (frame_len > 0)
+                {
+                    memcpy(frame_copy, dev->rx_buf[id] + dev->hdr_len,
+                           frame_len);
+                    have_frame = 1;
+                }
             }
             else
             {
@@ -185,6 +202,13 @@ static int vnet_poll(netdev_t *net)
         {
             net->stats.rx_dropped++;
         }
+        spin_unlock(&dev->rx_lock);
+
+        if (have_frame)
+        {
+            net_receive(net, frame_copy, frame_len);
+            count++;
+        }
     }
 
     vnet_ack_interrupt();
@@ -194,7 +218,7 @@ static int vnet_poll(netdev_t *net)
 static int vnet_send(netdev_t *net, const void *frame, size_t len)
 {
     virtio_net_dev_t *dev = net->driver_data;
-    uint32_t irq, id = 0, used_len = 0;
+    uint32_t id = 0, used_len = 0;
     uint16_t slot;
     int rc = -1;
 
@@ -202,7 +226,11 @@ static int vnet_send(netdev_t *net, const void *frame, size_t len)
         len + dev->hdr_len > NET_BUF_SIZE)
         return -1;
 
-    spin_lock_irqsave(&dev->tx_lock, &irq);
+    /*
+     * Never called from an IRQ handler: use a plain spin_lock() so the
+     * bounded completion poll does not disable timer interrupts.
+     */
+    spin_lock(&dev->tx_lock);
     if (dev->tx_broken)
         goto out;
 
@@ -233,7 +261,7 @@ static int vnet_send(netdev_t *net, const void *frame, size_t len)
     rc = 0;
 
 out:
-    spin_unlock_irqrestore(&dev->tx_lock, irq);
+    spin_unlock(&dev->tx_lock);
     return rc;
 }
 
@@ -306,6 +334,7 @@ int virtio_net_init_transport(const virtio_net_transport_t *transport,
     vnet.tp = *transport;
     vnet.rxq = transport->rxq;
     vnet.txq = transport->txq;
+    vnet.rx_lock = (spinlock_t)SPINLOCK_INIT;
     vnet.tx_lock = (spinlock_t)SPINLOCK_INIT;
 
     /*

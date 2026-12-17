@@ -11,7 +11,6 @@
 #include <kernel/task.h>
 
 #include <arch/spinlock.h>
-#include <arch/user.h>
 
 
 /*
@@ -192,16 +191,10 @@ int pipe_read(struct object_header *object, void *buf, size_t len,
 
     spin_lock_irqsave(&pipe->lock, &flags);
     for (;;) {
+        sched_task_t *cur = sched_get_current();
+
         if (pipe->ring.used > 0) {
-            /*
-             * @buf is user memory.  The syscall layer brackets the whole
-             * call, but a block in between loses the arch's user-access
-             * window (SUM on riscv64 is CPU state, not part of the task
-             * context), so the copy is bracketed again here.
-             */
-            const uintptr_t old = arch_user_access_begin();
             n = pipe_ring_pop(&pipe->ring, (uint8_t *)buf, (uint32_t)len);
-            arch_user_access_end(old);
             /* Space appeared: blocked writers may proceed. */
             pipe_wake_all(&pipe->writers, 0);
             spin_unlock_irqrestore(&pipe->lock, flags);
@@ -215,6 +208,11 @@ int pipe_read(struct object_header *object, void *buf, size_t len,
             return 0;
         }
 
+        if (cur && cur->exit_requested) {
+            spin_unlock_irqrestore(&pipe->lock, flags);
+            return -EINTR;
+        }
+
         if (nonblock) {
             spin_unlock_irqrestore(&pipe->lock, flags);
             return -EAGAIN;
@@ -224,7 +222,7 @@ int pipe_read(struct object_header *object, void *buf, size_t len,
         spin_unlock_irqrestore(&pipe->lock, flags);
         sched_block_finish();
 
-        /* Woken (data or EOF arrived): re-check under the lock. */
+        /* Woken (data, EOF, or signal): re-check under the lock. */
         spin_lock_irqsave(&pipe->lock, &flags);
     }
 }
@@ -247,18 +245,22 @@ int pipe_write(struct object_header *object, const void *buf, size_t len,
 
     spin_lock_irqsave(&pipe->lock, &flags);
     for (;;) {
+        sched_task_t *cur = sched_get_current();
+
         /* No reader left: the write can never be consumed. */
         if (pipe->read_closed) {
             spin_unlock_irqrestore(&pipe->lock, flags);
             return -EPIPE;
         }
 
+        if (cur && cur->exit_requested) {
+            spin_unlock_irqrestore(&pipe->lock, flags);
+            return -EINTR;
+        }
+
         if (pipe->ring.used < PIPE_BUF_SIZE) {
-            /* See pipe_read: re-bracket user access after any block. */
-            const uintptr_t old = arch_user_access_begin();
             n = pipe_ring_push(&pipe->ring, (const uint8_t *)buf,
                                (uint32_t)len);
-            arch_user_access_end(old);
             /* Data appeared: blocked readers may proceed. */
             pipe_wake_all(&pipe->readers, 0);
             spin_unlock_irqrestore(&pipe->lock, flags);

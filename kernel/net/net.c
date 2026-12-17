@@ -17,6 +17,7 @@
 
 static netdev_t *net_head;
 static unsigned net_count;
+static int net_rx_depth;
 
 static uint64_t (*net_tick_source)(void);
 
@@ -66,17 +67,38 @@ void net_reset(void)
     net_head = NULL;
     net_count = 0;
     net_tick_source = NULL;
+    __atomic_store_n(&net_rx_depth, 0, __ATOMIC_RELEASE);
     icmp_reset();
     udp_reset();
     tcp_reset();
+}
+
+int net_in_rx(void)
+{
+    return __atomic_load_n(&net_rx_depth, __ATOMIC_ACQUIRE) > 0;
 }
 
 void net_receive(netdev_t *dev, const void *frame, size_t len)
 {
     if (!dev || !frame || len == 0)
         return;
+
+    /*
+     * Bound receive re-entrancy so a crafted packet flood triggering TX
+     * paths (ICMP echo / TCP ACK -> ARP -> net_poll -> net_receive) can
+     * never overflow the kernel stack.
+     */
+    const int depth = __atomic_add_fetch(&net_rx_depth, 1, __ATOMIC_ACQ_REL);
+    if (depth > 2)
+    {
+        __atomic_sub_fetch(&net_rx_depth, 1, __ATOMIC_ACQ_REL);
+        dev->stats.rx_dropped++;
+        return;
+    }
+
     dev->stats.rx_frames++;
     ethernet_receive(dev, (const uint8_t *)frame, len);
+    __atomic_sub_fetch(&net_rx_depth, 1, __ATOMIC_ACQ_REL);
 }
 
 int net_poll(netdev_t *dev)

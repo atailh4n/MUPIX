@@ -64,6 +64,10 @@ SECTIONS
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_BASE + __boot_end) ALIGN(4096) {
         __rodata_start = .;
         *(.rodata*)
+        . = ALIGN(8);
+        __ex_table_start = .;
+        KEEP(*(.ex_table))
+        __ex_table_end = .;
         . = ALIGN(4096);
         __rodata_end = .;
     }

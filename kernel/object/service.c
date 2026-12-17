@@ -109,16 +109,10 @@ int service_publish(int fd, const char *name)
     if (rc < 0)
         return rc;
 
+    /* fd_get_object() returns a referenced object, pinning it across naming. */
     object_header_t *object = fd_get_object(fd, 0);
     if (!object)
         return -EBADF;
-
-    /*
-     * Pin the object: threads of one process share the descriptor table, so
-     * another thread could close @fd (and drop the last reference) while we
-     * are naming it.  The name itself stays weak.
-     */
-    object_reference(object);
 
     spin_lock_irqsave(&service_lock, &flags);
 
@@ -172,30 +166,15 @@ int service_unpublish(const char *name)
 
 int service_open(const char *name, uint32_t access)
 {
-    task_t *task = task_get_current();
-    handle_t handle;
-    uint32_t granted;
     int rc;
-    int fd;
 
     rc = service_name_check(name);
     if (rc < 0)
         return rc;
+    if (access == 0)
+        return -EACCES;
     if (!service_directory)
         return -ENODEV;
-    if (!task || !task->proc || !task->proc->objects)
-        return -EBADF;
 
-    rc = object_open(service_directory, name, access, task->proc->uid,
-                     task->proc->objects, &handle, &granted);
-    if (rc != OBJ_OK)
-        return errno_from_object(rc);
-    (void)granted;
-
-    fd = fd_install_handle(handle);
-    if (fd < 0) {
-        object_close(task->proc->objects, handle);
-        return fd;
-    }
-    return fd;
+    return fd_open_object_at(service_directory, name, access);
 }

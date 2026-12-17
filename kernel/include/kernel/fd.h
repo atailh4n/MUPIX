@@ -231,12 +231,22 @@ void fd_close_cloexec(void);
  */
 
 /**
- * fd_get_object - Resolve @fd to a borrowed object
+ * fd_get_object - Resolve @fd to a REFERENCED object
  *
- * @access is the required access mask (OBJECT_ACCESS_*).  Returns NULL for
- * an out-of-range/free fd or when the handle lacks @access.
+ * @access is the required access mask (OBJECT_ACCESS_*).  Returns a
+ * referenced object (caller MUST call object_dereference()) or NULL for an
+ * out-of-range/free fd or when the handle lacks @access.
  */
 object_header_t *fd_get_object(int fd, uint32_t access);
+
+/**
+ * fd_open_object_at - Open @name below @dir and install a descriptor atomically
+ *
+ * Resolves @name below @dir with @access under the current process's uid,
+ * allocates a handle and fd slot under proc->fd_lock, and returns the new
+ * fd or a negative errno.
+ */
+int fd_open_object_at(object_header_t *dir, const char *name, uint32_t access);
 
 /**
  * fd_install_object - Install @object in the lowest free fd

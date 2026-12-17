@@ -85,7 +85,7 @@ void *mmio_map(phys_addr_t phys, size_t len, const char *name)
     const uint64_t start = (uint64_t)phys & ~0xFFFULL;
     const uint64_t end = ((uint64_t)phys + (uint64_t)len + 0xFFFULL) & ~0xFFFULL;
 
-    if (end <= start)
+    if (end <= start || end > 0x100000000ULL)
         return NULL;
 
     const uint64_t pages = (end - start) / PMM_FRAME_SIZE;

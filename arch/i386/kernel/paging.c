@@ -9,10 +9,13 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <arch/apic.h>
+#include <arch/lapic.h>
 #include <arch/memlayout.h>
 #include <arch/multiboot.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
+#include <arch/spinlock.h>
 #include <arch/vga.h>
 
 /**
@@ -38,6 +41,82 @@
 
 /* Physical address of the directory paging_init() built (shared). */
 static phys_addr_t kernel_dir_phys = 0;
+
+/* SMP TLB shootdown synchronization. */
+static spinlock_t tlb_shootdown_lock;
+static volatile uint32_t tlb_shootdown_pending;
+
+static inline void tlb_flush_local_all(void)
+{
+    uint32_t cr3;
+    asm volatile("mov %%cr3, %0\n"
+                 "mov %0, %%cr3\n"
+                 : "=&r"(cr3)
+                 :
+                 : "memory");
+}
+
+void paging_tlb_shootdown_ipi(void)
+{
+    tlb_flush_local_all();
+    __atomic_sub_fetch(&tlb_shootdown_pending, 1, __ATOMIC_RELEASE);
+}
+
+void paging_tlb_shootdown_all(void)
+{
+    tlb_flush_local_all();
+
+    if (!apic_enabled() || cpu_count() <= 1)
+        return;
+
+    uint32_t others = 0;
+    const uint32_t self_idx = this_cpu()->index;
+    for (uint32_t i = 0; i < cpu_count(); i++)
+    {
+        if (i != self_idx && cpus[i].online)
+            others++;
+    }
+    if (others == 0)
+        return;
+
+    /*
+     * Serialize remote shootdowns.  While spinning for acks, spin with
+     * interrupts disabled only around the IPI dispatch? Wait: if two CPUs
+     * call shootdown simultaneously with IRQs off, they could deadlock if
+     * one holds the lock while the other cannot handle IPI!  So use trylock
+     * with pause, and if caller entered with IF=1 we stay interruptible
+     * while waiting for the lock.
+     */
+    while (!spin_trylock(&tlb_shootdown_lock))
+        asm volatile("pause" ::: "memory");
+
+    __atomic_store_n(&tlb_shootdown_pending, others, __ATOMIC_RELEASE);
+    if (lapic_send_ipi_all_others(LAPIC_TLB_SHOOTDOWN_VECTOR) == 0)
+    {
+        for (uint32_t spin = 0; spin < 10000000u; spin++)
+        {
+            if (__atomic_load_n(&tlb_shootdown_pending, __ATOMIC_ACQUIRE) == 0)
+                break;
+            asm volatile("pause" ::: "memory");
+        }
+    }
+    else
+    {
+        __atomic_store_n(&tlb_shootdown_pending, 0, __ATOMIC_RELEASE);
+    }
+
+    spin_unlock(&tlb_shootdown_lock);
+}
+
+static bool pt_is_empty(const uint32_t *pt)
+{
+    for (uint32_t i = 0; i < 1024; i++)
+    {
+        if (pt[i] & PAGING_PAGE_PRESENT)
+            return false;
+    }
+    return true;
+}
 
 uint32_t *paging_current_dir(void)
 {
@@ -208,12 +287,17 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
     if (dir == NULL)
         return;
 
-    const bool active = (dir == paging_current_dir());
     const uint32_t end = vaddr + (uint32_t)len;
+    bool unmapped_any = false;
+    phys_addr_t empty_pts[16];
+    uint32_t empty_pt_count = 0;
 
     for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
     {
-        const uint32_t pde = dir[page >> 22];
+        const uint32_t pd_idx = page >> 22;
+        if (pd_idx >= 768)
+            break;
+        const uint32_t pde = dir[pd_idx];
 
         if (!(pde & PAGING_PAGE_PRESENT))
             continue;
@@ -225,17 +309,27 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
             continue;
 
         pt[index] = 0;
+        unmapped_any = true;
 
-        if (active)
+        /* Reclaim page table when leaving its 4 MiB span if completely empty. */
+        if ((index == 1023 || page + 0x1000 >= end) && pt_is_empty(pt) &&
+            empty_pt_count < 16)
         {
-            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+            empty_pts[empty_pt_count++] = pde & ~0xFFFu;
+            dir[pd_idx] = 0;
         }
     }
+
+    if (unmapped_any)
+        paging_tlb_shootdown_all();
+
+    for (uint32_t i = 0; i < empty_pt_count; i++)
+        pmm_free(empty_pts[i]);
 }
 
 /*
- * Same walk as paging_user_unmap_range(), but the frame behind each present
- * leaf is returned to the PMM.  Only anonymous mappings may use this.
+ * Same walk as paging_user_unmap_range(), returning each present leaf frame
+ * to the PMM ONLY AFTER the PTE is cleared and every CPU's TLB is flushed.
  */
 void paging_user_unmap_range_free(phys_addr_t dir_phys, uint32_t vaddr,
                                   size_t len)
@@ -248,12 +342,16 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uint32_t vaddr,
     if (dir == NULL)
         return;
 
-    const bool active = (dir == paging_current_dir());
     const uint32_t end = vaddr + (uint32_t)len;
+    phys_addr_t frames[64];
+    uint32_t count = 0;
 
     for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
     {
-        const uint32_t pde = dir[page >> 22];
+        const uint32_t pd_idx = page >> 22;
+        if (pd_idx >= 768)
+            break;
+        const uint32_t pde = dir[pd_idx];
 
         if (!(pde & PAGING_PAGE_PRESENT))
             continue;
@@ -264,18 +362,46 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uint32_t vaddr,
         if (!(pt[index] & PAGING_PAGE_PRESENT))
             continue;
 
-        pmm_free(pt[index] & ~0xFFFu);
+        const phys_addr_t pa = pt[index] & ~0xFFFu;
+        /* Step 1: clear PTE first. */
         pt[index] = 0;
+        frames[count++] = pa;
 
-        if (active)
-            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+        if ((index == 1023 || page + 0x1000 >= end) && pt_is_empty(pt))
+        {
+            if (count == 64)
+            {
+                /* Step 2: flush all CPUs before freeing batch. */
+                paging_tlb_shootdown_all();
+                for (uint32_t k = 0; k < count; k++)
+                    pmm_free(frames[k]);
+                count = 0;
+            }
+            dir[pd_idx] = 0;
+            frames[count++] = pde & ~0xFFFu;
+        }
+
+        if (count == 64)
+        {
+            paging_tlb_shootdown_all();
+            for (uint32_t k = 0; k < count; k++)
+                pmm_free(frames[k]);
+            count = 0;
+        }
+    }
+
+    if (count > 0)
+    {
+        /* Step 2: flush local + remote TLBs BEFORE Step 3: pmm_free(). */
+        paging_tlb_shootdown_all();
+        for (uint32_t k = 0; k < count; k++)
+            pmm_free(frames[k]);
     }
 }
 
 /*
- * Rewrite leaf permissions.  The frame address is preserved and only the
- * PRESENT/USER/RW bits are rebuilt, so a PROT_NONE page stays present with
- * U=0: ring 3 faults on it while paging_destroy_dir() can still free it.
+ * Rewrite leaf permissions while preserving cache attributes (PCD|PWT).
+ * Flushes all CPUs' TLBs so permission downgrades take effect SMP-wide.
  */
 void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
                          uint32_t prot)
@@ -288,12 +414,15 @@ void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
     if (dir == NULL)
         return;
 
-    const bool active = (dir == paging_current_dir());
     const uint32_t end = vaddr + (uint32_t)len;
+    bool changed = false;
 
     for (uint32_t page = vaddr & ~0xFFFu; page < end; page += 0x1000)
     {
-        const uint32_t pde = dir[page >> 22];
+        const uint32_t pd_idx = page >> 22;
+        if (pd_idx >= 768)
+            break;
+        const uint32_t pde = dir[pd_idx];
 
         if (!(pde & PAGING_PAGE_PRESENT))
             continue;
@@ -304,7 +433,8 @@ void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
         if (!(pt[index] & PAGING_PAGE_PRESENT))
             continue;
 
-        uint32_t flags = PAGING_PAGE_PRESENT;
+        const uint32_t cache_bits = pt[index] & (PAGING_PAGE_PCD | PAGING_PAGE_PWT);
+        uint32_t flags = PAGING_PAGE_PRESENT | cache_bits;
         if (prot != 0)
         {
             flags |= PAGING_PAGE_USER;
@@ -313,10 +443,11 @@ void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
         }
 
         pt[index] = (pt[index] & ~0xFFFu) | flags;
-
-        if (active)
-            asm volatile("invlpg (%0)" ::"r"(page) : "memory");
+        changed = true;
     }
+
+    if (changed)
+        paging_tlb_shootdown_all();
 }
 
 /*
@@ -469,14 +600,14 @@ void paging_init(const boot_memmap_t *memmap, const multiboot_info_t *mb_info)
     console_puts("[OK] paging init (direct map @ 0xC0000000)\n");
 }
 
-void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
+int map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 {
     const uint32_t pd_idx = vaddr >> 22;
     const uint32_t pt_idx = (vaddr >> 12) & 0x3FF;
 
     uint32_t *page_dir = paging_current_dir();
     if (page_dir == NULL)
-        panic("map_page: paging not initialized");
+        return -1;
 
     /*
      * User pages live in the private lower half only.  A user mapping at
@@ -484,13 +615,13 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
      * image into ring 3.
      */
     if ((flags & PAGING_PAGE_USER) && vaddr >= KERNEL_VIRT_BASE)
-        panic("map_page: user mapping above KERNEL_VIRT_BASE");
+        return -1;
 
     if (!(page_dir[pd_idx] & PAGING_PAGE_PRESENT))
     {
         const phys_addr_t new_pt = pmm_alloc();
         if (new_pt == 0)
-            panic("map_page: out of memory for page table");
+            return -1;
         uint32_t *pt = (uint32_t *)phys_to_virt(new_pt);
         memset(pt, 0, PMM_FRAME_SIZE);
         page_dir[pd_idx] = (uint32_t)new_pt | PAGING_PAGE_PRESENT |
@@ -505,6 +636,7 @@ void map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     pt[pt_idx] = paddr | flags;
 
     asm volatile("invlpg (%0)" ::"r"(vaddr) : "memory");
+    return 0;
 }
 
 phys_addr_t paging_kernel_dir_phys(void)
@@ -566,7 +698,7 @@ void paging_destroy_dir(phys_addr_t dir_phys)
     pmm_free(dir_phys);
 }
 
-phys_addr_t paging_clone_dir(phys_addr_t src_phys)
+phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas)
 {
     if (src_phys == 0)
         src_phys = kernel_dir_phys;
@@ -592,15 +724,20 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys)
             if (!(src_pt[j] & PAGING_PAGE_PRESENT))
                 continue;
 
-            /*
-             * Device MMIO mappings are not inherited (no VMA is cloned for
-             * them) and their leaves point at hardware, not RAM: copying
-             * one through the direct map would fault.  Skip the reserved
-             * user/device area entirely.
-             */
             const uint32_t vaddr = (i << 22) | (j << 12);
+            const uint32_t src_pa = src_pt[j] & ~0xFFFu;
+
+            /*
+             * Skip non-inherited mappings: device MMIO windows, SHM/display
+             * framebuffer mappings (which live outside DIRECT_MAP_LIMIT and
+             * have no cloned VMA), or any physical frame outside direct map.
+             */
+            if (vma_addr_skip_fork(src_vmas, vaddr))
+                continue;
             if (vaddr >= (uint32_t)DEVICE_MMIO_AREA_BASE &&
                 vaddr - (uint32_t)DEVICE_MMIO_AREA_BASE < DEVICE_MMIO_AREA_SIZE)
+                continue;
+            if (src_pa >= DIRECT_MAP_LIMIT)
                 continue;
 
             const phys_addr_t frame = pmm_alloc();
@@ -610,8 +747,7 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys)
                 return 0;
             }
 
-            memcpy(phys_to_virt(frame), phys_to_virt(src_pt[j] & ~0xFFFu),
-                   PMM_FRAME_SIZE);
+            memcpy(phys_to_virt(frame), phys_to_virt(src_pa), PMM_FRAME_SIZE);
 
             if (!(dst[i] & PAGING_PAGE_PRESENT))
             {

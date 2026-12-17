@@ -43,6 +43,10 @@ SECTIONS
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_BASE) ALIGN(4K)
     {
         *(.rodata*)
+        . = ALIGN(4);
+        __ex_table_start = .;
+        KEEP(*(.ex_table))
+        __ex_table_end = .;
     }
 
     .data : AT(ADDR(.data) - KERNEL_VIRT_BASE) ALIGN(4K)

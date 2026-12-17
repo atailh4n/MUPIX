@@ -104,6 +104,38 @@ __attribute__((naked)) static int thread_spawn(spawn_t *s)
         "hlt\n");
 }
 
+#elif defined(__x86_64__)
+__attribute__((naked)) static int thread_spawn(spawn_t *s)
+{
+    __asm__ volatile(
+        "pushq %rbx\n"
+        "pushq %rbp\n"
+        "movq %rsp, %rbp\n"
+        "movq %rdi, %rbx\n"       /* s */
+        "movq 8(%rbx), %rsi\n"    /* stack */
+        "movq 40(%rbx), %rax\n"   /* fn */
+        "movq %rax, -8(%rsi)\n"
+        "movq 48(%rbx), %rax\n"   /* arg */
+        "movq %rax, -16(%rsi)\n"
+        "movq 0(%rbx), %rdi\n"    /* flags */
+        "movq 16(%rbx), %rdx\n"   /* ptid */
+        "movq 24(%rbx), %r10\n"   /* ctid */
+        "movq 32(%rbx), %r8\n"    /* tls */
+        "movq $59, %rax\n"
+        "syscall\n"
+        "testq %rax, %rax\n"
+        "jnz 1f\n"
+        "movq -8(%rsp), %rax\n"   /* child: fn */
+        "movq -16(%rsp), %rdi\n"  /* child: arg */
+        "subq $16, %rsp\n"
+        "call *%rax\n"
+        "ud2\n"
+        "1:\n"
+        "movq %rbp, %rsp\n"
+        "popq %rbp\n"
+        "popq %rbx\n"
+        "ret\n");
+}
 #elif defined(__riscv)
 
 /*

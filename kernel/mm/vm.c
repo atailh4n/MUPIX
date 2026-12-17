@@ -7,6 +7,7 @@
 #include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <arch/idt.h>
+#include <kernel/ex_table.h>
 #include <kernel/panic.h>
 #include <kernel/sched.h>
 #include <string.h>
@@ -33,15 +34,22 @@ void vm_init(void)
 
 int vm_map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
 {
+    int allocated = 0;
     // If no physical address provided, allocate one from PMM
     if (paddr == 0)
     {
         paddr = pmm_alloc();
         if (paddr == 0)
             return -1;
+        allocated = 1;
     }
 
-    map_page(vaddr, paddr, flags);
+    if (map_page(vaddr, paddr, flags) < 0)
+    {
+        if (allocated)
+            pmm_free(paddr);
+        return -1;
+    }
     return 0;
 }
 
@@ -98,6 +106,21 @@ int vm_get_page_info(uint32_t vaddr, uint32_t *paddr, uint32_t *flags)
  */
 void vm_handle_fault(struct regs *r)
 {
+    /*
+     * Check kernel exception fixup table before printing or panicking:
+     * a fault inside arch_usercopy_raw/arch_strncpy_from_user_raw is an
+     * expected -EFAULT (e.g. sibling thread unmapping a page mid-copy).
+     */
+    if ((r->cs & 3) != 3)
+    {
+        const uintptr_t fixup = ex_table_lookup(r->eip);
+        if (fixup != 0)
+        {
+            r->eip = (uint32_t)fixup;
+            return;
+        }
+    }
+
     uint32_t faulting_address;
     asm volatile("mov %%cr2, %0" : "=r"(faulting_address));
 

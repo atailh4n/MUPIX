@@ -11,8 +11,6 @@
 #include <kernel/syscall.h>
 #include <kernel/task.h>
 
-#include <arch/user.h>
-
 /*
  * The console object: the handle-able face of the console.
  *
@@ -53,29 +51,20 @@ int console_input_read(void *buf, size_t len, size_t *done)
 
     for (;;)
     {
+        sched_task_t *cur = sched_get_current();
+        if (cur && cur->exit_requested)
+            return -EINTR;
+
         const int got = arch_syscall_getchar();
 
         if (got < 0)
             return -ENODEV; /* no input source on this platform */
         if (got > 0)
         {
-            /*
-             * @buf is user memory.  A block above loses the arch's
-             * user-access window (SUM on riscv64 is CPU state), so the
-             * single store is bracketed again here -- same reasoning as
-             * the pipe copy.
-             */
-            const uintptr_t old = arch_user_access_begin();
             *(char *)buf = (char)got;
-            arch_user_access_end(old);
             *done = 1;
             return 0;
         }
-        /*
-         * About to wait for the next key: push any pending partial line
-         * (the prompt, the last echoed character) to the framebuffer.
-         * Complete lines flush on their own; a no-op without a display.
-         */
         fb_console_flush();
         task_yield();
     }

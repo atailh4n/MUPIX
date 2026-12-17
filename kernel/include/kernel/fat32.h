@@ -30,6 +30,17 @@
 /* Maximum number of path components accepted by the resolver. */
 #define FAT32_MAX_COMPONENTS 32
 
+/* Built-in write-through sector cache geometry (embedded in volume). */
+#define FAT32_CACHE_SLOTS 8
+#define FAT32_MAX_SECTOR  4096
+
+typedef struct fat32_cache_slot {
+    uint64_t lba;
+    uint32_t lru;
+    bool valid;
+    uint8_t data[FAT32_MAX_SECTOR];
+} fat32_cache_slot_t;
+
 /* Status codes (all errors are negative). */
 #define FAT32_OK              0   /* success */
 #define FAT32_ERR_INVALID   (-1)  /* bad argument / unusable device */
@@ -78,6 +89,15 @@ typedef struct fat32_volume {
     uint32_t fsinfo_free;
     bool fsinfo_next_valid;
     uint32_t fsinfo_next;
+
+    /*
+     * Write-through device-sector cache: eliminates stack bounce buffers
+     * and avoids re-reading hot FAT and directory sectors on every 4-byte
+     * FAT entry or 32-byte dirent access.
+     */
+    int cache_lock;
+    uint32_t cache_clock;
+    fat32_cache_slot_t cache[FAT32_CACHE_SLOTS];
 } fat32_volume_t;
 
 /**
@@ -125,6 +145,13 @@ typedef struct fat32_file {
  * the optional FSInfo.  Returns FAT32_OK or a negative FAT32_* status.
  */
 int fat32_mount(fat32_volume_t *vol, block_device_t *dev);
+
+/**
+ * fat32_cache_invalidate - Drop all cached device sectors for @vol.
+ *
+ * Needed only if the backing storage is modified outside the FAT32 driver.
+ */
+void fat32_cache_invalidate(fat32_volume_t *vol);
 
 /** fat32_lookup - Resolve an absolute path to a directory entry. */
 int fat32_lookup(fat32_volume_t *vol, const char *path,

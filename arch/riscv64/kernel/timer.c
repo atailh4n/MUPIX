@@ -4,6 +4,7 @@
  */
 #include <stdint.h>
 #include <arch/console.h>
+#include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <arch/timer.h>
 #include <kernel/time.h>
@@ -111,11 +112,10 @@ void timer_enable(void)
     asm volatile("csrs sstatus, %0" : : "r"(1ULL << 1) : "memory"); /* SIE  */
 }
 
-void timer_tick(void)
+void timer_tick(int from_user)
 {
-    __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
-    /* Anchor the monotonic clock's sub-tick fraction to this instant. */
-    time_note_tick_counter();
+    if (this_cpu()->index == 0)
+        __atomic_add_fetch(&ticks, 1, __ATOMIC_RELAXED);
 
     /*
      * Re-arm (and clear the pending S-mode timer bit) BEFORE handing the
@@ -126,7 +126,7 @@ void timer_tick(void)
     timer_arm();
 
     /* Charge the running task and preempt it when its slice expires. */
-    sched_tick();
+    sched_tick(from_user);
 }
 
 uint64_t timer_frequency(void)

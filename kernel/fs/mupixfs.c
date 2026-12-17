@@ -15,23 +15,79 @@ static void *mupixfs_base = NULL;
 static struct mupixfs_header *header = NULL;
 static struct mupixfs_entry *entries = NULL;
 
+static size_t mupixfs_entry_namelen(const struct mupixfs_entry *e)
+{
+    size_t n = 0;
+
+    while (n < sizeof(e->name) && e->name[n] != '\0')
+        n++;
+    return n;
+}
+
+static int mupixfs_name_eq(const struct mupixfs_entry *e, const char *name)
+{
+    size_t elen = mupixfs_entry_namelen(e);
+    size_t nlen = strlen(name);
+
+    return elen == nlen && memcmp(e->name, name, nlen) == 0;
+}
+
+static int mupixfs_entry_valid(const struct mupixfs_entry *e)
+{
+    uint64_t data_start;
+
+    if (!header)
+        return 0;
+    data_start = (uint64_t)sizeof(struct mupixfs_header) +
+                 (uint64_t)header->num_files * sizeof(struct mupixfs_entry);
+    if ((uint64_t)e->offset < data_start)
+        return 0;
+    if ((uint64_t)e->offset + (uint64_t)e->size > (uint64_t)header->image_size)
+        return 0;
+    return 1;
+}
+
 void mupixfs_init(void *mmap_addr)
 {
-    mupixfs_base = (void *)mmap_addr;
-    header = (struct mupixfs_header *)mmap_addr;
+    struct mupixfs_header *hdr;
+    uint32_t max_entries;
+
+    mupixfs_base = NULL;
+    header = NULL;
+    entries = NULL;
+
+    if (!mmap_addr)
+        return;
+
+    hdr = (struct mupixfs_header *)mmap_addr;
 
     // Magic control (null terminator is not included as we're searching for MFF1)
-    if (memcmp(header->magic, MUPIXFS_MAGIC, 4))
+    if (memcmp(hdr->magic, MUPIXFS_MAGIC, 4))
     {
         console_clear();
         console_puts("[ERR]: MUPIXFS magic mismatch."); console_putc('\n');
         console_puts("Found instead: ");
-        console_put_hex(*(uint32_t *)header->magic);
-        console_puts(header->magic);
-        console_puts(""); console_putc('\n');
+        console_put_hex(*(uint32_t *)hdr->magic);
+        console_putc('\n');
         return;
     }
 
+    if (hdr->image_size < sizeof(struct mupixfs_header))
+    {
+        console_puts("[ERR]: MUPIXFS truncated header\n");
+        return;
+    }
+
+    max_entries = (hdr->image_size - (uint32_t)sizeof(struct mupixfs_header)) /
+                  (uint32_t)sizeof(struct mupixfs_entry);
+    if (hdr->num_files > max_entries)
+    {
+        console_puts("[ERR]: MUPIXFS entry table exceeds image size\n");
+        return;
+    }
+
+    mupixfs_base = (void *)mmap_addr;
+    header = hdr;
     // sizeof(struct mupixfs_header) = 12 bytes (4 magic + 4 num_files + 4 image_size)
     entries = (struct mupixfs_entry *)((uint8_t *)mmap_addr + sizeof(struct mupixfs_header));
 
@@ -40,17 +96,17 @@ void mupixfs_init(void *mmap_addr)
 
 void *mupixfs_load_file(const char *name, size_t *size)
 {
-    if (!header)
+    if (!header || !entries || !name)
         return NULL;
 
     uint8_t *base = (uint8_t *)mupixfs_base;
 
     for (uint32_t i = 0; i < header->num_files; i++)
     {
-        if (strcmp(entries[i].name, name) == 0)
+        if (mupixfs_name_eq(&entries[i], name))
         {
-            // Security check: ensure the file data is within the image
-            if (entries[i].offset + entries[i].size > header->image_size)
+            // Security check: ensure the file data lies strictly within the data region
+            if (!mupixfs_entry_valid(&entries[i]))
             {
                 console_puts("MUPIXFS: File boundary overflow"); console_putc('\n');
                 return NULL;
@@ -101,6 +157,7 @@ static vfs_inode_t *mupixfs_vfs_inode(vfs_super_t *sb, uint32_t ino,
     inode->sb = sb;
     inode->ops = NULL; /* filled by the caller */
     inode->data = NULL;
+    vfs_super_inode_added(sb);
     return inode;
 }
 
@@ -118,7 +175,7 @@ static int mupixfs_vfs_lookup(vfs_inode_t *dir, const char *name,
 
     for (uint32_t i = 0; i < header->num_files; i++)
     {
-        if (strcmp(entries[i].name, name) != 0)
+        if (!mupixfs_name_eq(&entries[i], name))
             continue;
 
         inode = mupixfs_vfs_inode(dir->sb, i + 1, VFS_FILE, entries[i].size);
@@ -146,11 +203,12 @@ static int mupixfs_vfs_readdir(vfs_inode_t *dir, uint32_t index, char *name,
     if (index >= header->num_files)
         return VFS_ERR_NOT_FOUND;
 
-    len = strlen(entries[index].name);
+    len = mupixfs_entry_namelen(&entries[index]);
     if (len + 1 > cap)
         return VFS_ERR_NAME;
 
-    memcpy(name, entries[index].name, len + 1);
+    memcpy(name, entries[index].name, len);
+    name[len] = '\0';
     *ino = index + 1;
     return VFS_OK;
 }
@@ -171,7 +229,7 @@ static int mupixfs_vfs_read(vfs_inode_t *inode, void *buf, size_t len,
         return VFS_ERR_INVALID;
 
     entry = &entries[inode->ino - 1];
-    if ((uint64_t)entry->offset + entry->size > header->image_size)
+    if (!mupixfs_entry_valid(entry))
         return VFS_ERR_IO;
     if (pos >= entry->size || len == 0)
         return VFS_OK;

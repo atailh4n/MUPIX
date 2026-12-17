@@ -43,10 +43,24 @@ typedef struct udp_slot
 } udp_slot_t;
 
 static udp_slot_t udp_slots[NET_UDP_PORTS];
+static int udp_lock;
+
+static void udp_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&udp_lock, 1, __ATOMIC_ACQUIRE))
+        __asm__ volatile("" ::: "memory");
+}
+
+static void udp_lock_release(void)
+{
+    __atomic_store_n(&udp_lock, 0, __ATOMIC_RELEASE);
+}
 
 void udp_reset(void)
 {
+    udp_lock_acquire();
     memset(udp_slots, 0, sizeof(udp_slots));
+    udp_lock_release();
 }
 
 int udp_bind(uint16_t port, udp_handler_t handler, void *ctx)
@@ -56,32 +70,48 @@ int udp_bind(uint16_t port, udp_handler_t handler, void *ctx)
     if (port == 0 || !handler)
         return -1;
 
+    udp_lock_acquire();
     for (int i = 0; i < NET_UDP_PORTS; i++)
     {
         if (udp_slots[i].handler && udp_slots[i].port == port)
+        {
+            udp_lock_release();
             return -1;
+        }
         if (!udp_slots[i].handler && !free_slot)
             free_slot = &udp_slots[i];
     }
     if (!free_slot)
+    {
+        udp_lock_release();
         return -1;
+    }
 
     free_slot->port = port;
     free_slot->handler = handler;
     free_slot->ctx = ctx;
+    udp_lock_release();
     return 0;
 }
 
 void udp_unbind(uint16_t port)
 {
+    /*
+     * Acquiring udp_lock synchronizes with udp_receive(): unbind cannot
+     * return (and the caller cannot free its stack ctx, e.g. dns_wait_t)
+     * while another CPU is still running the registered callback.
+     */
+    udp_lock_acquire();
     for (int i = 0; i < NET_UDP_PORTS; i++)
     {
         if (udp_slots[i].handler && udp_slots[i].port == port)
         {
             memset(&udp_slots[i], 0, sizeof(udp_slots[i]));
+            udp_lock_release();
             return;
         }
     }
+    udp_lock_release();
 }
 
 /* One's complement sum of big-endian 16-bit words (odd tail padded). */
@@ -191,6 +221,7 @@ void udp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
     src_port = get_be16(pkt + 0);
     dst_port = get_be16(pkt + 2);
 
+    udp_lock_acquire();
     for (int i = 0; i < NET_UDP_PORTS; i++)
     {
         if (!udp_slots[i].handler || udp_slots[i].port != dst_port)
@@ -200,8 +231,10 @@ void udp_receive(netdev_t *dev, const uint8_t *pkt, size_t len, uint32_t src,
         udp_slots[i].handler(src, src_port, dst_port,
                              pkt + NET_UDP_HLEN, udp_len - NET_UDP_HLEN,
                              udp_slots[i].ctx);
+        udp_lock_release();
         return;
     }
+    udp_lock_release();
 
     dev->stats.udp_dropped++;
 }

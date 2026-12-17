@@ -519,6 +519,40 @@ uintptr_t arch_kernel_phys_end(void)
  * gone by the time user address spaces exist) and return its physical
  * address through @out_virt.
  */
+static bool pt_is_empty(const uint64_t *tbl)
+{
+    for (uint64_t i = 0; i < 512; i++)
+    {
+        if (tbl[i] & PTE_V)
+            return false;
+    }
+    return true;
+}
+
+/* Flush local TLB and send SBI remote sfence.vma to all other online harts. */
+static void tlb_flush_all_harts(uintptr_t start, size_t len)
+{
+    tlb_flush();
+
+    const uint32_t ncpus = cpu_count();
+    if (ncpus <= 1)
+        return;
+
+    const uint32_t self = this_cpu()->index;
+    unsigned long mask = 0;
+    for (uint32_t i = 0; i < ncpus; i++)
+    {
+        if (i == self || !cpus[i].online)
+            continue;
+        if (cpus[i].hartid < 64)
+            mask |= (1UL << cpus[i].hartid);
+    }
+
+    if (mask != 0)
+        (void)sbi_remote_sfence_vma(mask, 0, (unsigned long)start,
+                                    (unsigned long)len);
+}
+
 static uint64_t user_table_try_alloc(uint64_t **out_virt)
 {
     phys_addr_t pa = pmm_alloc();
@@ -528,15 +562,6 @@ static uint64_t user_table_try_alloc(uint64_t **out_virt)
     *out_virt = table_at(pa);
     memzero(*out_virt, PAGE_SIZE);
     return (uint64_t)pa;
-}
-
-static uint64_t user_table_alloc(uint64_t **out_virt)
-{
-    uint64_t pa = user_table_try_alloc(out_virt);
-
-    if (!pa)
-        paging_panic("out of memory for user page tables");
-    return pa;
 }
 
 phys_addr_t paging_create_user_dir(void)
@@ -572,7 +597,7 @@ phys_addr_t paging_create_user_dir(void)
  * gigabyte it is treated as an error and the partially built directory
  * is destroyed (which frees whatever had already been cloned).
  */
-phys_addr_t paging_clone_dir(phys_addr_t src_phys)
+phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas)
 {
     uint64_t *src_root = table_at(src_phys ? (uint64_t)src_phys : root_pa);
     phys_addr_t dst_pa = paging_create_user_dir();
@@ -631,6 +656,8 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys)
                  * device address).  Skip the reserved user/device area.
                  */
                 const uint64_t vaddr = (i << 30) | (j << 21) | (k << 12);
+                if (vma_addr_skip_fork(src_vmas, (uintptr_t)vaddr))
+                    continue;
                 if (vaddr >= (uint64_t)DEVICE_MMIO_AREA_BASE &&
                     vaddr - (uint64_t)DEVICE_MMIO_AREA_BASE <
                         DEVICE_MMIO_AREA_SIZE)
@@ -734,7 +761,7 @@ void paging_switch(phys_addr_t dir_phys)
     tlb_flush();
 }
 
-void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
+int map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
 {
     struct cpu *cpu = this_cpu();
     uint64_t *l2 = cpu->page_dir;
@@ -742,10 +769,8 @@ void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
     uint64_t *l0;
     uint64_t e;
 
-    if (!l2)
-        paging_panic("map_user_page: no user address space active");
-    if (vaddr >= USER_TOP)
-        paging_panic("map_user_page: address in the kernel half");
+    if (!l2 || vaddr >= USER_TOP)
+        return -1;
 
     /* W implies R on RISC-V. */
     if ((flags & PTE_W) && !(flags & PTE_R))
@@ -754,31 +779,35 @@ void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
     e = l2[L2_INDEX(vaddr)];
     if (!(e & PTE_V))
     {
-        uint64_t pa = user_table_alloc(&l1);
+        uint64_t pa = user_table_try_alloc(&l1);
+        if (!pa)
+            return -1;
         l2[L2_INDEX(vaddr)] = make_pte(pa, PTE_V);
     }
     else
     {
         if (e & (PTE_R | PTE_W | PTE_X))
-            paging_panic("user address already mapped by a larger page");
+            return -1;
         l1 = table_at(PTE_PA(e));
     }
 
     e = l1[L1_INDEX(vaddr)];
     if (!(e & PTE_V))
     {
-        uint64_t pa = user_table_alloc(&l0);
+        uint64_t pa = user_table_try_alloc(&l0);
+        if (!pa)
+            return -1;
         l1[L1_INDEX(vaddr)] = make_pte(pa, PTE_V);
     }
     else
     {
         if (e & (PTE_R | PTE_W | PTE_X))
-            paging_panic("user address already mapped by a megapage");
+            return -1;
         l0 = table_at(PTE_PA(e));
     }
 
     if (l0[L0_INDEX(vaddr)] & PTE_V)
-        paging_panic("user page mapped twice");
+        return -1;
 
     /*
      * Non-leaf entries carry V only (U is reserved there); the leaf gets
@@ -786,6 +815,7 @@ void map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
      */
     l0[L0_INDEX(vaddr)] = make_pte(paddr, flags | PTE_V | PTE_U | PTE_A | PTE_D);
     tlb_flush();
+    return 0;
 }
 
 /*
@@ -919,33 +949,61 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len)
         return;
 
     uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t start = vaddr & ~(uintptr_t)0xFFF;
     const uintptr_t end = vaddr + len;
+    bool unmapped_any = false;
+    phys_addr_t empty_tables[32];
+    uint32_t empty_count = 0;
 
-    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    for (uintptr_t page = start; page < end; page += 0x1000)
     {
-        const uint64_t e2 = l2[L2_INDEX(page)];
+        const uint64_t i2 = L2_INDEX(page);
+        if (i2 >= USER_ROOT_ENTRIES)
+            break;
+        const uint64_t e2 = l2[i2];
 
         if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
             continue;
 
         uint64_t *l1 = table_at(PTE_PA(e2));
-        const uint64_t e1 = l1[L1_INDEX(page)];
+        const uint64_t i1 = L1_INDEX(page);
+        const uint64_t e1 = l1[i1];
 
         if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
             continue;
 
         uint64_t *l0 = table_at(PTE_PA(e1));
+        const uint64_t i0 = L0_INDEX(page);
 
-        if (l0[L0_INDEX(page)] & PTE_V)
-            l0[L0_INDEX(page)] = 0;
+        if (l0[i0] & PTE_V)
+        {
+            l0[i0] = 0;
+            unmapped_any = true;
+        }
+
+        if ((i0 == 511 || page + 0x1000 >= end) && pt_is_empty(l0) &&
+            empty_count < 30)
+        {
+            l1[i1] = 0;
+            empty_tables[empty_count++] = PTE_PA(e1);
+            if (pt_is_empty(l1))
+            {
+                l2[i2] = 0;
+                empty_tables[empty_count++] = PTE_PA(e2);
+            }
+        }
     }
 
-    tlb_flush();
+    if (unmapped_any)
+        tlb_flush_all_harts(start, (size_t)(end - start));
+
+    for (uint32_t k = 0; k < empty_count; k++)
+        pmm_free(empty_tables[k]);
 }
 
 /*
- * The unmapping walk again, but handing every present leaf frame back to
- * the PMM.  Anonymous mappings only: shm frames belong to their object.
+ * Unmap anonymous pages and return their frames ONLY AFTER clearing PTEs
+ * and executing local + remote SMP TLB shootdown.
  */
 void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
                                   size_t len)
@@ -954,39 +1012,78 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
         return;
 
     uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t start = vaddr & ~(uintptr_t)0xFFF;
     const uintptr_t end = vaddr + len;
+    phys_addr_t frames[64];
+    uint32_t count = 0;
 
-    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    for (uintptr_t page = start; page < end; page += 0x1000)
     {
-        const uint64_t e2 = l2[L2_INDEX(page)];
+        const uint64_t i2 = L2_INDEX(page);
+        if (i2 >= USER_ROOT_ENTRIES)
+            break;
+        const uint64_t e2 = l2[i2];
 
         if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
             continue;
 
         uint64_t *l1 = table_at(PTE_PA(e2));
-        const uint64_t e1 = l1[L1_INDEX(page)];
+        const uint64_t i1 = L1_INDEX(page);
+        const uint64_t e1 = l1[i1];
 
         if (!(e1 & PTE_V) || (e1 & (PTE_R | PTE_W | PTE_X)))
             continue;
 
         uint64_t *l0 = table_at(PTE_PA(e1));
-        uint64_t e0 = l0[L0_INDEX(page)];
+        const uint64_t i0 = L0_INDEX(page);
+        const uint64_t e0 = l0[i0];
 
         if (!(e0 & PTE_V))
             continue;
 
-        pmm_free(PTE_PA(e0));
-        l0[L0_INDEX(page)] = 0;
+        /* Step 1: clear leaf PTE first. */
+        l0[i0] = 0;
+        frames[count++] = PTE_PA(e0);
+
+        if ((i0 == 511 || page + 0x1000 >= end) && pt_is_empty(l0))
+        {
+            if (count >= 62)
+            {
+                tlb_flush_all_harts(start, (size_t)(end - start));
+                for (uint32_t k = 0; k < count; k++)
+                    pmm_free(frames[k]);
+                count = 0;
+            }
+            l1[i1] = 0;
+            frames[count++] = PTE_PA(e1);
+            if (pt_is_empty(l1))
+            {
+                l2[i2] = 0;
+                frames[count++] = PTE_PA(e2);
+            }
+        }
+
+        if (count == 64)
+        {
+            tlb_flush_all_harts(start, (size_t)(end - start));
+            for (uint32_t k = 0; k < count; k++)
+                pmm_free(frames[k]);
+            count = 0;
+        }
     }
 
-    tlb_flush();
+    if (count > 0)
+    {
+        /* Step 2: flush local + remote harts BEFORE Step 3: pmm_free(). */
+        tlb_flush_all_harts(start, (size_t)(end - start));
+        for (uint32_t k = 0; k < count; k++)
+            pmm_free(frames[k]);
+    }
 }
 
 /*
- * Rewrite leaf permissions, keeping the frame address.  A PROT_NONE leaf
- * must still be a valid leaf (V=1 with R/W/X=0 would be a pointer to the
- * next level), so it becomes R with U cleared: U-mode faults, S-mode can
- * still read and free it at teardown.
+ * Rewrite leaf permissions, keeping the frame address.  Flushes local and
+ * remote TLBs so downgrades take effect SMP-wide.
  */
 void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
                          uint32_t prot)
@@ -995,11 +1092,16 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
         return;
 
     uint64_t *l2 = table_at(dir_phys ? (uint64_t)dir_phys : root_pa);
+    const uintptr_t start = vaddr & ~(uintptr_t)0xFFF;
     const uintptr_t end = vaddr + len;
+    bool changed = false;
 
-    for (uintptr_t page = vaddr & ~(uintptr_t)0xFFF; page < end; page += 0x1000)
+    for (uintptr_t page = start; page < end; page += 0x1000)
     {
-        const uint64_t e2 = l2[L2_INDEX(page)];
+        const uint64_t i2 = L2_INDEX(page);
+        if (i2 >= USER_ROOT_ENTRIES)
+            break;
+        const uint64_t e2 = l2[i2];
 
         if (!(e2 & PTE_V) || (e2 & (PTE_R | PTE_W | PTE_X)))
             continue;
@@ -1034,7 +1136,9 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
         }
 
         l0[L0_INDEX(page)] = make_pte(PTE_PA(e0), flags);
+        changed = true;
     }
 
-    tlb_flush();
+    if (changed)
+        tlb_flush_all_harts(start, (size_t)(end - start));
 }

@@ -41,6 +41,10 @@ switch_to_task:
 
     mv      sp, a1            /* switch stacks */
 
+    /* Never leak sstatus.SUM (bit 18) from an outgoing task to an incoming one. */
+    li      t0, 0x40000
+    csrrc   zero, sstatus, t0
+
     ld      ra,   0(sp)
     ld      s0,   8(sp)
     ld      s1,  16(sp)

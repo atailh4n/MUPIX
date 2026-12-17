@@ -125,4 +125,16 @@ int vma_clone(vma_t *src, vma_t **dst);
  */
 void vma_destroy_all(vma_t *list);
 
+/* Return non-zero if @vaddr belongs to a non-fork-inherited VMA (SHM/DEVICE). */
+static inline int vma_addr_skip_fork(const vma_t *list, uintptr_t vaddr)
+{
+    for (const vma_t *n = list; n; n = n->next)
+    {
+        if (vaddr >= n->start && vaddr < n->end)
+            return (n->object != NULL || n->kind == VMA_KIND_DEVICE ||
+                    n->kind == VMA_KIND_SHM);
+    }
+    return 0;
+}
+
 #endif /* KERNEL_VMA_H */

@@ -67,6 +67,9 @@ void random_bytes(void *buf, size_t len);
 /** One random 32-bit word (convenience wrapper around random_bytes). */
 uint32_t random_u32(void);
 
+/** Mix an additional runtime entropy sample into the global DRBG state. */
+void random_mix_entropy(uint64_t sample);
+
 /**
  * Arch entropy hook: one cheap, jittery timestamp sample.
  *

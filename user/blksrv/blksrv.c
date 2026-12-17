@@ -51,7 +51,7 @@ static int parse_fd(const char *s)
     return v;
 }
 
-#if __SIZEOF_POINTER__ == 4
+#if defined(__i386__) || defined(__x86_64__)
 /* Prefer the secondary channel: the kernel's /disk usually sits on hda. */
 static const char *const device_names[] = { "hdc", "hdb", "hda", "hdd" };
 static const char *const backend_name = "ATA PIO";
@@ -65,7 +65,7 @@ static int blk_open(blk_dev_t *dev)
 {
     for (unsigned i = 0; i < sizeof(device_names) / sizeof(device_names[0]);
          i++) {
-#if __SIZEOF_POINTER__ == 4
+#if defined(__i386__) || defined(__x86_64__)
         if (ata_open(dev, device_names[i]) == BLKSRV_OK)
             return BLKSRV_OK;
 #else
@@ -99,6 +99,17 @@ static int handle_io(blk_dev_t *dev, uintptr_t op, uint64_t lba,
 
     len = (uint64_t)count * dev->sector_size;
     if (len > BLOCK_IPC_MAX_BYTES)
+        return -ERANGE;
+
+    /*
+     * Validate the backing shm/DMA object size BEFORE mapping or issuing
+     * hardware DMA: otherwise a client sending a 4 KiB DMA buffer with a
+     * 64 KiB read/write request would DMA over adjacent physical RAM.
+     */
+    const int cap_size = shm_size(cap);
+    if (cap_size < 0)
+        return -EINVAL;
+    if ((uint64_t)cap_size < len)
         return -ERANGE;
 
     buf = blk_map_object(cap, BLKSRV_MAX_WINDOW);

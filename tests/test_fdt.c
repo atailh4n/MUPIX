@@ -441,6 +441,39 @@ static void test_bad_arguments(void)
     CHECK(fdt_get_prop(0, NULL, NULL) == NULL, "NULL property name");
 }
 
+static void test_nop_and_parent_stack(void)
+{
+    struct builder b;
+    uint32_t node, addr_cells = 99, size_cells = 99;
+
+    printf("leading FDT_NOP, depth stack, and size-cells=0\n");
+    b_reset(&b);
+    b_put32(&b, 4); /* leading FDT_NOP before root */
+    b_begin(&b, "");
+    b_prop_u32(&b, "#address-cells", 1);
+    b_prop_u32(&b, "#size-cells", 0);
+    b_begin(&b, "parent");
+    b_begin(&b, "child");
+    b_prop_str(&b, "compatible", "child,dev");
+    b_end_node(&b);
+    /* Property on parent AFTER a closed child must resolve to parent, not child. */
+    b_prop_str(&b, "compatible", "parent,dev");
+    b_end_node(&b);
+    b_end_node(&b);
+    b_finish(&b);
+
+    CHECK(fdt_init(b.buf) == 0, "init accepts blob with leading NOP");
+    CHECK(fdt_root_offset() == 4, "fdt_root_offset skips leading FDT_NOP");
+    fdt_cells(&addr_cells, &size_cells);
+    CHECK(addr_cells == 1 && size_cells == 0, "size-cells=0 preserved");
+    CHECK(fdt_find_compatible("parent,dev", &node) == 0,
+          "finds parent property after closed child");
+    uint32_t parent_by_path = 0;
+    CHECK(fdt_find_path("/parent", &parent_by_path) == 0 &&
+              node == parent_by_path,
+          "returned offset is parent node, not closed child");
+}
+
 int main(void)
 {
     test_valid_tree();
@@ -454,6 +487,7 @@ int main(void)
     test_prop_past_block();
     test_deep_nesting();
     test_bad_arguments();
+    test_nop_and_parent_stack();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed == 0 ? 0 : 1;

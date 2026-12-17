@@ -576,7 +576,8 @@ int object_handle_restrict(object_handle_table_t *table, handle_t handle,
     return status;
 }
 
-int object_close(object_handle_table_t *table, handle_t handle)
+int object_close_detach(object_handle_table_t *table, handle_t handle,
+                        object_header_t **out_object, uint32_t *out_granted)
 {
     object_handle_slot_t *slot = handle_resolve(table, handle);
 
@@ -596,6 +597,18 @@ int object_close(object_handle_table_t *table, handle_t handle)
     if (__atomic_fetch_sub(&object->handle_count, 1, __ATOMIC_RELAXED) == 0)
         panic("object: handle_count underflow");
 
+    if (out_object)
+        *out_object = object;
+    if (out_granted)
+        *out_granted = granted;
+    return OBJ_OK;
+}
+
+void object_close_finish(object_header_t *object, uint32_t granted)
+{
+    if (!object)
+        return;
+
     /*
      * Notify the type while the object is still alive: dropping the last
      * reference below may run its destroy callback and free it.
@@ -604,6 +617,18 @@ int object_close(object_handle_table_t *table, handle_t handle)
         object->type->handle_remove(object, granted);
 
     object_dereference(object);
+}
+
+int object_close(object_handle_table_t *table, handle_t handle)
+{
+    object_header_t *object = NULL;
+    uint32_t granted = 0;
+    int status = object_close_detach(table, handle, &object, &granted);
+
+    if (status != OBJ_OK)
+        return status;
+
+    object_close_finish(object, granted);
     return OBJ_OK;
 }
 
@@ -818,18 +843,28 @@ int object_insert_handle(object_header_t *object, uint32_t access,
     if (!object || !table || !out_handle)
         return OBJ_ERR_INVALID;
 
-    const uint32_t granted = object_granted_access(object, requester_id);
-    if ((access & ~granted) != 0)
+    /*
+     * Reject zero-access opens and zero-mode grants: otherwise a caller
+     * passing access == 0 could open a mode == 0 object (like /devices)
+     * because (0 & ~0) == 0.  Grant only the requested subset (least
+     * privilege) rather than inflating the handle to OBJECT_ACCESS_ALL.
+     */
+    if (access == 0)
         return OBJ_ERR_ACCESS;
 
+    const uint32_t granted = object_granted_access(object, requester_id);
+    if (granted == 0 || (access & ~granted) != 0)
+        return OBJ_ERR_ACCESS;
+
+    const uint32_t effective = access & granted;
     handle_t handle;
-    int status = object_handle_table_insert(table, object, granted, &handle);
+    int status = object_handle_table_insert(table, object, effective, &handle);
     if (status != OBJ_OK)
         return status;
 
     *out_handle = handle;
     if (out_granted)
-        *out_granted = granted;
+        *out_granted = effective;
     return OBJ_OK;
 }
 

@@ -1218,6 +1218,95 @@ static void test_dns_resolve_live(void)
     dns_set_server(0);
 }
 
+static int blind_rst_phase;
+
+static int inject_blind_rst_then_synack(netdev_t *d)
+{
+    ipv4_pkt_t req;
+    tcp_hdr_t h;
+    uint8_t seg[64];
+    uint8_t frame[128];
+    size_t slen, flen;
+    uint16_t csum;
+
+    if (tx_count == 0)
+        return 0;
+    if (ipv4_parse(tx_frame, tx_len, &req) != 0 ||
+        req.proto != NET_IP_PROTO_TCP)
+        return 0;
+    if (tcp_parse_header(req.payload, req.payload_len, &h) != 0)
+        return 0;
+
+    if (blind_rst_phase == 0 && (h.flags & NET_TCP_SYN))
+    {
+        /* Off-path attacker injects RST with wrong ACK (must be ignored). */
+        blind_rst_phase = 1;
+        slen = tcp_build_header(seg, sizeof(seg), h.dst_port, h.src_port,
+                                9999, h.seq + 12345,
+                                NET_TCP_RST | NET_TCP_ACK, 4096, NULL, 0);
+    }
+    else if (blind_rst_phase == 1 && (h.flags & NET_TCP_SYN))
+    {
+        /* Legitimate peer answers with valid SYN-ACK. */
+        blind_rst_phase = 2;
+        slen = tcp_build_header(seg, sizeof(seg), h.dst_port, h.src_port,
+                                2000, h.seq + 1,
+                                NET_TCP_SYN | NET_TCP_ACK, 4096, NULL, 0);
+    }
+    else
+    {
+        return 0;
+    }
+
+    csum = tcp_checksum(d->ip, NET_IP4(10, 0, 2, 2), seg, slen);
+    put_be16(seg + 16, csum);
+    flen = build_ipv4_frame(frame, test_mac, NET_IP4(10, 0, 2, 2), d->ip,
+                           NET_IP_PROTO_TCP, seg, slen);
+    net_receive(d, frame, flen);
+    return 1;
+}
+
+static void test_icmp_no_arp_recursion(void)
+{
+    /*
+     * An ICMP echo request from a sender NOT in our ARP cache must NOT recurse
+     * into arp_resolve()'s polling loop (which used to smash the kernel stack).
+     */
+    uint8_t icmp[32];
+    uint8_t frame[128];
+    size_t icmp_len, frame_len;
+
+    setup_dev();
+    /* Deliberately leave ARP cache empty for 10.0.2.99. */
+    icmp_len = build_icmp(icmp, NET_ICMP_ECHO_REQUEST, 0x1234, 1);
+    frame_len = build_ipv4_frame(frame, dev.mac, NET_IP4(10, 0, 2, 99),
+                                 dev.ip, NET_IP_PROTO_ICMP, icmp, icmp_len);
+    net_receive(&dev, frame, frame_len);
+    CHECK(tx_count == 1,
+          "uncached ICMP reply emits single ARP request without polling");
+    CHECK(tx_count == 1 && get_be16(tx_frame + 12) == NET_ETH_TYPE_ARP,
+          "emitted frame is ARP request");
+}
+
+static void test_tcp_syn_sent_blind_rst(void)
+{
+    /*
+     * RFC 793 §3.4: a blind RST in SYN_SENT whose ACK != snd_nxt must be
+     * ignored so the legitimate SYN-ACK still establishes the connection.
+     */
+    setup_dev();
+    arp_cache_insert(&dev.arp, NET_IP4(10, 0, 2, 2), peer_mac, now_ticks);
+    blind_rst_phase = 0;
+    poll_hook = inject_blind_rst_then_synack;
+
+    CHECK(tcp_connect(NET_IP4(10, 0, 2, 2), 80, 100) == 0,
+          "SYN_SENT ignores blind RST with wrong ACK and completes handshake");
+    CHECK(blind_rst_phase == 2 && tcp_state() == NET_TCP_ESTABLISHED,
+          "both blind RST and SYN-ACK processed and connection established");
+    tcp_reset();
+    poll_hook = NULL;
+}
+
 int main(void)
 {
     printf("net stack tests\n");
@@ -1233,6 +1322,7 @@ int main(void)
     test_arp_resolve();
     test_ipv4_parse();
     test_icmp_echo_request();
+    test_icmp_no_arp_recursion();
     test_icmp_bad_checksum();
     test_ping();
     test_ipv4_send_oversized();
@@ -1246,6 +1336,7 @@ int main(void)
     test_tcp_seq();
     test_tcp_window();
     test_tcp_handshake();
+    test_tcp_syn_sent_blind_rst();
     test_dns_build_query();
     test_dns_parse_a();
     test_dns_parse_cname();

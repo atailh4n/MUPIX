@@ -232,10 +232,35 @@ void arch_init(unsigned int magic, uint32_t mb_info_phys)
  */
 uint64_t arch_entropy_sample(void)
 {
+    static int rdrand_checked;
+    static int has_rdrand;
     uint32_t lo, hi;
 
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
-    return ((uint64_t)hi << 32) | lo;
+    uint64_t sample = ((uint64_t)hi << 32) | lo;
+
+    if (!rdrand_checked)
+    {
+        uint32_t eax = 1, ebx = 0, ecx = 0, edx = 0;
+        __asm__ volatile("cpuid"
+                         : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+        has_rdrand = (ecx & (1u << 30)) != 0;
+        rdrand_checked = 1;
+    }
+
+    if (has_rdrand)
+    {
+        uint32_t r = 0;
+        uint8_t ok = 0;
+        __asm__ volatile("rdrand %0; setc %1"
+                         : "=r"(r), "=qm"(ok)
+                         :
+                         : "cc");
+        if (ok)
+            sample ^= ((uint64_t)r << 17) ^ r;
+    }
+
+    return sample;
 }
 
 /*
@@ -255,7 +280,7 @@ void arch_fpu_init(void)
     uint32_t cr0 = fpu_read_cr0();
 
     cr0 &= ~(CR0_EM | CR0_TS);
-    cr0 |= CR0_MP | CR0_NE;
+    cr0 |= CR0_MP | CR0_NE | CR0_WP;
     fpu_write_cr0(cr0);
 
     fpu_write_cr4(fpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT);

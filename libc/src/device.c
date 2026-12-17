@@ -50,3 +50,8 @@ uintptr_t dma_phys(int fd)
 {
     return syscall(80, (uintptr_t)fd, 0, 0);
 }
+
+int shm_size(int fd)
+{
+    return (int)syscall(90, (uintptr_t)fd, 0, 0);
+}

@@ -147,10 +147,9 @@ static bool bpb_looks_valid(const uint8_t *sector, uint32_t sector_size)
  * whose array is capped at GPT_MAX_ENTRIES_BYTES, and a 64-bit division
  * would pull in __udivdi3 on i386.
  */
-static int read_bytes(block_device_t *dev, uint64_t base_lba, uint32_t off,
-                      void *buf, size_t len)
+static int read_bytes(block_device_t *dev, uint8_t *sector, uint64_t base_lba,
+                      uint32_t off, void *buf, size_t len)
 {
-    uint8_t sector[PART_MAX_SECTOR];
     uint8_t *out = buf;
 
     while (len > 0)
@@ -240,10 +239,10 @@ static void add_partition(block_device_t *dev, partition_t *out, size_t max,
 /* Extended MBR chain                                                 */
 /* ------------------------------------------------------------------ */
 
-static int scan_extended(block_device_t *dev, uint64_t extended_start,
-                         partition_t *out, size_t max, size_t *count)
+static int scan_extended(block_device_t *dev, uint8_t *sector,
+                         uint64_t extended_start, partition_t *out,
+                         size_t max, size_t *count)
 {
-    uint8_t sector[PART_MAX_SECTOR];
     uint64_t visited[EBR_MAX_HOPS];
     size_t visited_count = 0;
     uint64_t ebr = extended_start;
@@ -312,15 +311,16 @@ static int scan_extended(block_device_t *dev, uint64_t extended_start,
 /* MBR                                                                */
 /* ------------------------------------------------------------------ */
 
-static int scan_mbr(block_device_t *dev, const uint8_t *sector,
-                    partition_t *out, size_t max, size_t *count)
+static int scan_mbr(block_device_t *dev, const uint8_t mbr_entries[64],
+                    uint8_t *scratch, partition_t *out, size_t max,
+                    size_t *count)
 {
     bool has_extended = false;
     uint64_t extended_start = 0;
 
     for (int i = 0; i < 4; i++)
     {
-        const uint8_t *entry = sector + 446 + i * 16;
+        const uint8_t *entry = mbr_entries + i * 16;
         const uint8_t status = entry[0];
         const uint8_t type = entry[4];
         const uint64_t start = le32(entry + 8);
@@ -352,7 +352,7 @@ static int scan_mbr(block_device_t *dev, const uint8_t *sector,
     }
 
     if (has_extended)
-        return scan_extended(dev, extended_start, out, max, count);
+        return scan_extended(dev, scratch, extended_start, out, max, count);
 
     return PARTITION_OK;
 }
@@ -361,24 +361,22 @@ static int scan_mbr(block_device_t *dev, const uint8_t *sector,
 /* GPT                                                                */
 /* ------------------------------------------------------------------ */
 
-static int scan_gpt(block_device_t *dev, partition_t *out, size_t max,
-                    size_t *count)
+static int scan_gpt(block_device_t *dev, uint8_t *sector, partition_t *out,
+                    size_t max, size_t *count)
 {
-    uint8_t sector[PART_MAX_SECTOR];
-    uint8_t header[PART_MAX_SECTOR];
     uint32_t header_size;
     uint32_t entry_count;
     uint32_t entry_size;
     uint64_t entries_lba;
     uint64_t entries_bytes;
     uint32_t stored_crc;
+    uint32_t expected_entries_crc;
     uint32_t crc;
 
     if (dev->sector_count < 2)
         return PARTITION_ERR_CORRUPT;
 
-    if (block_read(dev, 1, 1, sector) < 0)
-        return PARTITION_ERR_IO;
+    /* Caller already read LBA 1 into @sector and verified GPT_SIGNATURE. */
     if (memcmp(sector, GPT_SIGNATURE, GPT_SIGNATURE_LEN) != 0)
         return PARTITION_ERR_CORRUPT;
 
@@ -387,14 +385,13 @@ static int scan_gpt(block_device_t *dev, partition_t *out, size_t max,
         header_size > PART_MAX_SECTOR)
         return PARTITION_ERR_CORRUPT;
 
-    /* Verify the header CRC with the CRC field itself zeroed. */
-    memcpy(header, sector, header_size);
-    stored_crc = le32(header + GPT_HEADER_CRC);
-    header[GPT_HEADER_CRC + 0] = 0;
-    header[GPT_HEADER_CRC + 1] = 0;
-    header[GPT_HEADER_CRC + 2] = 0;
-    header[GPT_HEADER_CRC + 3] = 0;
-    if (crc32(header, header_size) != stored_crc)
+    /* Verify the header CRC in-place with the CRC field itself zeroed. */
+    stored_crc = le32(sector + GPT_HEADER_CRC);
+    sector[GPT_HEADER_CRC + 0] = 0;
+    sector[GPT_HEADER_CRC + 1] = 0;
+    sector[GPT_HEADER_CRC + 2] = 0;
+    sector[GPT_HEADER_CRC + 3] = 0;
+    if (crc32(sector, header_size) != stored_crc)
         return PARTITION_ERR_CORRUPT;
 
     /* The primary header must describe itself at LBA 1. */
@@ -404,6 +401,7 @@ static int scan_gpt(block_device_t *dev, partition_t *out, size_t max,
     entries_lba = le64(sector + GPT_ENTRIES_LBA);
     entry_count = le32(sector + GPT_ENTRY_COUNT);
     entry_size = le32(sector + GPT_ENTRY_SIZE);
+    expected_entries_crc = le32(sector + GPT_ENTRIES_CRC);
 
     if (entry_count == 0 || entry_size < 128 || entry_size > PART_MAX_SECTOR ||
         (entry_size & 7u) != 0)
@@ -447,8 +445,7 @@ static int scan_gpt(block_device_t *dev, partition_t *out, size_t max,
         }
     }
     crc ^= 0xFFFFFFFFu;
-    /* The header copy still holds the entries CRC (only its own was zeroed). */
-    if (crc != le32(header + GPT_ENTRIES_CRC))
+    if (crc != expected_entries_crc)
         return PARTITION_ERR_CORRUPT;
 
     /* Walk the entries. */
@@ -461,7 +458,7 @@ static int scan_gpt(block_device_t *dev, partition_t *out, size_t max,
         char label[PARTITION_LABEL_MAX];
         int rc;
 
-        rc = read_bytes(dev, entries_lba, i * entry_size, entry,
+        rc = read_bytes(dev, sector, entries_lba, i * entry_size, entry,
                         sizeof(entry));
         if (rc != PARTITION_OK)
             return rc;
@@ -503,6 +500,7 @@ int partition_scan(block_device_t *dev, partition_t *out, size_t max,
                    size_t *count)
 {
     uint8_t sector[PART_MAX_SECTOR];
+    uint8_t mbr_entries[64];
 
     if (!dev || !dev->read || !out || !count || max == 0)
         return PARTITION_ERR_INVALID;
@@ -524,21 +522,22 @@ int partition_scan(block_device_t *dev, partition_t *out, size_t max,
     if (sector[510] != 0x55 || sector[511] != 0xAA)
         return PARTITION_OK;
 
+    /* Save the 64-byte MBR table so @sector can be reused for LBA 1. */
+    memcpy(mbr_entries, sector + 446, sizeof(mbr_entries));
+
     /*
      * GPT when LBA 1 carries the signature (a protective MBR is the usual
      * marker, but the signature is what decides), MBR otherwise.
      */
     if (dev->sector_count >= 2)
     {
-        uint8_t lba1[PART_MAX_SECTOR];
-
-        if (block_read(dev, 1, 1, lba1) < 0)
+        if (block_read(dev, 1, 1, sector) < 0)
             return PARTITION_ERR_IO;
-        if (memcmp(lba1, GPT_SIGNATURE, GPT_SIGNATURE_LEN) == 0)
-            return scan_gpt(dev, out, max, count);
+        if (memcmp(sector, GPT_SIGNATURE, GPT_SIGNATURE_LEN) == 0)
+            return scan_gpt(dev, sector, out, max, count);
     }
 
-    return scan_mbr(dev, sector, out, max, count);
+    return scan_mbr(dev, mbr_entries, sector, out, max, count);
 }
 
 bool partition_type_is_fat(uint8_t type)

@@ -204,6 +204,19 @@ int lapic_send_sipi(uint32_t apic_id, uint8_t vector)
                           LAPIC_ICR_DM_SIPI | LAPIC_ICR_LEVEL_ASSERT | vector);
 }
 
+int lapic_send_ipi_all_others(uint8_t vector)
+{
+    if (lapic == NULL)
+        return -1;
+    if (lapic_icr_idle() != 0)
+        return -1;
+
+    /* Shorthand 3 (All Excluding Self), Fixed delivery mode (0), Level assert. */
+    lapic_write(LAPIC_ICR_HIGH, 0);
+    lapic_write(LAPIC_ICR_LOW, (3u << 18) | LAPIC_ICR_LEVEL_ASSERT | vector);
+    return lapic_icr_idle();
+}
+
 void lapic_disable(void)
 {
     if (lapic == NULL)
