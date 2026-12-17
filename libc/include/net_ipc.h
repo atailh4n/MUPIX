@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 // libc/include/net_ipc.h
 #ifndef NET_IPC_H
 #define NET_IPC_H

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * Host test: clone(2) flag validation (process_clone_flags_ok).
  *

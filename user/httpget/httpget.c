@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * user/httpget/httpget.c - minimal HTTP/1.0 client over the experimental
  * TCP syscalls (72..75).

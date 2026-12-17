@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * file-io.c - open/read/write/close on the FAT32 volume mounted at /disk.
  *

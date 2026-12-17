@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 #include <arch/acpi.h>
 #include <kernel/acpi_aml.h>
 #include <arch/io.h>

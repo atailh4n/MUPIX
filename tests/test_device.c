@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /**
  * Host-side tests for the pure device helpers (kernel/device.h): the
  * user/device MMIO area check and the I/O port range check.

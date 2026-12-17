@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Boot MUPIX under QEMU with the normal /disk image plus a second data disk,
 # run the block-server round trip in the shell and check the transcript.
 #

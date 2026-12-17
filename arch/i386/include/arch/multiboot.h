@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 #ifndef _ARCH_I386_MULTIBOOT_H
 #define _ARCH_I386_MULTIBOOT_H
 

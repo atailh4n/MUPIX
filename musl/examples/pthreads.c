@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * musl pthreads on MUPIX: clone(2) + futex(2) + CLONE_CHILD_CLEARTID.
  *

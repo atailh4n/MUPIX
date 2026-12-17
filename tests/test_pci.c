@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /**
  * Host-side tests for the pure PCI helpers (kernel/pci.h plus the
  * riscv64 ECAM addressing in arch/riscv64/include/arch/pci.h): ECAM offset

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Test runner script for MUPIX host-side tests
 
 set -e

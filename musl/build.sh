@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # musl/build.sh - build musl for MUPIX and the example programs.
 #
 # Two ports share this script, one per MUPIX architecture:

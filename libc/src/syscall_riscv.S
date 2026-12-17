@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * riscv64 raw syscall entry (the counterpart of syscall.c's int 0x80).
  * These return the kernel result unchanged; libc/src/errno.c wraps them

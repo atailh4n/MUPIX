@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 #include "arch/arch_init.h"
 #include <arch/idt.h>
 #include <arch/fpu.h>

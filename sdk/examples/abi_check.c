@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * abi_check.c - compile-time assertions for the parts of the ABI that are
  * frozen (see sdk/ABI.md, "Frozen and experimental").

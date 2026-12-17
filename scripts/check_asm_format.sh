@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Simple assembly format check - verifies consistent indentation and style
 
 set -e

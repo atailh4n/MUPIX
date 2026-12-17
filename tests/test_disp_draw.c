@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * Host test for the display protocol packing and the pure drawing helpers
  * (user/displib/disp_protocol.h, disp_draw.c).  It compiles the real

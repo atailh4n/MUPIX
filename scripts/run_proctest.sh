@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Boot MUPIX under QEMU with a THROWAWAY initrd that carries proctest, run
 # the process-server / kill test, then list processes and power off.
 #

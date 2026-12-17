@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /*
  * Host test for the pure framebuffer helpers (kernel/include/kernel/fb.h,
  * implemented in kernel/drivers/fb.c).

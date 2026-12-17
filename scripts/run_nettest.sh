@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Boot MUPIX under QEMU, exercise the user-space network server in the shell
 # and check the transcript.
 #

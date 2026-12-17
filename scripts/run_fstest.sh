@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 # Boot MUPIX under QEMU with the normal /disk image plus a second FAT32 disk,
 # run the user-space filesystem stack (blksrv -> fssrv -> fstest), and check
 # the transcript.

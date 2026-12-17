@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /* riscv64 userland linker script: the ELF64 counterpart of user.ld.
  *
  * The user image is linked at 4 MiB, well inside the Sv39 lower half

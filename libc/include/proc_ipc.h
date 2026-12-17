@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 // libc/include/proc_ipc.h
 #ifndef _PROC_IPC_H
 #define _PROC_IPC_H

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 MUPIX Contributors
 """get_maintainer.py - who to send a MUPIX patch to.
 
 Parses the MAINTAINERS file at the repository root (Linux kernel

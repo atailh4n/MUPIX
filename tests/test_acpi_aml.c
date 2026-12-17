@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 /**
  * Host-side tests for the \_S5 AML parser (kernel/acpi/acpi_aml.c).
  *

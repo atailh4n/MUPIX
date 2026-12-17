@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+ */
 #include "kernel/vm.h"
 #include "kernel/pmm.h"
 #include <arch/memlayout.h>
