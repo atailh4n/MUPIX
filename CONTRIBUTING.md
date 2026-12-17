@@ -61,3 +61,49 @@ specific disk image or initrd, say so.
   tests, QEMU transcripts on both arches if relevant).
 - Breaking ABI changes are allowed, but they must update `sdk/ABI.md` and bump
   `sdk/VERSION`.
+
+## Sending patches (email workflow)
+
+MUPIX follows the Linux-style mail workflow: people are found through the
+`MAINTAINERS` file, patches are mailed, not force-pushed over each other.
+
+1. Make a clean commit (see the guidelines above) and check it locally:
+
+   ```bash
+   make ARCH=i386 && make ARCH=riscv64 && make test-host
+   ```
+
+2. Export it as a patch and run the style check:
+
+   ```bash
+   git format-patch -1 -o /tmp/patches
+   ./scripts/format_check.py /tmp/patches/0001-*.patch
+   ```
+
+   It reports trailing whitespace (error), lines over 80 columns
+   (warning), tab indentation in C sources (warning), an empty commit
+   message (error) and a missing `Signed-off-by:` (error), and exits 1 on
+   any error.
+
+3. See who should receive it:
+
+   ```bash
+   ./scripts/get_maintainer.py --patch /tmp/patches/0001-*.patch
+   ./scripts/get_maintainer.py --to --patch /tmp/patches/0001-*.patch
+   ./scripts/get_maintainer.py --cc --patch /tmp/patches/0001-*.patch
+   ```
+
+   The addresses come from `MAINTAINERS` (`M:` maintainers, `R:`
+   reviewers, `L:` lists), matched by the files the patch touches.
+
+4. Send it with `git send-email` (configure `sendemail.smtpserver` first):
+
+   ```bash
+   git send-email \
+     --to-cmd="./scripts/get_maintainer.py --to --patch -" \
+     --cc-cmd="./scripts/get_maintainer.py --cc --patch -" \
+     /tmp/patches/0001-*.patch
+   ```
+
+   `git send-email` runs the `--to-cmd`/`--cc-cmd` commands with the
+   patch on standard input, which is why they pass `--patch -`.

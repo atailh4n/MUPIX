@@ -1,0 +1,159 @@
+# MUPIX MAINTAINERS
+#
+# Format follows the Linux kernel's MAINTAINERS conventions:
+#
+#   M:  Maintainer (name <email>) - owns the subsystem, applies patches
+#   R:  Reviewer (name <email>)   - reviews, does not necessarily apply
+#   L:  Mailing list or contact
+#   S:  Status: Maintained | Odd Fixes | Orphan | Obsolete
+#   F:  File or directory pattern (fnmatch; a trailing / is a prefix)
+#
+# Names and addresses are placeholders: replace them with real people.
+# One section per subsystem, separated by blank lines; a file matches
+# every section whose F: pattern matches it.
+
+MUPIX KERNEL
+M:	Ata Ilhan Kokturk <maintainer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/
+
+MEMORY MANAGEMENT
+M:	Memory Maintainer <mm@example.com>
+R:	Memory Reviewer <mm-reviewer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/mm/
+F:	kernel/include/kernel/pmm.h
+F:	kernel/include/kernel/kmalloc.h
+F:	kernel/include/kernel/vma.h
+F:	kernel/include/kernel/user_vm.h
+
+SCHEDULING AND PROCESSES
+M:	Scheduler Maintainer <sched@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/mm/sched.c
+F:	kernel/process/
+F:	kernel/include/kernel/sched.h
+F:	kernel/include/kernel/process.h
+F:	arch/i386/kernel/task.c
+F:	arch/riscv64/kernel/task.c
+
+OBJECT MANAGER AND IPC
+M:	IPC Maintainer <ipc@example.com>
+R:	IPC Reviewer <ipc-reviewer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/object/
+F:	kernel/ipc/
+F:	kernel/include/kernel/object.h
+F:	kernel/include/kernel/ipc.h
+
+FILESYSTEMS AND BLOCK LAYER
+M:	Storage Maintainer <fs@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/fs/
+F:	kernel/block/
+F:	kernel/include/kernel/vfs.h
+F:	kernel/include/kernel/fat32.h
+F:	kernel/include/kernel/block.h
+
+NETWORKING
+M:	Network Maintainer <net@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/net/
+F:	kernel/include/kernel/net.h
+
+DEVICE MODEL AND VIRTIO
+M:	Device Maintainer <devices@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/device/
+F:	kernel/pci/
+F:	kernel/virtio/
+F:	kernel/include/kernel/device.h
+F:	kernel/include/kernel/pci.h
+F:	kernel/include/kernel/virtio.h
+
+DISPLAY AND GPU
+M:	Display Maintainer <display@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/display/
+F:	kernel/gpu/
+F:	kernel/drivers/fb.c
+F:	kernel/console/fb_console.c
+
+SYSCALL INTERFACE
+M:	ABI Maintainer <abi@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/syscall/
+F:	kernel/include/kernel/syscall.h
+F:	sdk/
+
+ARCHITECTURE: i386
+M:	i386 Maintainer <i386@example.com>
+R:	i386 Reviewer <i386-reviewer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	arch/i386/
+
+ARCHITECTURE: riscv64
+M:	riscv64 Maintainer <riscv64@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	arch/riscv64/
+
+DRIVERS
+M:	Driver Maintainer <drivers@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/drivers/
+F:	arch/i386/drivers/
+F:	arch/riscv64/drivers/
+
+USERLAND AND SERVERS
+M:	Userland Maintainer <user@example.com>
+R:	Userland Reviewer <user-reviewer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	user/
+F:	libc/include/
+F:	libc/src/
+
+MUSL PORT
+M:	musl Maintainer <musl@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	musl/
+
+BUILD SYSTEM AND TOOLING
+M:	Build Maintainer <build@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	Makefile
+F:	arch/i386/make.config
+F:	arch/riscv64/make.config
+F:	scripts/
+F:	tools/
+F:	iso/
+
+TESTS
+M:	Test Maintainer <tests@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	tests/
+
+DOCUMENTATION
+M:	Docs Maintainer <docs@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	docs/
+F:	README.md
+F:	AGENTS.md
+F:	CONTRIBUTING.md
+F:	UPDATES.md
