@@ -2,7 +2,41 @@
 
 ---
 
-## Unreleased — Memory ownership hardening
+## Unreleased - Ring 3 services, musl and tooling
+
+- **Threads:** process/thread split (`struct process` + thread tasks),
+  `clone` with the Linux flags, `gettid`, `exit_group`, per-thread kernel
+  stacks; `futex` keyed by physical address with CLEARTID wakeups, so
+  musl pthreads (mutex, condvar, join, TLS, per-thread errno) work.
+- **musl:** musl 1.2.5 runs on riscv64 and i386 over a MUPIX syscall
+  layer (`musl/` overlay, `make musl`), with i386 `%gs` TLS through a
+  per-process LDT (`set_thread_area`).
+- **Time:** `clock_gettime`/`clock_getres`/`gettimeofday`/`nanosleep`/
+  `clock_nanosleep`, a monotonic 64-bit tick clock with a riscv sub-tick
+  fraction and a CMOS/goldfish RTC anchor for realtime.
+- **Networking:** virtio-net on both arches, Ethernet/ARP/IPv4/ICMP,
+  UDP + DNS, a TCP client, `ping` and `httpget` (`ping google.com`
+  works), and a ring-3 network server.
+- **Ring 3:** console, block, filesystem, network and process servers
+  over capability IPC; endpoint descriptors; `/services` name lookup;
+  device capabilities (MMIO, port I/O, DMA); the display server;
+  `kill` and process introspection.
+- **Memory:** user heap (VMA list, `brk`, anonymous `mmap`/`munmap`/
+  `mprotect`), partitioned disks (MBR/GPT), DMA and device mappings.
+- **Hardening:** ChaCha20 CSPRNG, stack ASLR, stack canaries, W^X,
+  read-only text, FPU context switching, negative-errno syscall returns.
+- **i386:** virtio-gpu, PCI enumeration, virtio-net, PS/2 through the
+  IOAPIC, SMP scheduler and filesystem locking.
+- **riscv64:** a second complete platform - Sv39 higher half, traps,
+  timers, virtio, PCI, multi-hart SMP, user mode, ELF64 and musl.
+- **Tools and process:** `MAINTAINERS` with `scripts/get_maintainer.py`
+  and `scripts/format_check.py` (style, SPDX and documentation checks),
+  SPDX headers across the tree, the `ed` line editor, the `install`
+  program and a dd-able USB image target.
+
+---
+
+## Memory Work - Memory ownership hardening
 
 - **kmalloc:** `max_align_t`-aligned payloads, overflow-safe sizing, and
   `NULL` on OOM; added `kmalloc_fatal()` for boot-critical callers.
