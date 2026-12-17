@@ -93,9 +93,17 @@ def parse_maintainers(path):
 
 
 def address(value):
-    """'Name <mail>' -> 'mail'; a bare list name stays as is."""
+    """'Name <mail>' -> 'mail'.
+
+    A bare address ('Name mail@host' without angle brackets) is still
+    understood: the first mail-looking token wins.  A list name with no
+    address is returned unchanged.
+    """
     m = re.search(r"<([^>]+)>", value)
-    return m.group(1).strip() if m else value.strip()
+    if m:
+        return m.group(1).strip()
+    m = re.search(r"\S+@\S+", value)
+    return m.group(0).strip() if m else value.strip()
 
 
 def match(patterns, path):

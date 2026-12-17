@@ -1,6 +1,6 @@
 # MUPIX MAINTAINERS
 #
-# Format follows the Linux kernel's MAINTAINERS conventions:
+# Format follows the Linux kernel's MAINTAINERS conventions for easier tracking:
 #
 #   M:  Maintainer (name <email>) - owns the subsystem, applies patches
 #   R:  Reviewer (name <email>)   - reviews, does not necessarily apply
@@ -13,7 +13,7 @@
 # every section whose F: pattern matches it.
 
 MUPIX KERNEL
-M:	Ata Ilhan Kokturk <maintainer@example.com>
+M:	Ata Ilhan Kokturk <atailhan2006@gmail.com>
 L:	mupix-devel@example.com
 S:	Maintained
 F:	kernel/
