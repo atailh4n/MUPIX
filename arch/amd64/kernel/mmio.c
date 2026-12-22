@@ -65,3 +65,31 @@ void *mmio_map(phys_addr_t phys, size_t len, const char *name)
 
     return (void *)(uintptr_t)(virt_base + ((uint64_t)phys & 0xFFFULL));
 }
+
+void mmio_unmap(void *ptr, size_t len)
+{
+    if (!mmio_ready || !ptr || len == 0)
+        return;
+
+    const uint64_t va = (uint64_t)(uintptr_t)ptr;
+    if (va < MMIO_WINDOW_BASE || va >= MMIO_WINDOW_BASE + MMIO_WINDOW_SIZE)
+        return;
+
+    const uint64_t start = va & ~0xFFFULL;
+    if ((uint64_t)len > ~0ULL - va - 0xFFFULL)
+        return;
+    const uint64_t end = (va + (uint64_t)len + 0xFFFULL) & ~0xFFFULL;
+    if (end <= start || end > MMIO_WINDOW_BASE + MMIO_WINDOW_SIZE)
+        return;
+
+    const uint64_t span = end - start;
+    const uint64_t pages = span / PMM_FRAME_SIZE;
+
+    spin_lock(&mmio_lock);
+    for (uint64_t i = 0; i < pages; i++)
+        paging_unmap_kernel_page(start + i * PMM_FRAME_SIZE);
+    /* Reclaim bump cursor when unmapping the most recent allocation (LIFO). */
+    if (end == MMIO_WINDOW_BASE + mmio_used)
+        mmio_used = start - MMIO_WINDOW_BASE;
+    spin_unlock(&mmio_lock);
+}

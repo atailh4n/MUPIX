@@ -24,8 +24,8 @@
 #define MSR_IA32_FMASK 0xC0000084u
 
 #define EFER_SCE       (1ULL << 0)
-/* Clear IF (0x200), DF (0x400), TF (0x100) on SYSCALL entry. */
-#define SYSCALL_FMASK  0x0000000000000700ULL
+/* Clear IF (0x200), DF (0x400), TF (0x100), AC (0x40000) on SYSCALL entry. */
+#define SYSCALL_FMASK  0x0000000000040700ULL
 
 extern void syscall_entry_64(void);
 
@@ -66,7 +66,9 @@ void amd64_syscall_entry(struct regs *r)
      * reaper never sees a stack pointer in cur->user_regs after exit/exec.
      */
     struct regs *saved_regs = cur ? cur->user_regs : NULL;
-    const int published = (cur && (num == SYS_FORK || num == SYS_CLONE));
+    const int published =
+        (cur && (num == SYS_FORK || num == SYS_CLONE ||
+                 num == SYS_SIGRETURN));
     if (published)
         cur->user_regs = r;
 
@@ -93,18 +95,24 @@ void arch_syscall_clear_console(void)
         vga_clear_screen();
 }
 
-void arch_syscall_reboot(void)
+int arch_power(uint32_t mode)
 {
-    acpi_reboot();
-    for (;;)
-        __asm__ volatile("cli; hlt");
-}
-
-void arch_syscall_shutdown(void)
-{
-    acpi_shutdown();
-    for (;;)
-        __asm__ volatile("cli; hlt");
+    if (mode == POWER_MODE_RESET)
+    {
+        acpi_reboot();
+        /* acpi_reboot() triple-faults as its last resort: unreachable. */
+        return -ENODEV;
+    }
+    if (mode == POWER_MODE_OFF)
+    {
+        acpi_shutdown();
+        /*
+         * acpi_shutdown() parks once \_S5 was written; returning means the
+         * firmware had no usable S5 path.
+         */
+        return -ENODEV;
+    }
+    return -EINVAL;
 }
 
 int arch_syscall_getchar(void)

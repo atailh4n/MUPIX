@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -69,5 +69,8 @@ const void *fdt_get_prop(uint32_t node_offset, const char *name,
 
 /* Big-endian 32-bit cell number `index` of a property. */
 uint32_t fdt_read_bits32(const void *prop, uint32_t index);
+
+/* /chosen initrd [start, end). Returns 1 if present, 0 if absent, -1 if malformed. */
+int fdt_initrd_range(uint64_t *start, uint64_t *end);
 
 #endif /* KERNEL_FDT_H */

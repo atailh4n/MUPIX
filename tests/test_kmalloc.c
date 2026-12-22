@@ -351,7 +351,9 @@ static void test_bad_frees(void)
     expect_panic("misaligned free", free_bad_unaligned, p);
     expect_panic("interior pointer free", free_bad_inside, p);
     expect_panic("pointer before heap", free_bad_before_heap, p);
-    CHECK(console_warnings > warnings_before);
+    /* A bad free is a probe event now: the kernel does not format a
+     * warning line unless CONFIG_DEBUG is on.  The panic still fires. */
+    CHECK(console_warnings == warnings_before);
 
     expect_panic("double free (still allocated)", free_double, p);
 

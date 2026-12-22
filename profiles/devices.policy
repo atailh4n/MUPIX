@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+#
+# /etc/mupix/devices.policy - /devices node ownership (Auth-A A10).
+#
+#   match=<node|class|*>  owner=<uid>  group=<gid|class>  mode=<octal>
+#
+# `match` is an exact /devices node name (e.g. vda), a device kind class
+# (block, net, gpu, input, audio, usb, other) or "*" for every node.
+# `group` is a number or a class name from libc/include/mupix_ids.h:
+# disk=100 net=101 input=102 tty=103 display=104 audio=105 usb=106.
+# Rules apply in file order, so a later rule overrides an earlier one.
+# init applies them at boot with CAP_DEVICE_CLAIM; nodes published later
+# (hotplug) keep the kernel default.
+#
+# Every class node is owner root, mode 0660: only a credential in the
+# matching class group (or one with CAP_DAC_OVERRIDE) can open it.  The
+# default node belongs to drvmgr's private group: unclassified devices are
+# claimed by the driver manager, never by a random service.
+#
+# The console/tty and display endpoints are not /devices nodes; their
+# service group membership is in services.policy (tty=103, display=104).
+
+match=*       owner=0 group=svc-drvmgr mode=0660
+match=block   owner=0 group=disk       mode=0660
+match=net     owner=0 group=net        mode=0660
+match=input   owner=0 group=input      mode=0660
+match=gpu     owner=0 group=display    mode=0660
+match=audio   owner=0 group=audio      mode=0660
+match=usb     owner=0 group=usb        mode=0660
+# Forward-looking terminal class: no tty node is published today, but a
+# node named tty must never fall back to a shared group.
+match=tty     owner=0 group=tty        mode=0660

@@ -262,6 +262,38 @@ static void test_bar_addr_ok(void)
           "I/O BAR past 64 KiB rejected");
     CHECK(pci_bar_addr_ok(0x800000000ull, 0x1000u, 0x100000000ull) == 0,
           "64-bit BAR above 4 GiB rejected by a 32-bit limit");
+
+    /* 64-bit firmware BAR width gating (MUPIX 0.8-A). */
+    const uint64_t limit48 = 0x0001000000000000ull;
+    CHECK(pci_bar_addr_ok_for_width(0x3800000000ull, 0x4000u, limit48, 1) == 1,
+          "64-bit firmware BAR above 4 GiB accepted on 64-bit target");
+    CHECK(pci_bar_addr_ok_for_width(0x3800000000ull, 0x4000u, limit48, 0) == 0,
+          "64-bit firmware BAR above 4 GiB rejected on 32-bit target");
+    CHECK(pci_bar_addr_ok_for_width(0x0001000000000000ull, 0x4000u, limit48, 1) == 0,
+          "64-bit firmware BAR at 48-bit limit rejected");
+}
+
+static void test_msi_format(void)
+{
+    uint64_t addr = 0;
+    uint32_t data = 0;
+
+    printf("x86/amd64 MSI formatting\n");
+
+    CHECK(pci_msi_format_x86(0, 0x40u, &addr, &data) == 0 &&
+          addr == 0xFEE00000ULL && data == 0x40u,
+          "BSP APIC 0 vector 0x40 encodes correctly");
+    CHECK(pci_msi_format_x86(7, 0x5Fu, &addr, &data) == 0 &&
+          addr == 0xFEE07000ULL && data == 0x5Fu,
+          "APIC 7 vector 0x5F encodes destination ID in bits 19:12");
+    CHECK(pci_msi_format_x86(256, 0x40u, &addr, &data) == -1,
+          "APIC ID > 255 rejected for physical xAPIC MSI");
+    CHECK(pci_msi_format_x86(0, 0x1Fu, &addr, &data) == -1,
+          "exception vector < 0x20 rejected");
+    CHECK(pci_msi_format_x86(0, 0xFFu, &addr, &data) == -1,
+          "spurious vector 0xFF rejected");
+    CHECK(pci_msi_format_x86(0, 0x40u, NULL, &data) == -1,
+          "NULL output rejected");
 }
 
 static void test_range_overlaps(void)
@@ -347,6 +379,7 @@ int main(void)
     test_range_overlaps();
     test_window_match();
     test_bar_size_valid();
+    test_msi_format();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed != 0;

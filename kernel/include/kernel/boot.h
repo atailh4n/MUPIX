@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -7,7 +7,6 @@
 
 #include <stdbool.h>
 #include <stddef.h>
-#include <kernel/block.h>
 #include <kernel/pmm.h>
 
 /*
@@ -23,6 +22,11 @@
  * generic code prints through it and the architecture entry is the only
  * place that knows how to bring the backend up.
  */
+
+/* A fixed filesystem entry, independent of the userspace implementation. */
+#define BOOT_INIT_FILE "init"
+#define BOOT_INIT_PATH "/" BOOT_INIT_FILE
+
 typedef struct boot_info {
     /*
      * Physical memory map.  May be NULL: pmm_init() has already run in
@@ -30,14 +34,20 @@ typedef struct boot_info {
      */
     const boot_memmap_t *memmap;
 
-    /* First registered block device, or NULL when there is no disk. */
-    block_device_t *disk;
-
     /* MUPIXFS image base, or NULL when the boot loader supplied none. */
     const void *initrd;
 
     /* MUPIXFS image size in bytes (0 when initrd is NULL). */
     size_t initrd_size;
+
+    /*
+     * Raw bootloader command line (Multiboot cmdline, Multiboot2 tag 1 or
+     * FDT /chosen/bootargs), or NULL.  It is not required to be
+     * NUL-terminated; @cmdline_len is authoritative.  The memory stays
+     * valid for the whole boot (the bootloader structures are reserved).
+     */
+    const char *cmdline;
+    size_t cmdline_len;
 
     /* True when the architecture already started its periodic tick. */
     bool timer_running;
@@ -49,10 +59,13 @@ typedef struct boot_info {
 void kernel_main(const boot_info_t *info);
 
 /*
- * Architecture hook that starts the first user process (init).  i386
- * creates init_wrapper, riscv64 execs /init; the exec mechanism itself is
- * intentionally not unified here.
+ * PID 1 argv built by kernel_main() from the boot command line: argv[0]
+ * is BOOT_INIT_PATH, followed by the accepted boot tokens in order.  The
+ * vector is NULL-terminated and owned by the kernel; envp is empty.
  */
-void arch_start_init(void);
+char *const *boot_init_argv(int *argc);
+
+/* Entry point of the reserved PID 1 task. Loads BOOT_INIT_PATH. */
+void arch_enter_init(void);
 
 #endif /* KERNEL_BOOT_H */

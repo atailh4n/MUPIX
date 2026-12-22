@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <arch/console.h>
 #include <arch/paging.h>
+#include <arch/memlayout.h>
 #include <arch/percpu.h>
 #include <arch/sbi.h>
 #include <kernel/device.h>
@@ -50,6 +51,10 @@
 #define PTE_G (1ULL << 5)
 #define PTE_A (1ULL << 6)
 #define PTE_D (1ULL << 7)
+/* RSW bit 8 tracks a retained frame when V is clear. Clearing U alone
+ * would still allow the supervisor to read the page during usercopy. */
+#define PTE_PROT_NONE (1ULL << 8)
+#define PTE_OCCUPIED (PTE_V | PTE_PROT_NONE)
 
 #define PTE_PPN_SHIFT 10
 #define PTE_PA(pte)   (((pte) >> PTE_PPN_SHIFT) << 12)
@@ -383,7 +388,8 @@ static void map_boot_trampoline(uint64_t boot_phys_base)
     console_putc('\n');
 }
 
-void paging_init(uint64_t dtb_va, uint64_t boot_phys_base)
+void paging_init(uint64_t dtb_va, uint64_t boot_phys_base,
+                 uint64_t initrd_start, uint64_t initrd_end)
 {
     uint64_t ram_base = 0, ram_size = 0;
     uint64_t dtb_pa = dtb_va - DIRECT_MAP_BASE;
@@ -401,6 +407,16 @@ void paging_init(uint64_t dtb_va, uint64_t boot_phys_base)
     limit = ram_base + ram_size;
     if (dtb_pa > ram_base && dtb_pa < limit)
         limit = dtb_pa;
+    /* Reserve the bootloader image before the very first table allocation.
+     * Only the first RAM range is mapped at this point. */
+    if (initrd_end) {
+        if (initrd_start < arena_next || initrd_end <= initrd_start ||
+            initrd_end > ram_base + ram_size || initrd_end > DIRECT_MAP_LIMIT ||
+            (initrd_start < dtb_pa + fdt_totalsize() && dtb_pa < initrd_end))
+            paging_panic("invalid boot initrd range");
+        if (initrd_start < limit)
+            limit = initrd_start;
+    }
     if (arena_next >= limit)
         paging_panic("no RAM left for page tables");
     arena_end = limit;
@@ -438,7 +454,9 @@ void paging_init(uint64_t dtb_va, uint64_t boot_phys_base)
     console_putc('\n');
     console_puts("[paging] mapped RAM ");
     console_puthex(ram_size);
-    console_puts(" (direct map), page-table pages ");
+    console_puts(" (");
+    console_putdec64((uint64_t)(ram_size >> 20));
+    console_puts(" MiB, direct map), page-table pages ");
     console_putdec64(table_pages);
     console_putc('\n');
 
@@ -523,7 +541,7 @@ static bool pt_is_empty(const uint64_t *tbl)
 {
     for (uint64_t i = 0; i < 512; i++)
     {
-        if (tbl[i] & PTE_V)
+        if (tbl[i] & PTE_OCCUPIED)
             return false;
     }
     return true;
@@ -646,7 +664,7 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas)
                 uint64_t e0 = src_l0[k];
                 phys_addr_t frame;
 
-                if (!(e0 & PTE_V))
+                if (!(e0 & PTE_OCCUPIED))
                     continue;
 
                 /*
@@ -731,7 +749,7 @@ void paging_destroy_dir(phys_addr_t dir_phys)
             l0 = table_at(PTE_PA(e1));
             for (uint64_t k = 0; k < 512; k++)
             {
-                if (l0[k] & PTE_V)
+                if (l0[k] & PTE_OCCUPIED)
                     pmm_free(PTE_PA(l0[k]));
             }
 
@@ -806,14 +824,18 @@ int map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
         l0 = table_at(PTE_PA(e));
     }
 
-    if (l0[L0_INDEX(vaddr)] & PTE_V)
+    if (l0[L0_INDEX(vaddr)] & PTE_OCCUPIED)
         return -1;
 
     /*
      * Non-leaf entries carry V only (U is reserved there); the leaf gets
      * U plus A/D, which the kernel sets in software (see the top comment).
      */
-    l0[L0_INDEX(vaddr)] = make_pte(paddr, flags | PTE_V | PTE_U | PTE_A | PTE_D);
+    if (flags & (PTE_R | PTE_W | PTE_X))
+        flags |= PTE_V | PTE_U | PTE_A | PTE_D;
+    else
+        flags = PTE_PROT_NONE;
+    l0[L0_INDEX(vaddr)] = make_pte(paddr, flags);
     tlb_flush();
     return 0;
 }
@@ -890,6 +912,53 @@ bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr)
     return true;
 }
 
+uint64_t paging_user_rss(phys_addr_t dir_phys)
+{
+    uint64_t pages = 0;
+
+    if (!dir_phys)
+        return 0;
+
+    /*
+     * On RISC-V the U bit is only meaningful on a LEAF PTE: intermediate
+     * table entries are PTE_V alone.  Check U when a leaf is reached.
+     */
+    const uint64_t *l2 = (const uint64_t *)DIRECT_MAP(dir_phys);
+    /* Root entries 256..511 are the shared kernel half. */
+    for (uint32_t i2 = 0; i2 < 256; i2++)
+    {
+        const uint64_t e2 = l2[i2];
+
+        if (!(e2 & PTE_V))
+            continue;
+        if (e2 & (PTE_R | PTE_W | PTE_X)) /* 1 GiB leaf */
+        {
+            if (e2 & PTE_U)
+                pages += 512u * 512u;
+            continue;
+        }
+        const uint64_t *l1 = (const uint64_t *)DIRECT_MAP(PTE_PA(e2));
+        for (uint32_t i1 = 0; i1 < 512; i1++)
+        {
+            const uint64_t e1 = l1[i1];
+
+            if (!(e1 & PTE_V))
+                continue;
+            if (e1 & (PTE_R | PTE_W | PTE_X)) /* 2 MiB leaf */
+            {
+                if (e1 & PTE_U)
+                    pages += 512u;
+                continue;
+            }
+            const uint64_t *l0 = (const uint64_t *)DIRECT_MAP(PTE_PA(e1));
+            for (uint32_t i0 = 0; i0 < 512; i0++)
+                if ((l0[i0] & PTE_V) && (l0[i0] & PTE_U))
+                    pages++;
+        }
+    }
+    return pages * 0x1000u;
+}
+
 bool paging_user_range_free(uintptr_t addr, size_t len)
 {
     if (len == 0)
@@ -923,7 +992,7 @@ bool paging_user_range_free(uintptr_t addr, size_t len)
                 const uint64_t e0 =
                     table_at(PTE_PA(e1))[L0_INDEX(page)];
 
-                if (e0 & PTE_V)
+                if (e0 & PTE_OCCUPIED)
                     return false;
             }
         }
@@ -975,7 +1044,7 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uintptr_t vaddr, size_t len)
         uint64_t *l0 = table_at(PTE_PA(e1));
         const uint64_t i0 = L0_INDEX(page);
 
-        if (l0[i0] & PTE_V)
+        if (l0[i0] & PTE_OCCUPIED)
         {
             l0[i0] = 0;
             unmapped_any = true;
@@ -1038,7 +1107,7 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
         const uint64_t i0 = L0_INDEX(page);
         const uint64_t e0 = l0[i0];
 
-        if (!(e0 & PTE_V))
+        if (!(e0 & PTE_OCCUPIED))
             continue;
 
         /* Step 1: clear leaf PTE first. */
@@ -1115,18 +1184,13 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
         uint64_t *l0 = table_at(PTE_PA(e1));
         const uint64_t e0 = l0[L0_INDEX(page)];
 
-        if (!(e0 & PTE_V))
+        if (!(e0 & PTE_OCCUPIED))
             continue;
 
-        uint64_t flags = PTE_V | PTE_A | PTE_D;
-
-        if (prot == 0)
+        uint64_t flags = PTE_PROT_NONE;
+        if (prot != 0)
         {
-            flags |= PTE_R;
-        }
-        else
-        {
-            flags |= PTE_U;
+            flags = PTE_V | PTE_A | PTE_D | PTE_U;
             if (prot & 0x1)
                 flags |= PTE_R;
             if (prot & 0x2)

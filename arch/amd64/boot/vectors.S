@@ -33,16 +33,56 @@ isr\num:
     jmp     isr_common_stub
 .endm
 
-/* CPU exceptions 0..31 */
+/*
+ * The interrupted CS cannot tell us which GS base is active between
+ * SYSCALL and SWAPGS, or between SWAPGS and IRETQ. These three gates
+ * switch stacks in hardware and avoid GS entirely.
+ *
+ * An NMI may interrupt a lock holder. Count it without calling C,
+ * changing registers or touching the interrupted stack. IRETQ restores
+ * RFLAGS (including flags changed by INC) and unblocks subsequent NMIs.
+ */
+    .pushsection .bss
+    .balign 8
+    .globl amd64_nmi_count
+amd64_nmi_count:
+    .zero 8
+    .popsection
+
+    .globl isr2
+isr2:
+    lock incq amd64_nmi_count(%rip)
+    iretq
+
+    /* Both fatal entries arrive with IF clear. Normalize to six qwords
+     * (error, RIP, CS, RFLAGS, RSP, SS) for 16-byte call alignment. */
+    .globl isr18
+isr18:
+    pushq   $0
+    movl    $18, %edi
+    jmp     .Lfatal_ist
+    .globl isr8
+isr8:
+    movl    $8, %edi
+.Lfatal_ist:
+    cld
+    cmpb    $0, arch_smap_enabled(%rip)
+    jz      1f
+    .byte   0x0f, 0x01, 0xca        /* clac */
+1:
+    movq    8(%rsp), %rsi
+    movq    32(%rsp), %rdx
+    call    amd64_fatal_ist
+    ud2
+
+/* Remaining CPU exceptions 0..31 */
 ISR_NOERR 0
 ISR_NOERR 1
-ISR_NOERR 2
 ISR_NOERR 3
 ISR_NOERR 4
 ISR_NOERR 5
 ISR_NOERR 6
 ISR_NOERR 7
-ISR_ERR   8
 ISR_NOERR 9
 ISR_ERR   10
 ISR_ERR   11
@@ -52,7 +92,6 @@ ISR_ERR   14
 ISR_NOERR 15
 ISR_NOERR 16
 ISR_ERR   17
-ISR_NOERR 18
 ISR_NOERR 19
 ISR_NOERR 20
 ISR_ERR   21
@@ -85,6 +124,41 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 ISR_NOERR 48
+
+/* PCIe MSI vectors (64..95 -> logical IRQs 32..63) */
+ISR_NOERR 64
+ISR_NOERR 65
+ISR_NOERR 66
+ISR_NOERR 67
+ISR_NOERR 68
+ISR_NOERR 69
+ISR_NOERR 70
+ISR_NOERR 71
+ISR_NOERR 72
+ISR_NOERR 73
+ISR_NOERR 74
+ISR_NOERR 75
+ISR_NOERR 76
+ISR_NOERR 77
+ISR_NOERR 78
+ISR_NOERR 79
+ISR_NOERR 80
+ISR_NOERR 81
+ISR_NOERR 82
+ISR_NOERR 83
+ISR_NOERR 84
+ISR_NOERR 85
+ISR_NOERR 86
+ISR_NOERR 87
+ISR_NOERR 88
+ISR_NOERR 89
+ISR_NOERR 90
+ISR_NOERR 91
+ISR_NOERR 92
+ISR_NOERR 93
+ISR_NOERR 94
+ISR_NOERR 95
+
 ISR_NOERR 128
 ISR_NOERR 254
 ISR_NOERR 255
@@ -112,8 +186,16 @@ isr_common_stub:
     pushq   %r15
 
     cld
+    cmpb    $0, arch_smap_enabled(%rip)
+    jz      3f
+    .byte   0x0f, 0x01, 0xca        /* clac */
+3:
     movq    %rsp, %rdi
     call    idt_dispatch
+
+    /* Deliver a pending signal before returning to Ring 3. */
+    movq    %rsp, %rdi
+    call    arch_user_return_signal
 
     popq    %r15
     popq    %r14
@@ -143,33 +225,20 @@ isr_common_stub:
 /*
  * void arch_resume_user_frame(const struct regs *r)
  *
- * Copies the prepared 176-byte Ring-3 frame onto the top of the current
- * task's kernel stack, switches GS to user via swapgs, pops all GPRs and
- * enters Ring 3 via iretq.  Never returns.
+ * Reserve a fresh frame below the active stack. The source may be a
+ * local in execve_kernel, overlapping the top of this kernel stack.
+ * iretq consumes the frame and restores the user stack pointer.
  */
     .globl arch_resume_user_frame
     .type arch_resume_user_frame, @function
 arch_resume_user_frame:
     cli
     movq    %rdi, %rsi              /* source: const struct regs *r */
-    movq    %gs:8, %rdx             /* current CPU's kernel_stack_top */
-    subq    $176, %rdx              /* space for struct regs (22 * 8) */
-
-    /*
-     * The source is a local variable LOWER on this same kernel stack, so
-     * source and destination overlap with destination above source.  A
-     * forward copy would overwrite its own unread tail (it corrupted
-     * rflags/rsp/ss and made iretq #GP), so copy backwards: with
-     * dst > src, reading from the top down is safe.
-     */
-    leaq    176(%rdi), %rsi
-    leaq    176(%rdx), %rdi
+    subq    $176, %rsp              /* struct regs (22 * 8) */
+    movq    %rsp, %rdi
     movl    $22, %ecx
-    std
+    cld
     rep     movsq
-    cld                    /* DF must be clear for everything else */
-
-    movq    %rdx, %rsp              /* switch to fresh frame at top of kstack */
 
     popq    %r15
     popq    %r14

@@ -5,6 +5,7 @@
 #include <arch/pci.h>
 
 #include <arch/io.h>
+#include <arch/spinlock.h>
 #include <kernel/console.h>
 #include <kernel/pmm.h>
 
@@ -44,6 +45,7 @@
 #define PCI_ASSIGN_IO_MIN  0x1000u /* 0x0000-0x0fff is the ISA DMA/PIC area */
 
 static bool pci_enabled;
+static spinlock_t pci_cfg_lock = SPINLOCK_INIT;
 
 /*
  * Validate one access and produce the dword-aligned address word.  A
@@ -77,15 +79,17 @@ static int config_address(uint32_t bus, uint32_t slot, uint32_t func,
 int arch_pci_config_read(uint8_t bus, uint8_t slot, uint8_t func,
                          uint16_t off, uint8_t width, uint32_t *out)
 {
-    uint32_t addr, value;
+    uint32_t addr, value, irq;
 
     if (!out)
         return -1;
     if (config_address(bus, slot, func, off, width, &addr) != 0)
         return -1;
 
+    spin_lock_irqsave(&pci_cfg_lock, &irq);
     outl(PCI_CONFIG_ADDRESS, addr);
     value = inl(PCI_CONFIG_DATA);
+    spin_unlock_irqrestore(&pci_cfg_lock, irq);
 
     if (width == 1)
         value = (value >> ((off & 0x3u) * 8)) & 0xffu;
@@ -99,15 +103,17 @@ int arch_pci_config_read(uint8_t bus, uint8_t slot, uint8_t func,
 int arch_pci_config_write(uint8_t bus, uint8_t slot, uint8_t func,
                           uint16_t off, uint8_t width, uint32_t value)
 {
-    uint32_t addr, old;
+    uint32_t addr, old, irq;
 
     if (config_address(bus, slot, func, off, width, &addr) != 0)
         return -1;
 
+    spin_lock_irqsave(&pci_cfg_lock, &irq);
     if (width == 4)
     {
         outl(PCI_CONFIG_ADDRESS, addr);
         outl(PCI_CONFIG_DATA, value);
+        spin_unlock_irqrestore(&pci_cfg_lock, irq);
         return 0;
     }
 
@@ -127,19 +133,24 @@ int arch_pci_config_write(uint8_t bus, uint8_t slot, uint8_t func,
         old = (old & ~(0xffu << shift)) | ((value & 0xffu) << shift);
     }
     outl(PCI_CONFIG_DATA, old);
+    spin_unlock_irqrestore(&pci_cfg_lock, irq);
     return 0;
 }
 
 /* Mechanism #1 latches bit 31 only for a bus the host bridge decodes. */
 int arch_pci_bus_present(uint8_t bus)
 {
-    uint32_t addr;
+    uint32_t addr, irq;
+    int present;
 
     if (!pci_enabled)
         return 0;
     addr = 0x80000000u | ((uint32_t)bus << 16);
+    spin_lock_irqsave(&pci_cfg_lock, &irq);
     outl(PCI_CONFIG_ADDRESS, addr);
-    return (inl(PCI_CONFIG_ADDRESS) & 0x80000000u) != 0;
+    present = (inl(PCI_CONFIG_ADDRESS) & 0x80000000u) != 0;
+    spin_unlock_irqrestore(&pci_cfg_lock, irq);
+    return present;
 }
 
 int arch_pci_init(pci_platform_t *platform)

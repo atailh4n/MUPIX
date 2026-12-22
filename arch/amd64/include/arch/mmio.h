@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -19,5 +19,6 @@
 
 void mmio_init(void);
 void *mmio_map(phys_addr_t phys, size_t len, const char *name);
+void mmio_unmap(void *ptr, size_t len);
 
 #endif /* ARCH_MMIO_H */

@@ -289,28 +289,35 @@ static int ata_write(blk_dev_t *dev, uint64_t lba, uint32_t count,
                                                              : BLKSRV_OK;
 }
 
-int ata_open(blk_dev_t *dev, const char *name)
+int ata_open(blk_dev_t *dev, const mupix_device_info_t *info)
 {
     static ata_priv_t priv;
     uint16_t id[256];
     uint64_t lba28, lba48 = 0;
     int fd;
 
-    /* hda/hdb share the primary command block, hdc/hdd the secondary. */
-    if (name[0] != 'h' || name[1] != 'd' || name[2] < 'a' || name[2] > 'd' ||
-        name[3] != '\0')
-        return BLKSRV_ERR_INVAL;
+    uint32_t owner_gen = 0;
 
-    fd = device_open(name, DEVICE_ACCESS_READ | DEVICE_ACCESS_WRITE);
+    const uint8_t drive = (uint8_t)info->bus_addr;
+    if (info->bus_type != DEVICE_BUS_ISA || info->class_code != 0x010100u ||
+        info->io_size < 8 || (drive != 0xA0u && drive != 0xB0u))
+        return BLKSRV_ERR_NODEV;
+
+    fd = device_claim(info->dev_id, info->dev_gen,
+                      DEVICE_ACCESS_READ | DEVICE_ACCESS_WRITE, &owner_gen);
     if (fd < 0)
         return BLKSRV_ERR_NODEV;
 
-    priv.io_base = (name[2] < 'c') ? 0x1F0u : 0x170u;
-    priv.drive = ((name[2] - 'a') & 1) ? 0xB0u : 0xA0u;
+    priv.io_base = info->io_base;
+    priv.drive = drive;
     priv.lba48 = 0;
 
     dev->fd = fd;
-    dev->name = name;
+    dev->name = info->name;
+    dev->dev_id = info->dev_id;
+    dev->dev_gen = info->dev_gen;
+    dev->owner_gen = owner_gen ? owner_gen : 1u;
+    dev->flags = BLOCK_V2_FLAG_FLUSH;
     dev->priv = &priv;
 
     if (identify(dev, id) < 0) {
@@ -334,5 +341,6 @@ int ata_open(blk_dev_t *dev, const char *name)
     dev->sector_size = (id[106] & (1 << 12)) ? 4096u : 512u;
     dev->read = ata_read;
     dev->write = ata_write;
+    dev->flush = 0;
     return BLKSRV_OK;
 }

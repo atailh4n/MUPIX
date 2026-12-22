@@ -53,6 +53,10 @@ syscall_entry_64:
     movq    %rsp, %rdi
     call    amd64_syscall_entry
 
+    /* Deliver a pending signal before returning to Ring 3. */
+    movq    %rsp, %rdi
+    call    arch_user_return_signal
+
     popq    %r15
     popq    %r14
     popq    %r13
@@ -72,5 +76,6 @@ syscall_entry_64:
     cli
     swapgs
     addq    $16, %rsp               /* drop int_no and err_code */
+syscall_iret_64:
     iretq
     .size syscall_entry_64, . - syscall_entry_64

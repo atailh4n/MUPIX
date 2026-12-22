@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 /**
- * Host-side tests for the minimal IPv4 stack (kernel/net).
+ * Host-side tests for the minimal IPv4 stack (libnet).
  *
  * The real stack is compiled and driven with synthetic Ethernet frames: a
  * fake netdev captures everything the stack sends and a poll hook injects
@@ -15,9 +15,9 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <kernel/errno.h>
-#include <kernel/net.h>
-#include <kernel/random.h>
+#include <errno.h>
+#include <libnet/net.h>
+#include <libnet/platform.h>
 
 static int tests_passed;
 static int tests_failed;
@@ -62,7 +62,7 @@ static uint64_t fake_ticks(void)
  * The real ICMP code times the RTT with the monotonic clock.  The host test
  * does not link the timekeeper, so it provides the same fake tick source.
  */
-uint64_t time_monotonic_ns(void)
+uint64_t net_monotonic_ns(void)
 {
     return fake_ticks() * 10000000ull;
 }
@@ -558,7 +558,7 @@ static void test_registry(void)
 /* ------------------------------------------------------------------ */
 
 /* The kernel CSPRNG is not linked here: the DNS code only needs any id. */
-uint32_t random_u32(void)
+uint32_t net_random_u32(void)
 {
     return 0x1234u;
 }

@@ -205,7 +205,9 @@ int elf64_load(const void *data, size_t size, const char *path,
                const char *const argv[], int argc,
                const char *const envp[], int envc,
                struct regs *out, uintptr_t *image_end,
-               uintptr_t *stack_base_out, auxv_image_t *aux)
+               uintptr_t *stack_base_out, auxv_image_t *aux,
+               uint32_t uid, uint32_t euid, uint32_t gid, uint32_t egid,
+               int secure)
 {
     const uint8_t *file = data;
     Elf64_Ehdr eh_copy;
@@ -342,10 +344,8 @@ int elf64_load(const void *data, size_t size, const char *path,
     aux_img.phent = eh->e_phentsize;
     aux_img.phnum = eh->e_phnum;
     aux_img.entry = eh->e_entry;
-    sched_task_t *current = sched_get_current();
     auxv_build(auxv, &aux_img, (uintptr_t)path_va, (uintptr_t)random_va,
-               current && current->proc ? current->proc->uid : 0,
-               current && current->proc ? current->proc->gid : 0, 0);
+               uid, euid, gid, egid, secure, 0);
 
     sp &= ~(uint64_t)7;
     {

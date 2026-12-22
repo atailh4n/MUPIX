@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -26,11 +26,20 @@ struct object_handle_table *task_handle_table(void);
 
 void task_init(void);
 void task_bootstrap(void);
-uint32_t task_create(void (*entry)(void));
+/* Publish only after both the task and its process have their final ID. */
+void arch_create_task(uint32_t pid, void (*entry)(void));
+
+static inline uint32_t task_create(void (*entry)(void))
+{
+    uint32_t pid = sched_alloc_pid();
+    arch_create_task(pid, entry);
+    return pid;
+}
 void task_yield(void);
 void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
                      const char *path, char *const argv[], int argc,
-                     char *const envp[], int envc, const auxv_image_t *aux);
+                     char *const envp[], int envc, const auxv_image_t *aux,
+                     int secure);
 task_t *task_get_current(void);
 void task_exit(int status);
 int task_fork(struct regs *parent_regs);

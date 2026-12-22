@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -8,7 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include <kernel/virtio.h>
+#include <virtio/virtio.h>
 
 /*
  * virtio-mmio transport (modern, version 2) on riscv64.
@@ -27,7 +27,7 @@
  *
  * The transport-independent pieces (status bits, feature bits, device
  * ids, descriptor/queue types and the ring helpers) are in
- * kernel/virtio.h; this header only adds the MMIO register map and the
+ * virtio/virtio.h; this header only adds the MMIO register map and the
  * MMIO device type.
  */
 

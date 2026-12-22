@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/fb.h>
-#include <kernel/font8x8.h>
+#include <font8x8.h>
 #include <string.h>
 
 /*

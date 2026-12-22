@@ -7,6 +7,7 @@
 #include <arch/sbi.h>
 
 #include <kernel/console.h>
+#include <kernel/errno.h>
 #include <kernel/syscall.h>
 
 /*
@@ -26,23 +27,30 @@ void arch_syscall_clear_console(void)
      */
 }
 
-void arch_syscall_reboot(void)
+int arch_power(uint32_t mode)
 {
-    struct sbi_ret ret =
-        sbi_call(SBI_EXT_SRST, 0, SBI_SRST_TYPE_COLD_REBOOT, 0, 0, 0, 0, 0);
+    struct sbi_ret ret;
 
-    if (ret.error != 0)
-        sbi_call(SBI_EXT_SRST, 0, SBI_SRST_TYPE_WARM_REBOOT, 0, 0, 0, 0, 0);
-
-    /* A platform that ignores SRST must not fall back into the kernel. */
-    for (;;)
-        asm volatile("wfi");
-}
-
-void arch_syscall_shutdown(void)
-{
-    /* SRST shutdown with the legacy fallback, then park (never returns). */
-    sbi_shutdown();
+    if (mode == POWER_MODE_OFF)
+    {
+        /* SRST shutdown with the legacy fallback, then park (never returns). */
+        sbi_shutdown();
+        return -ENODEV;
+    }
+    if (mode == POWER_MODE_RESET)
+    {
+        ret = sbi_call(SBI_EXT_SRST, 0, SBI_SRST_TYPE_COLD_REBOOT,
+                       0, 0, 0, 0, 0);
+        if (ret.error != 0)
+            ret = sbi_call(SBI_EXT_SRST, 0, SBI_SRST_TYPE_WARM_REBOOT,
+                           0, 0, 0, 0, 0);
+        if (ret.error != 0)
+            return -ENODEV;
+        /* SRST accepted the reset but the platform ignored it: park. */
+        for (;;)
+            asm volatile("wfi");
+    }
+    return -EINVAL;
 }
 
 int arch_syscall_getchar(void)

@@ -3,6 +3,8 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/object.h>
+#include <kernel/audit.h>
+#include <kernel/errno.h>
 #include <kernel/kmalloc.h>
 #include <kernel/panic.h>
 #include <arch/spinlock.h>
@@ -44,7 +46,7 @@ typedef struct object_directory {
 } object_directory_t;
 
 static int directory_parse(object_header_t *object, const char *remaining_path,
-                           uint32_t access, uint32_t requester_id,
+                           uint32_t access, const cred_t *cred,
                            object_header_t **out_object);
 static void directory_destroy(object_header_t *object);
 
@@ -168,6 +170,7 @@ void object_dereference(object_header_t *object)
             if (object->type && object->type->destroy)
                 object->type->destroy(object);
 
+            object_security_release(&object->security);
             kfree(object);
             return;
         }
@@ -199,12 +202,17 @@ object_header_t *object_create(object_type_t *type, size_t body_size,
     object->ref_count = 1;
     object->handle_count = 0;
     object->name_entry = NULL;
-    if (security) {
-        object->security = *security;
-    } else {
-        object->security.owner_id = 0;
-        object->security.mode = OBJECT_ACCESS_ALL;
-    }
+
+    /*
+     * DAC descriptor.  A subsystem that knows the object's policy passes
+     * one; the default is the boot identity owning a world-writable node
+     * (mode 0777), which never grants anything by itself because every open
+     * still goes through security_check().
+     */
+    if (security)
+        object_security_copy(&object->security, security);
+    else
+        object_security_init(&object->security, 0, 0, 0777);
 
     return object;
 }
@@ -314,7 +322,7 @@ object_header_t *object_find(object_header_t *dir, const char *name)
 
 /* Resolve a relative path below @dir; the result is referenced. */
 static int object_lookup(object_header_t *dir, const char *path,
-                         uint32_t access, uint32_t requester_id,
+                         uint32_t access, const cred_t *cred,
                          object_header_t **out_object)
 {
     if (!dir || !path || !out_object)
@@ -371,18 +379,17 @@ static int object_lookup(object_header_t *dir, const char *path,
     if (!found->type->parse)
         status = OBJ_ERR_NOT_FOUND;
     else
-        status = found->type->parse(found, remaining, access, requester_id,
+        status = found->type->parse(found, remaining, access, cred,
                                     out_object);
     object_dereference(found);
     return status;
 }
 
 static int directory_parse(object_header_t *object, const char *remaining_path,
-                           uint32_t access, uint32_t requester_id,
+                           uint32_t access, const cred_t *cred,
                            object_header_t **out_object)
 {
-    return object_lookup(object, remaining_path, access, requester_id,
-                         out_object);
+    return object_lookup(object, remaining_path, access, cred, out_object);
 }
 
 static void directory_destroy(object_header_t *object)
@@ -827,36 +834,64 @@ static int object_path_depth(const char *path)
     return depth;
 }
 
-/* Access is decided here, once; later checks only compare masks. */
-static uint32_t object_granted_access(const object_header_t *object,
-                                      uint32_t requester_id)
+/*
+ * Map a requested OBJECT_ACCESS_* mask onto the Unix R/W/X vocabulary the
+ * DAC check understands.  Delegation (TRANSFER) is not an object-access
+ * right of its own: a handle may always be forwarded with the rights it
+ * already holds, so it adds no requirement here.  DELETE names a
+ * namespace operation on the parent directory, not a right on the object.
+ */
+static unsigned object_access_want(uint32_t access)
 {
-    if (requester_id == object->security.owner_id)
-        return OBJECT_ACCESS_ALL;
-    return object->security.mode;
+    unsigned want = 0;
+
+    if (access & (OBJECT_ACCESS_READ | OBJECT_ACCESS_IPC_RECV))
+        want |= R_READ;
+    if (access & (OBJECT_ACCESS_WRITE | OBJECT_ACCESS_IPC_SEND |
+                  OBJECT_ACCESS_IPC_CALL))
+        want |= R_WRITE;
+    if (access & OBJECT_ACCESS_EXECUTE)
+        want |= R_EXEC;
+    return want;
 }
 
 int object_insert_handle(object_header_t *object, uint32_t access,
-                         uint32_t requester_id, object_handle_table_t *table,
+                         const cred_t *cred, object_handle_table_t *table,
                          handle_t *out_handle, uint32_t *out_granted)
 {
-    if (!object || !table || !out_handle)
+    if (!object || !table || !out_handle || !cred)
         return OBJ_ERR_INVALID;
 
     /*
-     * Reject zero-access opens and zero-mode grants: otherwise a caller
-     * passing access == 0 could open a mode == 0 object (like /devices)
-     * because (0 & ~0) == 0.  Grant only the requested subset (least
-     * privilege) rather than inflating the handle to OBJECT_ACCESS_ALL.
+     * Reject zero-access opens: otherwise a caller passing access == 0
+     * could open a mode == 0 object because (0 & ~0) == 0.  Grant only the
+     * requested subset (least privilege) rather than inflating the handle.
      */
     if (access == 0)
         return OBJ_ERR_ACCESS;
 
-    const uint32_t granted = object_granted_access(object, requester_id);
-    if (granted == 0 || (access & ~granted) != 0)
+    const unsigned want = object_access_want(access);
+    int rc = security_check(cred, &object->security, want, 0u, 1);
+    /*
+     * CAP_IPC_OWNER overrides endpoint DAC (Auth-A §3.5).  The IPC access
+     * bits only have a meaning on IPC objects (endpoints), so the override
+     * is effectively scoped to them even though the check is generic.
+     */
+    if (rc < 0 &&
+        (access & (OBJECT_ACCESS_IPC_CALL | OBJECT_ACCESS_IPC_SEND |
+                   OBJECT_ACCESS_IPC_RECV)) != 0 &&
+        cred_has_cap(cred, CAP_IPC_OWNER))
+        rc = 0;
+    if (rc < 0)
+    {
+        klog_audit(LOG_EVENT_AUTH_DENIED, rc, "object",
+                   "open denied access=0x%x euid=%u mode=0x%x",
+                   access, (unsigned)cred->euid,
+                   (unsigned)object->security.mode);
         return OBJ_ERR_ACCESS;
+    }
 
-    const uint32_t effective = access & granted;
+    const uint32_t effective = access;
     handle_t handle;
     int status = object_handle_table_insert(table, object, effective, &handle);
     if (status != OBJ_OK)
@@ -869,20 +904,20 @@ int object_insert_handle(object_header_t *object, uint32_t access,
 }
 
 int object_open(object_header_t *root, const char *path, uint32_t access,
-                uint32_t requester_id, object_handle_table_t *table,
+                const cred_t *cred, object_handle_table_t *table,
                 handle_t *out_handle, uint32_t *out_granted)
 {
-    if (!root || !path || !table || !out_handle)
+    if (!root || !path || !table || !out_handle || !cred)
         return OBJ_ERR_INVALID;
     if (object_path_depth(path) > OBJECT_MAX_PATH_DEPTH)
         return OBJ_ERR_TOO_DEEP;
 
     object_header_t *object = NULL;
-    int status = object_lookup(root, path, access, requester_id, &object);
+    int status = object_lookup(root, path, access, cred, &object);
     if (status != OBJ_OK)
         return status;
 
-    status = object_insert_handle(object, access, requester_id, table,
+    status = object_insert_handle(object, access, cred, table,
                                   out_handle, out_granted);
     if (status != OBJ_OK) {
         /* The table is unchanged; give back the lookup reference. */
@@ -902,14 +937,9 @@ int object_init(void)
     if (object_manager_initialized)
         return OBJ_OK;
 
-    object_security_t security = {
-        .owner_id = 0,
-        .mode = OBJECT_ACCESS_ALL,
-    };
-
     object_header_t *root = object_create(&directory_object_type,
                                           sizeof(object_directory_t),
-                                          &security);
+                                          NULL);
     if (!root)
         return OBJ_ERR_NO_MEMORY;
 

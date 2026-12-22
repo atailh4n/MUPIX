@@ -338,7 +338,8 @@ static void trap_dispatch(struct trap_frame *f)
             {
                 const uint32_t nr = (uint32_t)f->a7;
                 const int published =
-                    current && (nr == SYS_FORK || nr == SYS_CLONE);
+                    current && (nr == SYS_FORK || nr == SYS_CLONE ||
+                                nr == SYS_SIGRETURN);
 
                 if (published)
                 {
@@ -357,6 +358,14 @@ static void trap_dispatch(struct trap_frame *f)
 
                 if (published)
                     current->user_regs = (struct regs *)saved;
+
+                /*
+                 * sigreturn has already replaced the frame with the
+                 * interrupted context: never advance its sepc.  Every
+                 * other ecall returns to the instruction after itself.
+                 */
+                if (nr == SYS_SIGRETURN)
+                    return;
             }
 
             /*

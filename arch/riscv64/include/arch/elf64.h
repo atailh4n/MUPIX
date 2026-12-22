@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -48,6 +48,8 @@ int elf64_load(const void *data, size_t size, const char *path,
                const char *const argv[], int argc,
                const char *const envp[], int envc,
                struct trap_frame *out, uintptr_t *image_end,
-               uintptr_t *stack_base, auxv_image_t *aux);
+               uintptr_t *stack_base, auxv_image_t *aux,
+               uint32_t uid, uint32_t euid, uint32_t gid, uint32_t egid,
+               int secure);
 
 #endif /* __ARCH_RISCV64_ELF64_H */

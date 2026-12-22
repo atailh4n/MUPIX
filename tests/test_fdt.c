@@ -474,8 +474,51 @@ static void test_nop_and_parent_stack(void)
           "returned offset is parent node, not closed child");
 }
 
+static void test_initrd_range(void)
+{
+    struct builder b;
+    uint64_t lo, hi;
+    const struct {
+        uint32_t lo[2], hi[2];
+        unsigned lo_count, hi_count;
+        int expected;
+        const char *label;
+    } cases[] = {
+        {{0}, {0}, 0, 0, 0, "no initrd"},
+        {{0x84000000}, {0x84100000}, 1, 1, 1, "32-bit initrd"},
+        {{1, 0x84000000}, {1, 0x84100000}, 2, 2, 1, "64-bit initrd"},
+        {{1}, {0}, 1, 0, -1, "missing end"},
+        {{0}, {1}, 0, 1, -1, "missing start"},
+        {{2}, {1}, 1, 1, -1, "reversed range"},
+        {{1}, {1}, 1, 1, -1, "empty range"},
+        {{1}, {0, 2}, 1, 2, -1, "inconsistent address sizes"},
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        b_reset(&b);
+        b_begin(&b, "");
+        b_begin(&b, "chosen");
+        if (cases[i].lo_count)
+            b_prop_cells(&b, "linux,initrd-start", cases[i].lo, cases[i].lo_count);
+        if (cases[i].hi_count)
+            b_prop_cells(&b, "linux,initrd-end", cases[i].hi, cases[i].hi_count);
+        b_end_node(&b);
+        b_end_node(&b);
+        b_finish(&b);
+        CHECK(fdt_init(b.buf) == 0, "parse chosen node");
+        CHECK(fdt_initrd_range(&lo, &hi) == cases[i].expected, cases[i].label);
+        if (cases[i].expected == 1) {
+            uint64_t base = cases[i].lo_count == 2 ? 0x100000000ULL : 0;
+            CHECK(lo == base + 0x84000000 && hi == base + 0x84100000, "decoded range");
+        } else {
+            CHECK(!lo && !hi, "no stale range");
+        }
+    }
+}
+
 int main(void)
 {
+    test_initrd_range();
     test_valid_tree();
     test_paths_and_cells();
     test_multi_compatible();

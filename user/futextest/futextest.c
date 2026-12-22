@@ -108,137 +108,8 @@ struct futex_ts
 };
 
 /* ------------------------------------------------------------------ */
-/* Thread launcher (same pattern as user/thtest)                        */
+/* Thread stacks and join protocol                                    */
 /* ------------------------------------------------------------------ */
-
-typedef struct spawn
-{
-    uintptr_t flags;
-    uintptr_t stack;
-    uintptr_t ptid;
-    uintptr_t ctid;
-    uintptr_t tls;
-    uintptr_t fn;
-    uintptr_t arg;
-} spawn_t;
-
-#if defined(__i386__)
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "pushl %ebx\n"
-        "pushl %esi\n"
-        "pushl %edi\n"
-        "pushl %ebp\n"
-        "movl 20(%esp), %eax\n"  /* s */
-        "movl 4(%eax), %ecx\n"   /* stack */
-        "movl 20(%eax), %edx\n"  /* fn */
-        "movl %edx, -8(%ecx)\n"
-        "movl 24(%eax), %edx\n"  /* arg */
-        "movl %edx, -4(%ecx)\n"
-        /*
-         * Keep the parent's esp in a callee-saved register, not on the
-         * child stack: the child's first function prologue would overwrite
-         * it while the parent is still returning from the syscall.
-         */
-        "movl %esp, %ebp\n"
-        "movl 0(%eax), %ebx\n"   /* flags */
-        "movl 8(%eax), %edx\n"   /* ptid */
-        "movl 12(%eax), %esi\n"  /* ctid */
-        "movl 16(%eax), %edi\n"  /* tls */
-        "movl $59, %eax\n"
-        "int $0x80\n"
-        "testl %eax, %eax\n"
-        "jz 1f\n"
-        "movl %ebp, %esp\n"      /* parent */
-        "popl %ebp\n"
-        "popl %edi\n"
-        "popl %esi\n"
-        "popl %ebx\n"
-        "ret\n"
-        "1:\n"                  /* child: esp is already the new stack */
-        "movl %ecx, %esp\n"
-        "subl $8, %esp\n"
-        "popl %eax\n"           /* fn */
-        "popl %edi\n"           /* arg */
-        "pushl %edi\n"
-        "call *%eax\n"
-        "hlt\n");
-}
-#elif defined(__x86_64__)
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "pushq %rbx\n"
-        "pushq %rbp\n"
-        "movq %rsp, %rbp\n"
-        "movq %rdi, %rbx\n"       /* s */
-        "movq 8(%rbx), %rsi\n"    /* stack */
-        "movq 40(%rbx), %rax\n"   /* fn */
-        "movq %rax, -8(%rsi)\n"
-        "movq 48(%rbx), %rax\n"   /* arg */
-        "movq %rax, -16(%rsi)\n"
-        "movq 0(%rbx), %rdi\n"    /* flags */
-        "movq 16(%rbx), %rdx\n"   /* ptid */
-        "movq 24(%rbx), %r10\n"   /* ctid */
-        "movq 32(%rbx), %r8\n"    /* tls */
-        "movq $59, %rax\n"
-        "syscall\n"
-        "testq %rax, %rax\n"
-        "jnz 1f\n"
-        "movq -8(%rsp), %rax\n"   /* child: fn */
-        "movq -16(%rsp), %rdi\n"  /* child: arg */
-        "subq $16, %rsp\n"
-        "call *%rax\n"
-        "ud2\n"
-        "1:\n"
-        "movq %rbp, %rsp\n"
-        "popq %rbp\n"
-        "popq %rbx\n"
-        "ret\n");
-}
-#elif defined(__riscv)
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "addi sp, sp, -48\n"
-        "sd ra, 40(sp)\n"
-        "sd s0, 32(sp)\n"
-        "sd s1, 24(sp)\n"
-        "sd s2, 16(sp)\n"
-        "sd s3, 8(sp)\n"
-        "mv s0, sp\n"          /* parent sp */
-        "mv s1, a0\n"          /* s */
-        "ld a0, 0(s1)\n"       /* flags */
-        "ld a1, 8(s1)\n"       /* stack */
-        "ld a2, 16(s1)\n"      /* ptid */
-        "ld a3, 24(s1)\n"      /* ctid */
-        "ld a4, 32(s1)\n"      /* tls */
-        "ld t0, 40(s1)\n"      /* fn */
-        "sd t0, -8(a1)\n"
-        "ld t0, 48(s1)\n"      /* arg */
-        "sd t0, -16(a1)\n"
-        "li a7, 59\n"
-        "ecall\n"
-        "bnez a0, 1f\n"
-        "ld s2, -8(sp)\n"      /* fn */
-        "ld s3, -16(sp)\n"     /* arg */
-        "addi sp, sp, -16\n"
-        "mv a0, s3\n"
-        "jalr s2\n"
-        "1:\n"
-        "mv sp, s0\n"
-        "ld ra, 40(sp)\n"
-        "ld s0, 32(sp)\n"
-        "ld s1, 24(sp)\n"
-        "ld s2, 16(sp)\n"
-        "ld s3, 8(sp)\n"
-        "addi sp, sp, 48\n"
-        "ret\n");
-}
-#else
-#error "futextest: unsupported architecture"
-#endif
 
 static uint8_t thread_stacks[MAX_SPAWNS][THREAD_STACK_SIZE]
     __attribute__((aligned(16)));
@@ -259,8 +130,6 @@ static uintptr_t alloc_stack(void)
 static int spawn_thread(void (*fn)(void *), void *arg, int *ptid, int *ctid,
                         uintptr_t extra)
 {
-    spawn_t s;
-
     /*
      * A CLEARTID word is also the join word: let the kernel publish the tid
      * into it before the child can run, so thread_join() never mistakes
@@ -273,17 +142,7 @@ static int spawn_thread(void (*fn)(void *), void *arg, int *ptid, int *ctid,
             ptid = ctid;
     }
 
-    s.flags = CLONE_THREAD_FLAGS | extra;
-    s.stack = alloc_stack();
-    if (!s.stack)
-        return -1;
-    s.ptid = (uintptr_t)ptid;
-    s.ctid = (uintptr_t)ctid;
-    s.tls = 0;
-    s.fn = (uintptr_t)fn;
-    s.arg = (uintptr_t)arg;
-
-    return thread_spawn(&s);
+    return mupix_thread_start(fn, arg, alloc_stack(), 0, ptid, ctid, extra);
 }
 
 /*
@@ -534,6 +393,74 @@ static void test_bad_address(void)
 #define XP_PARENT_ADDR 0x40000000
 #define XP_CHILD_ADDR  0x42000000
 
+/* fork duplicates the FD, while the child must explicitly map the object.
+ * Remapping at the parent's address checks both VMA and page-table state. */
+static void test_fork_mapping(void)
+{
+    int fd = shm_create(4096);
+    void *addr = (void *)(uintptr_t)XP_PARENT_ADDR;
+    if (fd < 0 || shm_map(fd, addr, 1) < 0)
+    {
+        if (fd >= 0)
+            close(fd);
+        check("map before fork", 0);
+        return;
+    }
+
+    volatile int *word = addr;
+    *word = 41;
+    int pid = fork();
+    if (pid == 0)
+    {
+        if (shm_map(fd, addr, 1) < 0 || *word != 41)
+            exit(1);
+        *word = 42;
+        exit(0);
+    }
+
+    int status = -1;
+    check("fork inherits SHM descriptor without its mapping",
+          pid > 0 && wait(&status) == pid && status == 0 && *word == 42);
+    shm_unmap(addr);
+    close(fd);
+}
+
+/* Both processes repeatedly change the backing page of one VA. Use
+ * distinct words so that a stale translation cannot pass as a peer write. */
+static int remap_pages(const int fd[2], int slot)
+{
+    void *addr = (void *)(uintptr_t)XP_PARENT_ADDR;
+    volatile int *words = addr;
+    for (int i = 0; i < 128; i++)
+    {
+        if (shm_map(fd[i & 1], addr, 1) < 0)
+            return 1;
+        if (i >= 2 && words[slot] != i - 2)
+            return 1;
+        words[slot] = i;
+        if (shm_unmap(addr) < 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void test_remap(void)
+{
+    const int fd[2] = { shm_create(4096), shm_create(4096) };
+    int pid = fd[0] >= 0 && fd[1] >= 0 ? fork() : -1;
+    if (pid == 0)
+        exit(remap_pages(fd, 1));
+
+    int status = -1;
+    int ok = pid > 0 && remap_pages(fd, 0) == 0;
+    if (pid > 0)
+        ok = wait(&status) == pid && status == 0 && ok;
+    check("parent and child remap alternating SHM pages", ok);
+    for (int i = 0; i < 2; i++)
+        if (fd[i] >= 0)
+            close(fd[i]);
+}
+
 static void test_cross_process(void)
 {
     const int fd = shm_create(4096);
@@ -708,6 +635,8 @@ int main(int argc, char *argv[])
     test_bitset();
     test_timeout();
     test_bad_address();
+    test_fork_mapping();
+    test_remap();
     test_cross_process();
     test_cleartid();
     test_mutex();

@@ -19,7 +19,7 @@
  *     get separate LDT entries and separate TLS blocks -- the case a
  *     per-process LDT has to get right.
  *
- * Prints one PASS/FAIL line per check.  riscv64 has no LDT: it skips.
+ * Prints one PASS/FAIL line per check. Only i386 uses the LDT.
  */
 #include <stdint.h>
 #include <unistd.h>
@@ -227,62 +227,6 @@ static void test_two_processes(void)
 #define MAX_SPAWNS 8
 #define THREAD_STACK_SIZE 16384
 
-typedef struct spawn
-{
-    uintptr_t flags;
-    uintptr_t stack;
-    uintptr_t ptid;
-    uintptr_t ctid;
-    uintptr_t tls;
-    uintptr_t fn;
-    uintptr_t arg;
-} spawn_t;
-
-/*
- * int thread_spawn(spawn_t *s)
- *
- * Same launcher as user/thtest: after int 0x80 the child's esp is already
- * the new stack; fn/arg are parked just below its top.
- */
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "pushl %ebx\n"
-        "pushl %esi\n"
-        "pushl %edi\n"
-        "pushl %ebp\n"
-        "movl 20(%esp), %eax\n"  /* s */
-        "movl 4(%eax), %ecx\n"   /* stack */
-        "movl 20(%eax), %edx\n"  /* fn */
-        "movl %edx, -8(%ecx)\n"
-        "movl 24(%eax), %edx\n"  /* arg */
-        "movl %edx, -4(%ecx)\n"
-        "movl %esp, %edx\n"
-        "movl %edx, -12(%ecx)\n" /* parent esp */
-        "movl 0(%eax), %ebx\n"   /* flags */
-        "movl 8(%eax), %edx\n"   /* ptid */
-        "movl 12(%eax), %esi\n"  /* ctid */
-        "movl 16(%eax), %edi\n"  /* tls */
-        "movl $59, %eax\n"
-        "int $0x80\n"
-        "testl %eax, %eax\n"
-        "jz 1f\n"
-        "movl -12(%ecx), %esp\n" /* parent */
-        "popl %ebp\n"
-        "popl %edi\n"
-        "popl %esi\n"
-        "popl %ebx\n"
-        "ret\n"
-        "1:\n"                  /* child: esp is already the new stack */
-        "movl %ecx, %esp\n"
-        "subl $8, %esp\n"
-        "popl %eax\n"           /* fn */
-        "popl %edi\n"           /* arg */
-        "pushl %edi\n"
-        "call *%eax\n"
-        "hlt\n");
-}
-
 static uint8_t thread_stacks[MAX_SPAWNS][THREAD_STACK_SIZE]
     __attribute__((aligned(16)));
 static int next_stack;
@@ -312,17 +256,8 @@ static void t_thread(void *arg)
 static int spawn_thread(int i, uintptr_t tls)
 {
     struct user_desc *ud = (struct user_desc *)tls;
-    spawn_t s;
     const uintptr_t stack =
         (uintptr_t)(thread_stacks[next_stack++] + THREAD_STACK_SIZE);
-
-    memset(&s, 0, sizeof(s));
-    s.flags = CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND |
-              CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS;
-    s.stack = stack;
-    s.tls = tls;
-    s.fn = (uintptr_t)t_thread;
-    s.arg = (uintptr_t)i;
 
     memset(ud, 0, sizeof(*ud));
     ud->entry_number = (unsigned int)-1;
@@ -332,7 +267,7 @@ static int spawn_thread(int i, uintptr_t tls)
     ud->limit_in_pages = 1;
     ud->useable = 1;
 
-    return thread_spawn(&s);
+    return mupix_thread_start(t_thread, (void *)(uintptr_t)i, stack, tls, NULL, NULL, 0);
 }
 
 static void test_threads(void)
@@ -368,7 +303,7 @@ static void test_threads(void)
 
 static void test_set_thread_area(void)
 {
-    write(1, "SKIP TLS (riscv64 keeps tp in user space)\n", 41);
+    printf("SKIP i386 LDT tests. Run thtest for native TLS.\n");
 }
 
 static void test_fork_inherits(void) {}

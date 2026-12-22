@@ -29,6 +29,11 @@ common_interrupt_handler:
     call interrupt_handler
     addl $4, %esp
 
+    /* Deliver a pending signal before returning to Ring 3. */
+    pushl %esp
+    call arch_user_return_signal
+    addl $4, %esp
+
     /* Activate LDT and sanitize all saved user segment selectors. */
     pushl %esp
     call arch_user_return_gs

@@ -86,6 +86,9 @@ static void resolve_error(const char *host, int e)
     case ENODEV:
         say(2, ": no network device\n");
         break;
+    case EPIPE:
+        say(2, ": network service disconnected\n");
+        break;
     case ENOENT:
         say(2, ": name does not exist\n");
         break;
@@ -112,6 +115,9 @@ static void connect_error(int e)
         break;
     case ENODEV:
         say(2, "httpget: no network device\n");
+        break;
+    case EPIPE:
+        say(2, "httpget: network service disconnected\n");
         break;
     default:
         printf("httpget: connect: error %d\n", e);

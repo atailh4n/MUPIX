@@ -1,63 +1,100 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (C) 2026 MUPIX Contributors
-# MUPIX Build System
-# Primary architecture target (can be overridden: make ARCH=i386)
+# MUPIX Modular Build System (MUPIX 0.7-F)
+#
+# Top-level entry point orchestrating:
+#   arch/$(ARCH)/make.config   - architecture toolchain flags & ARCH_OBJS
+#   profiles/$(PROFILE).mk     - build profile (bare | minimal | headless | default | full | debug)
+#   mk/kernel.mk               - shared portable kernel object lists
+#   mk/libs.mk                 - userspace storage and network libraries
+#   mk/user.mk                 - modular userspace component groups & rules
+#   mk/drivers.mk              - auto-discovered standalone drivers/*/driver.mk
+
 ARCH ?= i386
-ENABLE_KMSG ?= 1
+PROFILE ?= default
+.DEFAULT_GOAL := all
 ENABLE_EXEC_TRACE ?= 0
 ENABLE_EXIT_TRACE ?= 0
 ENABLE_DAG_DEMO ?= 0
 ENABLE_DISPLAY_DEMO ?= 0
-# The kernel keeps the NIC on i386/amd64 (netsrv cannot drive virtio-pci
-# from ring 3); on riscv64 the user-space network server owns it.  See
-# kernel/include/kernel/config.h.
-ENABLE_KERNEL_NET ?= $(if $(filter i386 amd64,$(ARCH)),1,0)
+ENABLE_DEBUG ?= 0
+ENABLE_PROBES ?= $(ENABLE_DEBUG)
+# Boot command line used by the boot argument delivery test
+# (bootargstest).  The same string is compiled into user/argvtest and
+# handed to the boot loader (QEMU -append or GRUB multiboot2), so the
+# guest can diff PID 1's argv against it.
+BOOTARGS_TEST_CMDLINE ?= root=ramfs usr=UUID=ABCD-1234 rootflags=ro,nosuid rootdelay=3 opt=a=b quiet empty=
 BUILD_DIR ?= build
 
-include arch/$(ARCH)/make.config
+ARCH_MK := arch/$(ARCH)/make.config
+ifeq ($(wildcard $(ARCH_MK)),)
+$(error Unknown ARCH='$(ARCH)'. Supported architectures: i386, amd64, riscv64)
+endif
+include $(ARCH_MK)
+
+# Host-matched QEMU acceleration: KVM + host CPU on the same x86 family,
+# empty (TCG) otherwise.  MUPIX_QEMU_ACCEL overrides it.
+QEMU_ACCEL := $(shell python3 scripts/qemu_accel.py $(ARCH) 2>/dev/null)
+
+# A standalone kernel build must also work in a tree without userspace.
+GOALS := $(or $(MAKECMDGOALS),all)
+
+# Test binaries are packed into the initrd only in test mode.  Test goals and
+# test runners turn it on; a plain build of the same profile stays lean.
+TEST_MODE ?= 0
+ifneq ($(filter test test-build test-boot test-init test-drivers test-hardware \
+                  test-ist test-profiles test-display blocktest fstest nettest querytest logstoretest fsynctest,$(GOALS)),)
+TEST_MODE := 1
+endif
+export TEST_MODE
+USER_GOALS := $(filter-out kernel test-kernel-only loc loc-kernel _loc-deps,$(GOALS))
+ifneq ($(USER_GOALS),)
+PROFILE_MK := profiles/$(PROFILE).mk
+ifeq ($(wildcard $(PROFILE_MK)),)
+$(error Unknown PROFILE='$(PROFILE)'. Available profiles: bare, minimal, headless, default, full, debug)
+endif
+include $(PROFILE_MK)
+
+# Boot service profile packed as /services.conf in initrd.
+# Defaults to the active build profile's service configuration but can still be
+# overridden explicitly (e.g. INIT_PROFILE=headless).
+INIT_PROFILE ?= $(PROFILE_INIT_CONF)
+endif
 
 # Toolchain
 CC      = clang
 AS      = nasm
 LD      = ld.lld
+AR      = llvm-ar
 HOSTCC  = clang
 
-# Optional alternate C compiler for the userland programs only.  The
-# default is the normal compiler, so the clang build is unchanged.  TinyCC
-# is supported as a proof-of-concept on i386:
-#   make ARCH=i386 USER_CC=tcc TCC_DIR=build/tools/tcc
-# The libc objects and crt0 stay on clang/NASM: tcc cannot parse
-# libc/include/stdarg.h (__builtin_va_list), and crt0 is NASM.
+# Optional alternate C compiler for userland programs only (e.g. TinyCC on i386).
 USER_CC ?= $(CC)
 TCC_DIR ?= build/tools/tcc
 
-# Cross-compilation target for kernel/userspace.  riscv64 carries its
-# --target in ARCH_CFLAGS (see arch/riscv64/make.config).
 ifeq ($(ARCH),i386)
 TARGET  = --target=i386-elf
 else
 TARGET  =
 endif
 
-# Kernel compilation flags
-# ENABLE_EXEC_TRACE / ENABLE_EXIT_TRACE (default 0) bring back the kernel
-# exec-failure and process-exit lines for debugging; see kernel/config.h.
+# Kernel compilation flags. -nostdlibinc keeps Clang's freestanding type
+# headers available while excluding the host C library.
 CFLAGS   = $(ARCH_CFLAGS)
-CFLAGS += -DCONFIG_KMSG=$(ENABLE_KMSG) -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) \
-          -DCONFIG_DAG_DEMO=$(ENABLE_DAG_DEMO) -DCONFIG_DISPLAY_DEMO=$(ENABLE_DISPLAY_DEMO) \
-          -DCONFIG_KERNEL_NET=$(ENABLE_KERNEL_NET) \
-          -Ikernel/include -Ilibc/include $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
+CFLAGS += -DMUPIX_KERNEL=1 \
+          -DCONFIG_EXEC_TRACE=$(ENABLE_EXEC_TRACE) -DCONFIG_EXIT_TRACE=$(ENABLE_EXIT_TRACE) \
+          -DCONFIG_DAG_DEMO=$(ENABLE_DAG_DEMO) \
+          -DCONFIG_DEBUG=$(ENABLE_DEBUG) -DCONFIG_PROBES=$(ENABLE_PROBES) \
+          -DCONFIG_KLOG_AUDIT=1 \
+          -Ikernel/include -Ilibc/include -Ilibs $(ARCH_INCLUDE) -Wall -Wextra $(TARGET)
 ASFLAGS  = $(ARCH_ASFLAGS)
 LDFLAGS  = $(ARCH_LDFLAGS) -T arch/$(ARCH)/linker.ld
 
-# Userspace compilation flags (freestanding, in-tree libc).  The arch
-# make.config owns them: i386 builds ILP32 with user/user.ld, riscv64
-# builds RV64GC ELF64 with user/user64.ld.
-USER_CFLAGS   = $(ARCH_USER_CFLAGS) -DCONFIG_DISPLAY_DEMO=$(ENABLE_DISPLAY_DEMO)
+# Userspace compilation flags (freestanding, in-tree libc).
+ifneq ($(USER_GOALS),)
+USER_CFLAGS   = $(ARCH_USER_CFLAGS)
 USER_LDFLAGS  = $(ARCH_USER_LDFLAGS)
 
-# Alternate userland compiler selection.  USER_CFLAGS_EFF/USER_DEPFLAGS
-# expand to the historical values when USER_CC is the default compiler.
 USER_CC_CMD = $(USER_CC)
 ifeq ($(USER_CC),tcc)
 USER_CC_CMD = $(or $(wildcard $(TCC_DIR)/i386-tcc),tcc)
@@ -68,9 +105,6 @@ ifneq ($(findstring tcc,$(USER_CC_CMD)),)
 ifneq ($(ARCH),i386)
 $(error USER_CC=tcc is only supported for ARCH=i386)
 endif
-# tcc rejects the clang freestanding flags and predates the compiler type
-# macros used by libc/include/stdint.h, so supply those on the command line.
-# -m32 makes a native tcc defer to its i386 cross compiler.
 TCC_TYPE_DEFS = \
 	-D__INT8_TYPE__="signed char" \
 	-D__UINT8_TYPE__="unsigned char" \
@@ -85,364 +119,56 @@ TCC_TYPE_DEFS = \
 USER_CFLAGS_EFF = -B$(TCC_DIR) -m32 -Ilibc/include $(TCC_TYPE_DEFS)
 USER_DEPFLAGS   =
 endif
-
-# Host tool flags
-HOST_CFLAGS   = -O2 -Wall -Wextra
-
-# Dependency tracking flags
-DEPFLAGS = -MMD -MP -MF $(@:.o=.d)
-
-# Architecture-specific objects (source-relative).  The top-level Makefile
-# is the single source of truth for these lists; arch/$(ARCH)/make.config
-# only carries compiler/linker flags.
-ifeq ($(ARCH),i386)
-ARCH_OBJS = \
-	arch/i386/boot/boot.o \
-	arch/i386/boot/vectors.o \
-	arch/i386/boot/syscall_entry.o \
-	arch/i386/boot/switch.o \
-	arch/i386/boot/ap_trampoline.o \
-	arch/i386/boot/usercopy.o \
-	arch/i386/kernel/arch_init.o \
-	arch/i386/kernel/percpu.o \
-	arch/i386/kernel/time.o \
-	arch/i386/kernel/gdt.o \
-	arch/i386/kernel/tls.o \
-	arch/i386/kernel/idt.o \
-	arch/i386/kernel/paging.o \
-	arch/i386/kernel/mmio.o \
-	arch/i386/kernel/smp.o \
-	arch/i386/kernel/syscall.o \
-	arch/i386/kernel/task.o \
-	arch/i386/kernel/elf32.o \
-	arch/i386/kernel/console.o \
-	arch/i386/kernel/fb.o \
-	arch/i386/kernel/panic.o \
-	arch/i386/acpi/acpi.o \
-	arch/i386/apic/apic.o \
-	arch/i386/apic/lapic.o \
-	arch/i386/apic/ioapic.o \
-	arch/i386/drivers/vga.o \
-	arch/i386/drivers/keyboard.o \
-	arch/i386/drivers/ata.o \
-	arch/i386/drivers/pci.o \
-	arch/i386/drivers/virtio_gpu.o \
-	arch/i386/drivers/virtio_net.o \
-	arch/i386/multiboot/multiboot.o
-else ifeq ($(ARCH),amd64)
-ARCH_OBJS = \
-	arch/amd64/boot/boot.o \
-	arch/amd64/boot/vectors.o \
-	arch/amd64/boot/syscall_entry.o \
-	arch/amd64/boot/switch.o \
-	arch/amd64/boot/ap_trampoline.o \
-	arch/amd64/boot/usercopy.o \
-	arch/amd64/kernel/arch_init.o \
-	arch/amd64/kernel/percpu.o \
-	arch/amd64/kernel/time.o \
-	arch/amd64/kernel/gdt.o \
-	arch/amd64/kernel/idt.o \
-	arch/amd64/kernel/paging.o \
-	arch/amd64/kernel/mmio.o \
-	arch/amd64/kernel/smp.o \
-	arch/amd64/kernel/syscall.o \
-	arch/amd64/kernel/task.o \
-	arch/amd64/kernel/elf64.o \
-	arch/amd64/kernel/console.o \
-	arch/amd64/kernel/fb.o \
-	arch/amd64/kernel/panic.o \
-	arch/amd64/acpi/acpi.o \
-	arch/amd64/apic/apic.o \
-	arch/amd64/apic/lapic.o \
-	arch/amd64/apic/ioapic.o \
-	arch/amd64/drivers/vga.o \
-	arch/amd64/drivers/keyboard.o \
-	arch/amd64/drivers/ata.o \
-	arch/amd64/drivers/pci.o \
-	arch/amd64/drivers/virtio_gpu.o \
-	arch/amd64/drivers/virtio_net.o \
-	arch/amd64/multiboot/multiboot2.o
-else ifeq ($(ARCH),riscv64)
-# Minimal bring-up kernel: boot, paging, console, SBI, FDT, timer,
-# traps and main only.
-ARCH_OBJS = \
-	arch/riscv64/boot/head.o \
-	arch/riscv64/kernel/paging.o \
-	arch/riscv64/kernel/main.o \
-	arch/riscv64/kernel/console.o \
-	arch/riscv64/kernel/time.o \
-	arch/riscv64/kernel/percpu.o \
-	arch/riscv64/kernel/smp.o \
-	arch/riscv64/kernel/switch.o \
-	arch/riscv64/kernel/task.o \
-	arch/riscv64/kernel/user.o \
-	arch/riscv64/kernel/panic.o \
-	arch/riscv64/kernel/sbi.o \
-	arch/riscv64/kernel/timer.o \
-	arch/riscv64/kernel/trap.o \
-	arch/riscv64/kernel/trap_entry.o \
-	arch/riscv64/kernel/usercopy.o \
-	arch/riscv64/kernel/syscall.o \
-	arch/riscv64/drivers/virtio_mmio.o \
-	arch/riscv64/drivers/virtio_blk.o \
-	arch/riscv64/drivers/virtio_input.o \
-	arch/riscv64/drivers/virtio_gpu.o \
-	arch/riscv64/drivers/virtio_net.o \
-	arch/riscv64/drivers/pci.o
 endif
 
-# Generic network stack: Ethernet/ARP/IPv4/ICMP/UDP plus the DNS stub
-# resolver.  Arch-independent, shared by both kernel builds and compiled
-# directly by the host test suite.
-NET_OBJS = \
-	kernel/net/net.o \
-	kernel/net/ethernet.o \
-	kernel/net/arp.o \
-	kernel/net/ipv4.o \
-	kernel/net/icmp.o \
-	kernel/net/udp.o \
-	kernel/net/tcp.o \
-	kernel/net/dns.o
-
-# Shared virtio transports and device cores (kernel/virtio/).  They are
-# architecture-independent above the hooks each arch provides in
-# arch/$(ARCH)/include/arch/, so both kernel builds link them.
-VIRTIO_OBJS = \
-	kernel/virtio/virtio_pci.o \
-	kernel/virtio/virtio_net.o
-
-# Generic kernel objects (source-relative).  The generic kernel is
-# i386-coupled today, so the riscv64 build keeps its own list below.
-ifeq ($(ARCH),i386)
-KERNEL_OBJS = \
-	kernel/main.o \
-	kernel/panic.o \
-	kernel/mm/pmm.o \
-	kernel/mm/kmalloc.o \
-	kernel/mm/vm.o \
-	kernel/mm/vma.o \
-	kernel/mm/user_vm.o \
-	kernel/mm/sched.o \
-	kernel/process/process.o \
-	kernel/time/time_math.o \
-	kernel/time/timekeeper.o \
-	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
-	kernel/exec/auxv.o \
-	kernel/random/random.o \
-	kernel/object/object.o \
-	kernel/object/service.o \
-	kernel/device/device.o \
-	kernel/ipc/ipc.o \
-	kernel/ipc/pipe.o \
-	kernel/ipc/futex.o \
-	kernel/mm/shmem.o \
-	kernel/display/display.o \
-	kernel/block/block.o \
-	kernel/block/partition.o \
-	kernel/console/console.o \
-	kernel/console/console_obj.o \
-	kernel/console/fb_console.o \
-	kernel/drivers/fb.o \
-	kernel/gpu/virtio_gpu.o \
-	libc/src/font8x8.o \
-	kernel/syscall/syscall.o \
-	kernel/syscall/errno.o \
-	kernel/utility/int64_div.o \
-	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
-	kernel/acpi/acpi_aml.o \
-	kernel/acpi/acpi_madt.o \
-	kernel/fs/mupixfs.o \
-	kernel/fs/fat32.o \
-	kernel/fs/fat32_vfs.o \
-	kernel/fs/vfs.o \
-	kernel/fs/fd.o \
-	kernel/fs/boot_selftest.o \
-	libc/src/string.o \
-	libc/src/stdlib.o \
-	libc/src/syscall.o \
-	kernel/pci/pci.o \
-	$(VIRTIO_OBJS) \
-	$(NET_OBJS)
-else ifeq ($(ARCH),amd64)
-KERNEL_OBJS = \
-	kernel/main.o \
-	kernel/panic.o \
-	kernel/mm/pmm.o \
-	kernel/mm/kmalloc.o \
-	kernel/mm/memmap.o \
-	kernel/mm/vma.o \
-	kernel/mm/user_vm.o \
-	kernel/mm/sched.o \
-	kernel/process/process.o \
-	kernel/time/time_math.o \
-	kernel/time/timekeeper.o \
-	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
-	kernel/exec/auxv.o \
-	kernel/random/random.o \
-	kernel/object/object.o \
-	kernel/object/service.o \
-	kernel/device/device.o \
-	kernel/ipc/ipc.o \
-	kernel/ipc/pipe.o \
-	kernel/ipc/futex.o \
-	kernel/mm/shmem.o \
-	kernel/display/display.o \
-	kernel/block/block.o \
-	kernel/block/partition.o \
-	kernel/console/console.o \
-	kernel/console/console_obj.o \
-	kernel/console/fb_console.o \
-	kernel/drivers/fb.o \
-	kernel/gpu/virtio_gpu.o \
-	libc/src/font8x8.o \
-	kernel/syscall/syscall.o \
-	kernel/syscall/errno.o \
-	$(if $(filter 1,$(ENABLE_KMSG)),kernel/utility/kmsg.o) \
-	kernel/acpi/acpi_aml.o \
-	kernel/acpi/acpi_madt.o \
-	kernel/fs/mupixfs.o \
-	kernel/fs/fat32.o \
-	kernel/fs/fat32_vfs.o \
-	kernel/fs/vfs.o \
-	kernel/fs/fd.o \
-	kernel/fs/boot_selftest.o \
-	libc/src/string.o \
-	libc/src/stdlib.o \
-	kernel/pci/pci.o \
-	$(VIRTIO_OBJS) \
-	$(NET_OBJS)
-else
-# riscv64: generic kernel core plus the object manager, the VFS/fd layer
-# the two filesystems and the riscv64 ELF64 loader.
-KERNEL_OBJS = \
-	kernel/main.o \
-	kernel/panic.o \
-	kernel/mm/pmm.o \
-	kernel/mm/kmalloc.o \
-	kernel/mm/memmap.o \
-	kernel/mm/vma.o \
-	kernel/mm/user_vm.o \
-	kernel/mm/sched.o \
-	kernel/process/process.o \
-	kernel/time/time_math.o \
-	kernel/time/timekeeper.o \
-	$(if $(filter 1,$(ENABLE_DAG_DEMO)),kernel/dag/dag.o kernel/dag/dag_run.o) \
-	kernel/exec/auxv.o \
-	kernel/random/random.o \
-	kernel/object/object.o \
-	kernel/object/service.o \
-	kernel/device/device.o \
-	kernel/ipc/ipc.o \
-	kernel/ipc/pipe.o \
-	kernel/ipc/futex.o \
-	kernel/mm/shmem.o \
-	kernel/display/display.o \
-	kernel/block/block.o \
-	kernel/block/partition.o \
-	kernel/console/console.o \
-	kernel/console/console_obj.o \
-	kernel/console/fb_console.o \
-	kernel/drivers/fb.o \
-	kernel/gpu/virtio_gpu.o \
-	libc/src/font8x8.o \
-	kernel/syscall/syscall.o \
-	kernel/syscall/errno.o \
-	kernel/input/keymap.o \
-	kernel/fdt/fdt.o \
-	kernel/fs/mupixfs.o \
-	kernel/fs/fat32.o \
-	kernel/fs/fat32_vfs.o \
-	kernel/fs/vfs.o \
-	kernel/fs/fd.o \
-	kernel/fs/boot_selftest.o \
-	arch/riscv64/kernel/elf64.o \
-	libc/src/string.o \
-	libc/src/stdlib.o \
-	kernel/pci/pci.o \
-	$(VIRTIO_OBJS) \
-	$(NET_OBJS)
-endif
-
-OBJS = $(ARCH_OBJS) $(KERNEL_OBJS)
-
-# Userspace libc objects (source-relative).  The startup and syscall
-# entry are the only arch-specific pieces: NASM crt0/int 0x80 on i386,
-# GAS crt0/ecall on riscv64.
-ifeq ($(ARCH),i386)
-LIBC_CRT0    = libc/src/crt0.o
-LIBC_SYSCALL = libc/src/syscall.o
-else ifeq ($(ARCH),amd64)
-LIBC_CRT0    = libc/src/crt0_amd64.o
-LIBC_SYSCALL = libc/src/syscall_amd64.o
-else
-LIBC_CRT0    = libc/src/crt0_riscv.o
-LIBC_SYSCALL = libc/src/syscall_riscv.o
-endif
-
-LIBC_USER_OBJS = \
-	$(LIBC_CRT0) \
-	libc/src/string.o \
-	libc/src/stdlib.o \
-	libc/src/heap.o \
-	libc/src/stack_chk.o \
-	libc/src/font8x8.o \
-	$(LIBC_SYSCALL) \
-	libc/src/errno.o \
-	libc/src/stdio.o \
-	libc/src/unistd.o \
-	libc/src/time.o \
-	libc/src/mman.o \
-	libc/src/net.o \
-	libc/src/device.o \
-	libc/src/display.o \
-	libc/src/blockclient.o \
-	libc/src/fsclient.o \
-	libc/src/procclient.o \
-	libc/src/netclient.o
-
-# Userspace programs (source-relative).  dispsrv is the display server,
-# term its demo client; both link the shared displib objects below.
-USER_PROGRAMS_SRC = user/init/init user/shell/shell user/dmesg/dmesg user/ps/ps user/mem/mem \
-	user/ls/ls user/cat/cat user/id/id user/ed/ed user/install/install \
-	user/dispsrv/dispsrv user/term/term \
-	user/thtest/thtest user/tlstest/tlstest user/futextest/futextest user/ping/ping \
-	user/httpget/httpget user/consrv/consrv user/eptest/eptest \
-	user/devtest/devtest user/blksrv/blksrv user/blktest/blktest \
-	user/fssrv/fssrv user/fstest/fstest user/netsrv/netsrv \
-	user/nettest/nettest user/procsrv/procsrv user/kill/kill \
-	user/svctest/svctest
+HOST_CFLAGS = -O2 -Wall -Wextra
+DEPFLAGS    = -MMD -MP -MF $(@:.o=.d)
 
 # Build-tree paths
 BARCH      = $(BUILD_DIR)/$(ARCH)
-BUILD_OBJS = $(addprefix $(BARCH)/, $(OBJS))
-
-# The network server compiles the real kernel network stack into user
-# space (see the rules below): the same sources the kernel links.
-NETSRV_NET_SRCS = net ethernet arp ipv4 icmp udp tcp dns
-NETSRV_NET_OBJS = $(addprefix $(BARCH)/user/netsrv/netstack_,$(addsuffix .o,$(NETSRV_NET_SRCS)))
-
-# On i386 the user libc objects are the same objects the kernel links
-# (ILP32, no ABI split).  riscv64 builds the userland as lp64d while the
-# kernel is lp64, so its libc objects need a separate build directory:
-# linking objects with different RISC-V float ABIs is an lld error.
-ifeq ($(ARCH),i386)
-BUILD_LIBC = $(addprefix $(BARCH)/, $(LIBC_USER_OBJS))
-else
-USER_LIBC_BUILD = $(BARCH)/userlibc
-BUILD_LIBC = $(addprefix $(USER_LIBC_BUILD)/, $(LIBC_USER_OBJS))
-endif
-
-BUILD_USER = $(addprefix $(BARCH)/, $(USER_PROGRAMS_SRC))
 BUILD_MK   = $(BUILD_DIR)/host/mkmupixfs
-# It's not a kernel/init ram fs, it's THE kernel/init ram fs.
+
+# Make does not know that an object depends on the compiler flags.  Switching
+# PROFILE (or any ENABLE_* toggle) in the same BUILD_DIR must recompile, not
+# reuse objects built with the previous configuration.
+CONFIG_STAMP = $(BARCH)/.config_stamp
+CONFIG_SIGNATURE := $(strip $(CC) $(AS) $(CFLAGS) $(ASFLAGS))
+ifneq ($(file <$(CONFIG_STAMP)),$(CONFIG_SIGNATURE))
+CONFIG_CHANGED := FORCE_CONFIG_STAMP
+endif
+.PHONY: FORCE_CONFIG_STAMP
+$(CONFIG_STAMP): $(CONFIG_CHANGED)
+	@mkdir -p $(dir $@)
+	@printf '%s' '$(CONFIG_SIGNATURE)' > $@
 KERNEL_BIN = $(BARCH)/kernel.bin
 INITRD     = $(BARCH)/mupixfs.img
+INIT_ELF  ?= $(BARCH)/user/init/init
+BOOT_INIT  = $(BARCH)/boot/init
+INITRD_EXTRA ?=
+PROFILE_INCLUDE_CONFIG ?= 1
 
-# riscv64 embedded initrd.  It packs the real riscv64 userland (the same
-# sources as i386: init, shell, ps, mem, dmesg) plus the data files the
-# boot VFS self-test still checks.  The image is embedded in the kernel
-# binary as a const array in .rodata; see arch/riscv64/include/
-# arch/initrd.h and the rules below.
+INIT_PROFILE_SRC    ?= profiles/$(INIT_PROFILE).conf
+INIT_PROFILE_IMG    = $(BARCH)/services.conf
+DRIVERS_PROFILE_SRC ?= profiles/drivers.conf
+DRIVERS_PROFILE_IMG = $(BARCH)/drivers.conf
+
+# Auth-A A10 declarative policy, packed below /etc/mupix in the initrd.
+INIT_POLICY_SERVICES_SRC ?= profiles/services.policy
+INIT_POLICY_DEVICES_SRC  ?= profiles/devices.policy
+INIT_POLICY_SERVICES_IMG = $(BARCH)/services.policy
+INIT_POLICY_DEVICES_IMG  = $(BARCH)/devices.policy
+
+# Standalone user builds must never load kernel rules or stale kernel deps.
+KERNEL_GOALS := $(filter-out initrd drivers sdk sdk-examples test-user-only \
+                $(BARCH)/user/% $(BARCH)/libs/user/% $(BARCH)/userlibc/%,$(GOALS))
+DEPFILES =
+ifneq ($(KERNEL_GOALS),)
+include mk/kernel.mk
+BUILD_OBJS = $(addprefix $(BARCH)/, $(OBJS))
+DEPFILES += $(BUILD_OBJS:.o=.d)
+endif
+
+# RISC-V image paths for bundled and split boots.
 R64_INITRD_DIR     = $(BARCH)/initrd
 R64_INITRD_HELLO   = $(R64_INITRD_DIR)/hello.txt
 R64_INITRD_LONG    = $(R64_INITRD_DIR)/a-rather-long-file-name-from-the-initrd.txt
@@ -451,46 +177,91 @@ R64_INITRD_FILES   = $(R64_INITRD_HELLO) $(R64_INITRD_LONG) $(R64_INITRD_PATTERN
 R64_INITRD_IMG     = $(R64_INITRD_DIR)/mupixfs.img
 R64_INITRD_SRC     = $(BARCH)/embedded_initrd.c
 R64_INITRD_OBJ     = $(BARCH)/embedded_initrd.o
-# Extra files packed into the riscv64 initrd.  Empty for a normal build;
-# the musl port (musl/build.sh) passes its example binaries here.
-R64_EXTRA_INITRD   ?=
+R64_EXTRA_INITRD  ?=
+I386_EXTRA_INITRD ?=
 
-# Extra files packed into the i386 MUPIXFS initrd (same idea: the musl
-# port passes its example binaries here).
-I386_EXTRA_INITRD  ?=
-
+# The split kernel target never links a userspace image.
 ifeq ($(ARCH),riscv64)
-BUILD_OBJS += $(R64_INITRD_OBJ)
+CORE_BIN = $(BARCH)/kernel-core.bin
+INITRD = $(R64_INITRD_IMG)
+else
+CORE_BIN = $(KERNEL_BIN)
 endif
 
-DEPFILES = $(BUILD_OBJS:.o=.d) $(BUILD_LIBC:.o=.d) $(addsuffix .d,$(BUILD_USER)) \
-	$(NETSRV_NET_OBJS:.o=.d) \
-	$(BARCH)/user/shell/line.d $(BARCH)/user/shell/parse.d $(BARCH)/user/shell/exec.d \
-	$(BARCH)/user/ping/ping.d \
-	$(BARCH)/user/proctest/proctest.d \
-	$(BARCH)/user/blksrv/ata.d $(BARCH)/user/blksrv/virtio_blk.d \
-	$(BARCH)/user/fssrv/fat32.d $(BARCH)/user/fssrv/block.d \
-	$(BARCH)/user/displib/displib.d $(BARCH)/user/displib/disp_draw.d
+ifneq ($(USER_GOALS),)
+include mk/libs.mk
+include mk/user.mk
+include mk/drivers.mk
 
-# Default target.  No root symlinks: the tree stays source-only, and every
-# consumer (run targets, scripts, tests) uses the build/ paths directly.
+ifeq ($(strip $(INIT_ELF)),)
+$(error INIT_ELF must name a MUPIX executable)
+endif
+INITRD_FILES = $(BOOT_INIT) $(BUILD_USER) $(ACTIVE_DRIVER_BINS)
+ifeq ($(PROFILE_INCLUDE_CONFIG),1)
+INITRD_FILES += $(INIT_PROFILE_IMG) $(DRIVERS_PROFILE_IMG)
 ifeq ($(ARCH),riscv64)
-# Kernel with the embedded initrd (userland is packed into it).
+INITRD_FILES += $(R64_INITRD_FILES)
+endif
+endif
+INITRD_FILES += $(INITRD_EXTRA) $(if $(filter riscv64,$(ARCH)),$(R64_EXTRA_INITRD),$(if $(filter i386,$(ARCH)),$(I386_EXTRA_INITRD)))
+ifneq ($(words $(INITRD_FILES)),$(words $(sort $(notdir $(INITRD_FILES)))))
+$(error MUPIXFS requires unique basenames, including the reserved name init)
+endif
+
+# Policy files keep their /etc/mupix path inside the initrd.  They are
+# separate --entry arguments, so the flat basename list above stays simple.
+ifeq ($(PROFILE_INCLUDE_CONFIG),1)
+INITRD_POLICY_DEPS = $(INIT_POLICY_SERVICES_IMG) $(INIT_POLICY_DEVICES_IMG)
+INITRD_POLICY_ARGS = \
+	--entry etc/mupix/services.policy $(INIT_POLICY_SERVICES_IMG) \
+	--entry etc/mupix/devices.policy $(INIT_POLICY_DEVICES_IMG)
+endif
+
+# MUPIXFS has no directory records: a directory exists when an entry lives
+# below it.  /dev must be a real directory in the initial root so a
+# root_switch can carry the kernel /dev mount into the new tree (plan §3.2),
+# so the image carries one empty marker below it.
+EMPTY_FILE = $(BARCH)/empty
+INITRD_DIR_DEPS = $(EMPTY_FILE)
+INITRD_DIR_ARGS = --entry dev/.keep $(EMPTY_FILE)
+
+DEPFILES += $(USER_DEPFILES) $(MODULAR_DRIVER_DEPFILES)
+
+# Removing a prerequisite does not make an image stale in make. Track the
+# resolved payload, including overrides within a single named profile.
+PROFILE_STAMP = $(BARCH)/.profile_stamp
+PROFILE_SIGNATURE := $(strip $(PROFILE) $(INIT_ELF) $(INITRD_FILES) $(INIT_PROFILE_SRC) $(DRIVERS_PROFILE_SRC) $(INIT_POLICY_SERVICES_SRC) $(INIT_POLICY_DEVICES_SRC) $(TEST_MODE) $(ACTIVE_DRIVER_MANIFESTS))
+ifneq ($(file <$(PROFILE_STAMP)),$(PROFILE_SIGNATURE))
+PROFILE_CHANGED := FORCE_PROFILE_STAMP
+endif
+
+.PHONY: FORCE_PROFILE_STAMP
+$(PROFILE_STAMP): $(PROFILE_CHANGED)
+	@mkdir -p $(dir $@)
+	@printf '%s' '$(PROFILE_SIGNATURE)' > $@
+
+endif # userspace
+
+# Default target
+ifeq ($(ARCH),riscv64)
 all: $(KERNEL_BIN)
 else
 all: $(KERNEL_BIN) $(INITRD)
+endif
 
-# Versions.  The kernel version and codename are defined once in
-# kernel/include/kernel/version.h; the ABI version lives in sdk/VERSION.
-# PROGRAM_VERSIONS is the per-program table (name:version) printed by
-# `make version`.
-MUPIX_VERSION  := $(shell awk '/#define MUPIX_VERSION_(MAJOR|MINOR|PATCH)/ {printf "%s%s", sep, $$3; sep="."}' kernel/include/kernel/version.h)
-MUPIX_CODENAME := $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kernel/include/kernel/version.h)
-PROGRAM_VERSIONS = init:0.1 shell:0.2 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
-	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 \
+.PHONY: kernel initrd
+kernel: $(CORE_BIN)
+initrd: $(INITRD)
+
+# Versions & profile inspection
+MUPIX_VERSION  = $(shell awk '/#define MUPIX_VERSION_(MAJOR|MINOR|PATCH)/ {printf "%s%s", sep, $$3; sep="."}' kernel/include/kernel/version.h)
+MUPIX_CODENAME = $(shell sed -n 's/.*#define MUPIX_CODENAME "\(.*\)"/\1/p' kernel/include/kernel/version.h)
+PROGRAM_VERSIONS = init:0.2 shell:0.3 ls:0.1 cat:0.1 id:0.1 ed:0.1 \
+	install:0.1 dispsrv:0.1 term:0.1 thtest:0.1 futextest:0.1 vmtest:0.1 \
 	ping:0.1 httpget:0.1 consrv:0.1 eptest:0.1 devtest:0.1 \
 	blksrv:0.1 blktest:0.1 fssrv:0.1 fstest:0.1 netsrv:0.1 nettest:0.1 \
-	procsrv:0.1 kill:0.1 svctest:0.1
+	procsrv:0.1 kill:0.1 svctest:0.1 svcctl:0.1 drvmgr:0.1 drvctl:0.1 kbdctl:0.1 \
+	logd:0.1
 
 version:
 	@echo "MUPIX $(MUPIX_VERSION) \"$(MUPIX_CODENAME)\""
@@ -500,31 +271,78 @@ version:
 		printf "  %-12s %s\n" "$${p%%:*}" "$${p##*:}"; \
 	done
 
-endif
+profile-info:
+	@echo "ARCH:            $(ARCH)"
+	@echo "PROFILE:         $(PROFILE) - $(PROFILE_DESC)"
+	@echo "INIT_ELF:        $(INIT_ELF) -> /init"
+	@echo "INIT_PROFILE:    $(if $(filter 1,$(PROFILE_INCLUDE_CONFIG)),$(INIT_PROFILE_SRC),none)"
+	@echo "USER_PROGRAMS:   $(words $(USER_PROGRAMS_SRC)) ($(notdir $(USER_PROGRAMS_SRC)))"
+	@echo "FOUND_DRIVERS:   $(if $(MODULAR_DRIVER_NAMES),$(MODULAR_DRIVER_NAMES),none)"
+	@echo "ACTIVE_DRIVERS:  $(if $(ACTIVE_DRIVER_BINS),$(notdir $(ACTIVE_DRIVER_BINS)),none)"
 
 # Kernel binary
-$(KERNEL_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
+$(CORE_BIN): $(BUILD_OBJS) arch/$(ARCH)/linker.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD_OBJS)
 
-# Initrd image
-$(INITRD): $(BUILD_MK) $(BUILD_USER) $(if $(filter i386,$(ARCH)),$(I386_EXTRA_INITRD))
-	@mkdir -p $(dir $@)
-	$(BUILD_MK) $@ $(BUILD_USER) $(if $(filter i386,$(ARCH)),$(I386_EXTRA_INITRD))
+ifeq ($(ARCH),riscv64)
+# Retain the single ELF boot option for firmware without initrd support.
+$(KERNEL_BIN): $(BUILD_OBJS) $(R64_INITRD_OBJ) arch/$(ARCH)/linker.ld
+	$(LD) $(LDFLAGS) -o $@ $(BUILD_OBJS) $(R64_INITRD_OBJ)
+endif
 
-# Throwaway initrd for the process-server test (scripts/run_proctest.sh):
-# the normal userland plus proctest, which never ships in the real image.
-proctest-initrd: $(BUILD_MK) $(BUILD_USER) $(BARCH)/user/proctest/proctest
-	@mkdir -p $(dir $(BARCH)/proctest.img)
-	$(BUILD_MK) $(BARCH)/proctest.img $(BUILD_USER) $(BARCH)/user/proctest/proctest
+# MUPIXFS stores basenames. Give the selected ELF the fixed boot name.
+$(BOOT_INIT): $(INIT_ELF) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	@cp "$<" "$@"
+
+# Service profile (/services.conf)
+$(INIT_PROFILE_IMG): $(INIT_PROFILE_SRC) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	cp $< $@
+ifeq ($(TEST_MODE),1)
+ifeq ($(PROFILE_INCLUDE_TESTS),1)
+	@printf '\n# Boot-time capability policy self-test (Auth-A A10).\n[service]\nname=policytest\nexec=/policytest\nproto=ipc2\nversion=1\nrestart=never\noptional=1\n' >> $@
+endif
+endif
+
+# Auth-A A10 policy files, packed below /etc/mupix
+$(INIT_POLICY_SERVICES_IMG): $(INIT_POLICY_SERVICES_SRC) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+$(INIT_POLICY_DEVICES_IMG): $(INIT_POLICY_DEVICES_SRC) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+# Driver manifest profile (/drivers.conf), merging any active drivers/*/manifest.conf
+$(DRIVERS_PROFILE_IMG): $(DRIVERS_PROFILE_SRC) $(ACTIVE_DRIVER_MANIFESTS) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	@cp $(DRIVERS_PROFILE_SRC) $@
+	@for mf in $(ACTIVE_DRIVER_MANIFESTS); do \
+		printf '\n' >> $@; \
+		cat "$$mf" >> $@; \
+	done
+
+$(INITRD): $(BUILD_MK) $(INITRD_FILES) $(INITRD_POLICY_DEPS) $(INITRD_DIR_DEPS) $(PROFILE_STAMP)
+	@mkdir -p $(dir $@)
+	$(BUILD_MK) $@ $(INITRD_FILES) $(INITRD_POLICY_ARGS) $(INITRD_DIR_ARGS)
+
+# Throwaway initrd for the query/process-server test (scripts/run_querytest.sh)
+querytest-initrd: $(BUILD_MK) $(INITRD_FILES) $(INITRD_POLICY_DEPS) $(INITRD_DIR_DEPS) $(PROFILE_STAMP) $(BARCH)/user/querytest/querytest
+	@mkdir -p $(BARCH)
+	$(BUILD_MK) $(BARCH)/querytest.img $(INITRD_FILES) $(INITRD_POLICY_ARGS) $(INITRD_DIR_ARGS) $(BARCH)/user/querytest/querytest
+
+$(EMPTY_FILE):
+	@mkdir -p $(dir $@)
+	@: > $@
 
 # Host tool
-$(BUILD_MK): tools/mkmupixfs.c
+$(BUILD_MK): scripts/mkmupixfs.c
 	@mkdir -p $(dir $@)
 	$(HOSTCC) $(HOST_CFLAGS) $< -o $@
 
-# riscv64 initrd payload.  The contents are part of the boot VFS self-test
-# contract (arch/riscv64/kernel/main.c): keep the two in sync.
+# riscv64 embedded initrd payload (contents are part of the boot VFS self-test)
 $(R64_INITRD_HELLO):
 	@mkdir -p $(dir $@)
 	@printf 'Hello from the embedded MUPIXFS on riscv64\n' > $@
@@ -533,451 +351,189 @@ $(R64_INITRD_LONG):
 	@mkdir -p $(dir $@)
 	@printf 'The long name survives MUPIXFS entry packing.\n' > $@
 
-# ~40 KiB deterministic binary pattern: one full 0..255 cycle per 256 bytes.
-# LC_ALL=C keeps awk's %c single-byte for values above 127.
 $(R64_INITRD_PATTERN):
 	@mkdir -p $(dir $@)
 	@LC_ALL=C awk 'BEGIN { for (i = 0; i < 40960; i++) printf "%c", i % 256 }' > $@
 
-$(R64_INITRD_IMG): $(BUILD_MK) $(R64_INITRD_FILES) $(BUILD_USER) $(R64_EXTRA_INITRD)
-	@mkdir -p $(dir $@)
-	$(BUILD_MK) $@ $(R64_INITRD_FILES) $(BUILD_USER) $(R64_EXTRA_INITRD)
-
-# Embed the image as a const array in a dedicated read-only input section.
-# xxd -i emits the bytes; sed renames the symbols and moves the array into
-# .rodata.embedded_initrd, which the riscv64 linker script folds into
-# .rodata (mapped R, never W).  The base pointer is therefore a kernel
-# virtual address, exactly what mupixfs_init() needs.
 $(R64_INITRD_SRC): $(R64_INITRD_IMG)
 	@mkdir -p $(dir $@)
 	@xxd -i $< | sed \
 		-e 's/^unsigned char .*\[\] =/const unsigned char embedded_initrd[] __attribute__((section(".rodata.embedded_initrd"), aligned(16))) =/' \
-		-e 's/^unsigned int .*_len =/const unsigned int embedded_initrd_len =/' > $@
+		-e '/^unsigned int .*_len =/d' > $@
 
 $(R64_INITRD_OBJ): $(R64_INITRD_SRC)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# Userspace program linking.  The linker script is arch-specific (ELF32
-# i386 vs ELF64 riscv64 with __global_pointer$).
-ifeq ($(ARCH),i386)
-USER_LDSCRIPT = user/user.ld
-else ifeq ($(ARCH),amd64)
-USER_LDSCRIPT = user/user_amd64.ld
-else
-USER_LDSCRIPT = user/user64.ld
-endif
+# Standalone modular drivers convenience target (builds all drivers/* regardless of profile)
+drivers: $(MODULAR_DRIVER_BINS)
+	@echo "Built modular drivers: $(if $(MODULAR_DRIVER_NAMES),$(MODULAR_DRIVER_NAMES),none)"
 
-$(BARCH)/user/init/init: $(BARCH)/user/init/init.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-SHELL_OBJS = $(BARCH)/user/shell/shell.o $(BARCH)/user/shell/line.o \
-	$(BARCH)/user/shell/parse.o $(BARCH)/user/shell/exec.o
-
-$(BARCH)/user/shell/shell: $(SHELL_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(SHELL_OBJS)
-
-$(BARCH)/user/dmesg/dmesg: $(BARCH)/user/dmesg/dmesg.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/ps/ps: $(BARCH)/user/ps/ps.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/mem/mem: $(BARCH)/user/mem/mem.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/ls/ls: $(BARCH)/user/ls/ls.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/cat/cat: $(BARCH)/user/cat/cat.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/id/id: $(BARCH)/user/id/id.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/ed/ed: $(BARCH)/user/ed/ed.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/install/install: $(BARCH)/user/install/install.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/thtest/thtest: $(BARCH)/user/thtest/thtest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/tlstest/tlstest: $(BARCH)/user/tlstest/tlstest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/futextest/futextest: $(BARCH)/user/futextest/futextest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/ping/ping: $(BARCH)/user/ping/ping.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/httpget/httpget: $(BARCH)/user/httpget/httpget.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/consrv/consrv: $(BARCH)/user/consrv/consrv.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/eptest/eptest: $(BARCH)/user/eptest/eptest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/devtest/devtest: $(BARCH)/user/devtest/devtest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-# The block server links only its own architecture's disk backend: ATA PIO
-# on i386/amd64, virtio-blk on riscv64 (see user/blksrv/dev.h).
-ifneq ($(filter i386 amd64,$(ARCH)),)
-BLKSRV_BACKEND = $(BARCH)/user/blksrv/ata.o
-else
-BLKSRV_BACKEND = $(BARCH)/user/blksrv/virtio_blk.o
-endif
-
-$(BARCH)/user/blksrv/blksrv: $(BARCH)/user/blksrv/blksrv.o $(BLKSRV_BACKEND) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(BARCH)/user/blksrv/blksrv.o $(BLKSRV_BACKEND)
-
-$(BARCH)/user/blktest/blktest: $(BARCH)/user/blktest/blktest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-# Display library: shared by the display server and its clients.  The
-# headers live next to the sources, so the user include path adds
-# -Iuser/displib for these objects and programs.
-DISPLIB_OBJS = $(BARCH)/user/displib/displib.o \
-	$(BARCH)/user/displib/disp_draw.o
-
-$(BARCH)/user/displib/displib.o: user/displib/displib.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/displib/disp_draw.o: user/displib/disp_draw.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/dispsrv/dispsrv.o: user/dispsrv/dispsrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/term/term.o: user/term/term.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Iuser/displib $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/dispsrv/dispsrv: $(BARCH)/user/dispsrv/dispsrv.o $(DISPLIB_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(DISPLIB_OBJS) $<
-
-$(BARCH)/user/term/term: $(BARCH)/user/term/term.o $(DISPLIB_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(DISPLIB_OBJS) $<
-
-# Assembly compilation (NASM, x86 only)
+# Kernel assembly & C compilation rules
 $(BARCH)/%.o: %.asm
 	@mkdir -p $(dir $@)
 	$(AS) $(ASFLAGS) $< -o $@
 
-# Preprocessed assembly (.S) goes through the C compiler; NASM cannot
-# assemble RISC-V.
 $(BARCH)/%.o: %.S
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# C compilation with dependency generation
-$(BARCH)/%.o: %.c
+$(BARCH)/%.o: %.c mk/kernel.mk arch/$(ARCH)/make.config $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(DEPFLAGS) -c $< -o $@
 
-# Userspace C compilation with dependency generation
-$(BARCH)/user/init/init.o: user/init/init.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/shell/shell.o: user/shell/shell.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/shell/line.o: user/shell/line.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/shell/parse.o: user/shell/parse.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/shell/exec.o: user/shell/exec.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/dmesg/dmesg.o: user/dmesg/dmesg.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/ps/ps.o: user/ps/ps.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/mem/mem.o: user/mem/mem.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/ls/ls.o: user/ls/ls.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/cat/cat.o: user/cat/cat.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/id/id.o: user/id/id.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/ed/ed.o: user/ed/ed.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/install/install.o: user/install/install.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/thtest/thtest.o: user/thtest/thtest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/tlstest/tlstest.o: user/tlstest/tlstest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/futextest/futextest.o: user/futextest/futextest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/ping/ping.o: user/ping/ping.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/httpget/httpget.o: user/httpget/httpget.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/consrv/consrv.o: user/consrv/consrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/eptest/eptest.o: user/eptest/eptest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/devtest/devtest.o: user/devtest/devtest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/blksrv/blksrv.o: user/blksrv/blksrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/blksrv/ata.o: user/blksrv/ata.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/blksrv/virtio_blk.o: user/blksrv/virtio_blk.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/blktest/blktest.o: user/blktest/blktest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-# The filesystem server compiles the real FAT32 core and the block layer for
-# user space.  Both are generic C (no arch headers); -Ikernel/include is what
-# makes <kernel/fat32.h> and <kernel/block.h> reachable next to the in-tree
-# libc.  The block device's read/write are provided by the block client.
-$(BARCH)/user/fssrv/fat32.o: kernel/fs/fat32.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/fssrv/block.o: kernel/block/block.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/fssrv/fssrv.o: user/fssrv/fssrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
-
-FSSRV_OBJS = $(BARCH)/user/fssrv/fssrv.o $(BARCH)/user/fssrv/fat32.o \
-	$(BARCH)/user/fssrv/block.o
-
-$(BARCH)/user/fssrv/fssrv: $(FSSRV_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $(FSSRV_OBJS)
-
-$(BARCH)/user/fstest/fstest.o: user/fstest/fstest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/fstest/fstest: $(BARCH)/user/fstest/fstest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-# The network server runs the real generic network stack (kernel/net/*.c)
-# in ring 3.  Those sources are arch-free C; -Ikernel/include makes
-# <kernel/net.h> reachable next to the in-tree libc.  The stack's clock and
-# randomness hooks are provided by netsrv.c.
-$(BARCH)/user/netsrv/netstack_%.o: kernel/net/%.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/netsrv/netsrv.o: user/netsrv/netsrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -Ikernel/include $(USER_DEPFLAGS) -c $< -o $@
-
-# The stack defines net_ping()/net_ticks(), which the libc's temporary net_*
-# syscall wrappers also define: the server links everything except
-# libc/src/net.o (it talks to the NIC, not to the kernel network syscalls).
-$(BARCH)/user/netsrv/netsrv: $(BARCH)/user/netsrv/netsrv.o $(NETSRV_NET_OBJS) $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(filter-out %/libc/src/net.o,$(BUILD_LIBC)) \
-		$(BARCH)/user/netsrv/netsrv.o $(NETSRV_NET_OBJS)
-
-$(BARCH)/user/nettest/nettest.o: user/nettest/nettest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/nettest/nettest: $(BARCH)/user/nettest/nettest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/procsrv/procsrv.o: user/procsrv/procsrv.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/procsrv/procsrv: $(BARCH)/user/procsrv/procsrv.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/kill/kill.o: user/kill/kill.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/kill/kill: $(BARCH)/user/kill/kill.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-$(BARCH)/user/svctest/svctest.o: user/svctest/svctest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/svctest/svctest: $(BARCH)/user/svctest/svctest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-# proctest is not part of USER_PROGRAMS_SRC: it only ever goes into the
-# throwaway initrd of the process-server test.
-$(BARCH)/user/proctest/proctest.o: user/proctest/proctest.c
-	@mkdir -p $(dir $@)
-	$(USER_CC_CMD) $(USER_CFLAGS_EFF) $(USER_DEPFLAGS) -c $< -o $@
-
-$(BARCH)/user/proctest/proctest: $(BARCH)/user/proctest/proctest.o $(BUILD_LIBC) $(USER_LDSCRIPT)
-	@mkdir -p $(dir $@)
-	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $<
-
-# crt0 assembly (GAS .S compiled via clang, no NASM required)
-$(BARCH)/libc/src/crt0.o: libc/src/crt0.S
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(TARGET) -c $< -o $@
-
-# riscv64 userlibc: startup, syscall entry and the C sources, all built
-# with the userland flags (lp64d) in the dedicated directory.
-$(USER_LIBC_BUILD)/%.o: %.S
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) -c $< -o $@
-
-$(USER_LIBC_BUILD)/%.o: %.c
-	@mkdir -p $(dir $@)
-	$(CC) $(USER_CFLAGS) $(DEPFLAGS) -c $< -o $@
-
-# Include generated dependencies
 -include $(DEPFILES)
 
-# Clean generated files only
+# Clean targets
 clean:
 	rm -rf $(BUILD_DIR)
 	rm -f kernel.bin mupixfs.img
 
-# Distclean: clean + remove generated ISO
 distclean: clean
 	rm -f mupix.iso
 
-# Run in QEMU
+# Count the whole repository by default. An explicit ARCH selects the
+# standalone kernel's actual inputs without compiling any objects.
+.PHONY: loc loc-kernel _loc-deps
+loc loc-kernel:
+	@python3 -B scripts/kloc.py $(if $(filter loc-kernel,$@),--kernel) $(if $(filter command,$(origin ARCH)),--arch $(ARCH)) $(LOC_ARGS)
+
+loc_stems = $(basename $(patsubst $(BARCH)/%,%,$(BUILD_OBJS)))
+loc_sources = $(foreach s,$(loc_stems),$(or $(firstword $(wildcard $(s).asm $(s).S $(s).c)),$(error Missing kernel source for $(s).o)))
+_loc-deps:
+	@printf 'loc: %s\n' arch/$(ARCH)/linker.ld $(filter %.asm,$(loc_sources))
+	@$(CC) $(CFLAGS) -MM -MT loc $(filter-out %.asm,$(loc_sources))
+
+# Build isolation tests
+.PHONY: test-kernel-only
+# Build in a fresh source tree so even stale objects cannot mask a dependency.
+test-kernel-only:
+	@mkdir -p "$(BUILD_DIR)"
+	@set -eu; \
+	tree=$$(mktemp -d "$(BUILD_DIR)/kernel-only.XXXXXX"); \
+	trap 'rm -rf "$$tree"' EXIT; \
+	mkdir "$$tree/mk"; \
+	cp Makefile "$$tree/"; \
+	cp mk/kernel.mk "$$tree/mk/"; \
+	cp -R arch kernel libc "$$tree/"; \
+	mkdir -p "$$tree/libs/virtio"; \
+	cp libs/virtio/virtio.h "$$tree/libs/virtio/"; \
+	$(MAKE) -C "$$tree" ARCH=$(ARCH) BUILD_DIR=build kernel; \
+	test -s "$$tree/build/$(ARCH)/$(notdir $(CORE_BIN))"; \
+	core="$$tree/build/$(ARCH)/$(notdir $(CORE_BIN))"; \
+	if LC_ALL=C grep -aqE '/services|service_(init|publish|unpublish|open)|sys_object_(un)?publish|registry_lookup' "$$core"; then \
+		echo "Userspace service registry leaked into $$core" >&2; exit 1; \
+	fi; \
+	echo "$(ARCH): standalone kernel build passed"
+
+# Only the architecture's build settings are needed to create a user image.
+.PHONY: test-user-only
+test-user-only:
+	@mkdir -p "$(BUILD_DIR)"
+	@set -eu; \
+	tree=$$(mktemp -d "$(BUILD_DIR)/user-only.XXXXXX"); \
+	trap 'rm -rf "$$tree"' EXIT; \
+	mkdir -p "$$tree/mk" "$$tree/tools" "$$tree/arch/$(ARCH)"; \
+	cp Makefile "$$tree/"; \
+	cp $(ARCH_MK) "$$tree/arch/$(ARCH)/"; \
+	cp mk/libs.mk mk/user.mk mk/drivers.mk "$$tree/mk/"; \
+	cp scripts/mkmupixfs.c "$$tree/tools/"; \
+	cp -R libc libs user drivers profiles "$$tree/"; \
+	for profile in bare default full; do \
+		$(MAKE) -C "$$tree" ARCH=$(ARCH) BUILD_DIR=build PROFILE=$$profile initrd; \
+		test -s "$$tree/build/$(ARCH)/$(patsubst $(BARCH)/%,%,$(INITRD))"; \
+	done; \
+	test -s "$$tree/build/$(ARCH)/user/fssrv/fssrv"; \
+	test -s "$$tree/build/$(ARCH)/user/netsrv/netsrv"; \
+	echo "$(ARCH): standalone userspace builds passed"
+
+# QEMU run & boot test targets
+QEMU_SMP ?= 2
+.PHONY: test-boot test-drivers test-init logstoretest bootargstest
+test-boot: export MUPIX_BOOT_PROFILE := $(PROFILE)
+
+# Boot argument delivery (plan 0.10-03 B2/B3): argvtest runs as PID 1 and
+# diffs its argv against BOOTARGS_TEST_CMDLINE, which is handed to the boot
+# loader.  i386/riscv64 use QEMU -append; amd64 carries it on GRUB's
+# multiboot2 line through a generated config, so the UEFI image is rebuilt.
+ARGVTEST = $(BARCH)/user/argvtest/argvtest
+bootargstest:
+	+$(MAKE) INIT_ELF=$(ARGVTEST) QEMU_BOOT_APPEND='$(BOOTARGS_TEST_CMDLINE)' \
+		BOOT_CMDLINE='$(BOOTARGS_TEST_CMDLINE)' \
+		MUPIX_INIT_ARGVTEST=1 test-boot
+
+# The same boot test with one disposable FAT32 disk, so logstoretest can
+# exercise file storage, rotation and degradation for real.
+logstoretest: export MUPIX_TEST_LOGSTORE := 1
+logstoretest: test-boot
+
+# Boot all four init choices with the same standalone kernel, even on RISC-V.
+$(BARCH)/init-probe: tests/init_probe.c $(BUILD_LIBC) $(USER_LDSCRIPT)
+	$(USER_CC_CMD) $(USER_CFLAGS_EFF) -c $< -o $@.o
+	$(LD) $(USER_LDFLAGS) -o $@ $(BUILD_LIBC) $@.o
+
+INIT_TEST_DIR = $(BUILD_DIR)/init-test
+INIT_TEST_KERNEL = $(INIT_TEST_DIR)/$(ARCH)/$(notdir $(CORE_BIN))
+test-init:
+	+$(MAKE) BUILD_DIR=$(INIT_TEST_DIR) PROFILE=default SPLIT_BOOT=1 test-boot
+	@cp $(INIT_TEST_KERNEL) $(INIT_TEST_KERNEL).ref
+	+$(MAKE) BUILD_DIR=$(INIT_TEST_DIR) PROFILE=headless SPLIT_BOOT=1 test-boot
+	@cmp $(INIT_TEST_KERNEL) $(INIT_TEST_KERNEL).ref
+	+$(MAKE) BUILD_DIR=$(INIT_TEST_DIR) PROFILE=bare test-boot
+	@cmp $(INIT_TEST_KERNEL) $(INIT_TEST_KERNEL).ref
+	+MUPIX_INIT_PROBE=1 $(MAKE) BUILD_DIR=$(INIT_TEST_DIR) PROFILE=bare \
+		INIT_ELF=$(INIT_TEST_DIR)/$(ARCH)/init-probe test-boot
+	@cmp $(INIT_TEST_KERNEL) $(INIT_TEST_KERNEL).ref
+	@echo "$(ARCH): default, headless, rescue and custom init booted with byte-identical kernels"
+
+# Isolate the test bus from production kernels, even after incremental builds.
+test-drivers:
+	+MUPIX_TEST_DRIVERS=1 $(MAKE) ARCH=$(ARCH) PROFILE=full BUILD_DIR=$(BUILD_DIR)/driver-tests test-boot
+
+ifeq ($(MUPIX_TEST_DRIVERS),1)
+$(BARCH)/kernel/device/device.o: CFLAGS += -DCONFIG_DRIVER_TEST
+endif
 ifeq ($(ARCH),riscv64)
-run: all
-	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
+run run-headless: kernel initrd
+	qemu-system-riscv64 $(QEMU_ACCEL) -M virt -m 128M -nographic -kernel $(CORE_BIN) -initrd $(INITRD)
 
-run-headless: all
-	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN)
+ifneq ($(filter bare,$(PROFILE))$(filter 1,$(SPLIT_BOOT)),)
+test-boot: kernel initrd
+	python3 -B scripts/test_boot.py qemu-system-riscv64 $(QEMU_ACCEL) -M virt -m 128M -smp $(QEMU_SMP) \
+		$(if $(QEMU_BOOT_APPEND),-append "$(QEMU_BOOT_APPEND)") \
+		-kernel $(CORE_BIN) -initrd $(INITRD) -display none -serial stdio -no-reboot
+else
+test-boot: all
+	python3 -B scripts/test_boot.py qemu-system-riscv64 $(QEMU_ACCEL) -M virt -m 128M -smp $(QEMU_SMP) \
+		$(if $(QEMU_BOOT_APPEND),-append "$(QEMU_BOOT_APPEND)") \
+		-kernel $(KERNEL_BIN) -display none -serial stdio -no-reboot
+endif
 else ifeq ($(ARCH),amd64)
-# UEFI firmware: Debian ships one combined OVMF.fd, Fedora (and others)
-# a read-only OVMF_CODE.fd plus a writable OVMF_VARS.fd template that must
-# be copied once per boot image.  Both layouts are detected here.
-OVMF_COMBINED := $(firstword $(wildcard /usr/share/ovmf/OVMF.fd /usr/share/OVMF/OVMF.fd))
-OVMF_CODE     := $(firstword $(wildcard /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF_CODE.fd))
-OVMF_VARS     := $(firstword $(wildcard /usr/share/OVMF/OVMF_VARS.fd /usr/share/ovmf/OVMF_VARS.fd))
-OVMF_VARS_IMG := $(BUILD_DIR)/OVMF_VARS.fd
+.PHONY: test-ist test-hardware
+test-hardware:
+	+MUPIX_TEST_HARDWARE=1 $(MAKE) ARCH=amd64 PROFILE=full BUILD_DIR=$(BUILD_DIR)/hardware-tests test-boot
 
-ifeq ($(OVMF_COMBINED),)
-OVMF_ARGS = -drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
-            -drive if=pflash,format=raw,file=$(OVMF_VARS_IMG)
-else
-OVMF_ARGS = -bios $(OVMF_COMBINED)
-endif
-
-$(OVMF_VARS_IMG): $(OVMF_VARS)
-	@mkdir -p $(dir $@)
-	@cp $< $@
-
-run: uefi-img $(if $(OVMF_VARS),$(OVMF_VARS_IMG))
-	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
-		$(OVMF_ARGS) \
-		-drive format=raw,file=$(UEFI_IMG) -serial stdio
-
-run-headless: uefi-img $(if $(OVMF_VARS),$(OVMF_VARS_IMG))
-	qemu-system-x86_64 -M q35 -m 512M -smp 2 \
-		$(OVMF_ARGS) \
-		-drive format=raw,file=$(UEFI_IMG) -serial stdio -display none -no-reboot
+run run-headless test-boot test-ist: uefi-img
+	python3 -B scripts/run_amd64.py $@ "$(UEFI_IMG)"
 else
 run: all
-	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display curses
+	qemu-system-i386 $(QEMU_ACCEL) -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none
 
-# Run in QEMU with no graphics (serial only)
+test-boot: all
+	python3 -B scripts/test_boot.py --test-ldt qemu-system-i386 $(QEMU_ACCEL) -smp $(QEMU_SMP) -kernel $(KERNEL_BIN) \
+		$(if $(QEMU_BOOT_APPEND),-append "$(QEMU_BOOT_APPEND)") \
+		-initrd $(INITRD) -serial stdio -display none -no-reboot
+
 run-headless: all
-	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none -no-reboot
+	qemu-system-i386 $(QEMU_ACCEL) -kernel $(KERNEL_BIN) -initrd $(INITRD) -serial stdio -display none -no-reboot
+
+# Display terminal: virtio-gpu with a headless host display, serial mirror.
+test-display: all
+	python3 -B tests/test_display_term.py qemu-system-i386 $(KERNEL_BIN) $(INITRD) $(QEMU_ACCEL)
 endif
 
-# Build bootable ISO. The image tree is staged under build/ so the source
-# tree stays clean; iso/boot/grub/grub.cfg is the tracked template.
-# grub-mkrescue is required: xorriso alone cannot produce an El Torito
-# image without GRUB's boot image.
-ISO_DIR = $(BUILD_DIR)/iso
-
-# Bootable UEFI GPT+FAT32 disk/USB image for amd64 (works on real 64-bit PCs).
+# ISO & UEFI disk images
+ISO_DIR      = $(BUILD_DIR)/iso
 UEFI_EFI     = $(BARCH)/BOOTX64.EFI
 UEFI_IMG     = $(BARCH)/mupix-uefi.img
 UEFI_IMG_MB ?= 40
@@ -986,20 +542,37 @@ GRUB_EFI_MODS = part_gpt part_msdos fat normal multiboot2 all_video efi_gop sear
 GRUB_EFI_INST = $(GRUB_EFI_MODS) terminal echo sleep halt reboot videoinfo
 
 ifeq ($(ARCH),amd64)
-$(UEFI_EFI): iso/boot/grub/grub_amd64.cfg
+# The amd64 boot path gets its command line from GRUB's multiboot2 line,
+# not from QEMU.  The config is generated so BOOT_CMDLINE (empty by
+# default, set by bootargstest) reaches the image; a content stamp makes
+# sure switching back to an empty command line rebuilds it.
+GRUB_CFG_SRC = iso/boot/grub/grub_amd64.cfg
+GRUB_CFG ?= $(BUILD_DIR)/grub/grub_amd64.cfg
+BOOT_CMDLINE ?=
+GRUB_CFG_STAMP = $(BUILD_DIR)/grub/.cmdline
+ifneq ($(file <$(GRUB_CFG_STAMP)),$(BOOT_CMDLINE))
+GRUB_CFG_CHANGED := FORCE_GRUB_CFG
+endif
+.PHONY: FORCE_GRUB_CFG
+$(GRUB_CFG): $(GRUB_CFG_CHANGED) $(GRUB_CFG_SRC)
+	@mkdir -p $(dir $@)
+	@sed 's|^\([[:space:]]*multiboot2 /boot/kernel.bin\).*|\1 $(BOOT_CMDLINE)|' $(GRUB_CFG_SRC) > $@
+	@printf '%s' '$(BOOT_CMDLINE)' > $(GRUB_CFG_STAMP)
+
+$(UEFI_EFI): $(GRUB_CFG)
 	@mkdir -p $(dir $@)
 	@if command -v grub-mkstandalone >/dev/null 2>&1; then \
 		grub-mkstandalone -O x86_64-efi \
 			--locales="" --themes="" --fonts="" \
 			--modules="$(GRUB_EFI_MODS)" \
 			--install-modules="$(GRUB_EFI_INST)" \
-			-o $@ "boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg"; \
+			-o $@ "boot/grub/grub.cfg=$(GRUB_CFG)"; \
 	elif command -v grub2-mkstandalone >/dev/null 2>&1; then \
 		grub2-mkstandalone -O x86_64-efi \
 			--locales="" --themes="" --fonts="" \
 			--modules="$(GRUB_EFI_MODS)" \
 			--install-modules="$(GRUB_EFI_INST)" \
-			-o $@ "boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg"; \
+			-o $@ "boot/grub/grub.cfg=$(GRUB_CFG)"; \
 	else \
 		echo "Error: grub-mkstandalone (grub-efi-amd64-bin) is required for uefi-img"; \
 		exit 1; \
@@ -1008,7 +581,7 @@ $(UEFI_EFI): iso/boot/grub/grub_amd64.cfg
 uefi-img: $(UEFI_EFI) $(KERNEL_BIN) $(INITRD) scripts/mk_uefi_img.py
 	python3 scripts/mk_uefi_img.py $(UEFI_IMG) $(UEFI_IMG_MB) \
 		EFI/BOOT/BOOTX64.EFI=$(UEFI_EFI) \
-		boot/grub/grub.cfg=iso/boot/grub/grub_amd64.cfg \
+		boot/grub/grub.cfg=$(GRUB_CFG) \
 		boot/kernel.bin=$(KERNEL_BIN) \
 		boot/mupixfs.img=$(INITRD)
 
@@ -1019,16 +592,23 @@ iso: $(KERNEL_BIN) $(INITRD)
 	@cp $(INITRD) $(ISO_DIR)/boot/mupixfs.img
 	@cp iso/boot/grub/grub_amd64.cfg $(ISO_DIR)/boot/grub/grub.cfg
 	@if command -v grub-mkrescue >/dev/null 2>&1; then \
-		grub-mkrescue -o mupix-amd64.iso $(ISO_DIR); \
+		grub-mkrescue -o mupix.iso $(ISO_DIR); \
 	elif command -v grub2-mkrescue >/dev/null 2>&1; then \
-		grub2-mkrescue -o mupix-amd64.iso $(ISO_DIR); \
+		grub2-mkrescue -o mupix.iso $(ISO_DIR); \
 	else \
-		echo "Error: grub-mkrescue (plus xorriso) is required to build the ISO; use 'make ARCH=amd64 uefi-img' for a direct UEFI USB image."; \
+		echo "Error: grub-mkrescue (or grub2-mkrescue) is required to build the ISO"; \
 		exit 1; \
 	fi
 else ifeq ($(ARCH),i386)
+# With both EFI and BIOS modules installed, grub-mkrescue normally builds
+# an EFI partition too. A BIOS-only i386 ISO needs no mtools.
+GRUB_PC_DIR ?= $(firstword $(wildcard /usr/lib/grub/i386-pc /usr/local/lib/grub/i386-pc))
+ifeq ($(shell command -v mformat 2>/dev/null),)
+GRUB_RESCUE_FLAGS ?= $(if $(GRUB_PC_DIR),-d "$(GRUB_PC_DIR)")
+endif
+
 uefi-img:
-	@echo "uefi-img is for ARCH=amd64 (run: make ARCH=amd64 uefi-img)"
+	@echo "uefi-img is only supported for ARCH=amd64"
 	@exit 1
 
 iso: $(KERNEL_BIN) $(INITRD)
@@ -1038,13 +618,11 @@ iso: $(KERNEL_BIN) $(INITRD)
 	@cp $(INITRD) $(ISO_DIR)/boot/notarfs.img
 	@cp iso/boot/grub/grub.cfg $(ISO_DIR)/boot/grub/grub.cfg
 	@if command -v grub-mkrescue >/dev/null 2>&1; then \
-		grub-mkrescue -o mupix.iso $(ISO_DIR); \
+		grub-mkrescue $(GRUB_RESCUE_FLAGS) -o mupix.iso $(ISO_DIR); \
 	elif command -v grub2-mkrescue >/dev/null 2>&1; then \
-		grub2-mkrescue -o mupix.iso $(ISO_DIR); \
+		grub2-mkrescue $(GRUB_RESCUE_FLAGS) -o mupix.iso $(ISO_DIR); \
 	else \
 		echo "Error: grub-mkrescue (or grub2-mkrescue) is required to build the ISO"; \
-		echo "  Debian/Ubuntu: apt install grub-pc-bin xorriso"; \
-		echo "  Fedora: dnf install grub2-tools-extra xorriso"; \
 		exit 1; \
 	fi
 else
@@ -1057,8 +635,7 @@ iso:
 	@exit 1
 endif
 
-# Raw FAT32 disk image, for testing /disk or as a data disk.
-# Host tools: mkfs.fat (dosfstools) and mcopy (mtools).
+# Raw FAT32 disk image
 DISK_IMG = $(BARCH)/disk.img
 DISK_MB ?= 64
 
@@ -1075,30 +652,31 @@ disk: $(KERNEL_BIN) $(if $(filter i386,$(ARCH)),$(INITRD))
 	fi
 	@echo "Created $(DISK_IMG) ($(DISK_MB) MiB, FAT32)"
 
-# i386 uses the ATA disk, riscv64 the virtio-blk device.
+# FAT32 test images for root-selection scenarios (plan 0.10-03 B8).
+.PHONY: diskimages
+diskimages:
+	@scripts/mkdisk.sh $(BUILD_DIR)/diskimages
+
 ifeq ($(ARCH),i386)
 run-disk: disk
-	qemu-system-i386 -kernel $(KERNEL_BIN) -initrd $(INITRD) \
+	qemu-system-i386 $(QEMU_ACCEL) -kernel $(KERNEL_BIN) -initrd $(INITRD) \
 		-drive file=$(DISK_IMG),format=raw,if=ide \
 		-serial stdio -display none -no-reboot
 else
 run-disk: disk
-	qemu-system-riscv64 -M virt -m 128M -nographic -kernel $(KERNEL_BIN) \
+	qemu-system-riscv64 $(QEMU_ACCEL) -M virt -m 128M -nographic -kernel $(KERNEL_BIN) \
 		-drive file=$(DISK_IMG),format=raw,if=none,id=hd0 \
 		-device virtio-blk-device,drive=hd0
 endif
 
-# Bootable USB image: on i386 the hybrid GRUB ISO; on amd64 the UEFI GPT+FAT32 image.
 ifeq ($(ARCH),amd64)
 USB_IMG = $(UEFI_IMG)
-
 usb: uefi-img
 	@echo "Ready: $(USB_IMG) ($(shell du -h $(USB_IMG) | cut -f1))"
 	@echo "Write it to a USB stick (replace /dev/sdX carefully!) with:"
 	@echo "  sudo dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress conv=fsync"
 else
 USB_IMG = build/mupix-usb.img
-
 usb: iso
 	@mkdir -p $(BUILD_DIR)
 	@cp mupix.iso $(USB_IMG)
@@ -1107,43 +685,48 @@ usb: iso
 	@echo "  dd if=$(USB_IMG) of=/dev/sdX bs=4M status=progress && sync"
 endif
 
-# Test targets
+# Test & build targets
 test: test-build test-host
-
-# Block-server round trip under QEMU (needs a second data disk, see the
-# script; the kernel /disk mount stays on its own device).
-blocktest:
-	@./scripts/run_blocktest.sh $(ARCH)
-
-# Filesystem-server round trip under QEMU (block server + fssrv + fstest).
-fstest:
-	@./scripts/run_fstest.sh $(ARCH)
-
-# Network-server round trip under QEMU (netsrv + nettest + a host HTTP
-# server; see the script for the per-arch setup).
-nettest:
-	@./scripts/run_nettest.sh $(ARCH)
-
-# Process server + kill test under QEMU (throwaway initrd, both arches).
-proctest:
-	@./scripts/run_proctest.sh $(ARCH)
-
-# Convenience alias: `make clean build` is the documented fresh build.
 build: all
 
 test-build: all
 	@echo "Build test passed"
 
-# Host-side unit tests
 test-host:
 	@./scripts/run_tests.sh
 
-# SDK staging.  The staging directory is generated: public headers are
-# copied from libc/include (their only source) together with the ABI
-# contract and the examples.
+test-profiles:
+	+@./scripts/test_profiles.sh
+
+blocktest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_blocktest.sh $(ARCH)
+
+fstest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_fstest.sh $(ARCH)
+
+# Root/usr boot-argument scenarios (plan 0.10-03 B6).
+rootmounttest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_rootmounttest.sh $(ARCH)
+
+# Shutdown filesystem primitives, guest fsynctest (plan 0.10-03 B6c).
+fsynctest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_fsynctest.sh $(ARCH)
+
+# Shutdown coordinator end to end: poweroff, quiesce, persistence, reboot
+# (plan 0.10-03 B6d).
+shutdowntest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_shutdowntest.sh $(ARCH)
+
+nettest:
+	@BUILD_DIR=$(BUILD_DIR) ./scripts/run_nettest.sh $(ARCH)
+
+querytest:
+	+@./scripts/run_querytest.sh $(ARCH)
+
+# SDK staging & examples
 SDK_DIR      = $(BUILD_DIR)/sdk
 SDK_BUILD    = $(BARCH)/sdk-examples
-SDK_PROGRAMS = hello file-io abi_check
+SDK_PROGRAMS = hello file-io abi_check sample-driver
 SDK_IPC_OBJS = ipc-server ipc-client
 
 sdk:
@@ -1155,9 +738,6 @@ sdk:
 	@cp sdk/examples/*.c $(SDK_DIR)/examples/
 	@echo "SDK staged in $(SDK_DIR)"
 
-# Build the staged examples with the project's userland flags.  The
-# staged include directory comes first so the staged headers are what is
-# compiled against.
 sdk-examples: sdk $(BUILD_LIBC)
 	@mkdir -p $(SDK_BUILD)
 	@for ex in $(SDK_PROGRAMS); do \
@@ -1174,12 +754,7 @@ sdk-examples: sdk $(BUILD_LIBC)
 		$(SDK_BUILD)/ipc-server.o $(SDK_BUILD)/ipc-client.o
 	@echo "SDK examples built in $(SDK_BUILD)"
 
-# musl port (both architectures): fetch, build and run static musl
-# programs.  The heavy lifting (and the musl checkout under build/tools)
-# is in musl/build.sh; see musl/README.md.  `musl`/`musl-run` are the
-# riscv64 port (the original one), `musl-i386`/`musl-run-i386` the i386
-# port (%gs TLS through set_thread_area).  musl-run* boots a kernel built
-# in build/musl-<arch> with an initrd that also carries the examples.
+# musl port
 musl:
 	@./musl/build.sh
 
@@ -1192,9 +767,11 @@ musl-i386:
 musl-run-i386: musl-i386
 	@./musl/build.sh --arch=i386 --run
 
-# Lint/check target (broken: kept for compatibility)
 check:
 	@echo "make check is not supported with out-of-tree builds; use clang-tidy directly."
 
-# Phony targets
-.PHONY: all build clean distclean run run-headless run-disk disk iso uefi-img usb version test test-build test-host blocktest fstest nettest proctest check sdk sdk-examples musl musl-run musl-i386 musl-run-i386
+.PHONY: all build clean distclean run run-headless run-disk disk iso uefi-img usb \
+	version profile-info drivers test test-build test-host test-profiles \
+	blocktest fstest rootmounttest fsynctest shutdowntest nettest querytest \
+	diskimages check sdk sdk-examples \
+	musl musl-run musl-i386 musl-run-i386

@@ -59,24 +59,6 @@ int main(void)
     EXPECT(errno_from_vfs, -999, -EINVAL);
     EXPECT(errno_from_vfs, 123, -EINVAL);
 
-    /* FAT32 statuses (kernel/include/kernel/fat32.h). */
-    EXPECT(errno_from_fat32, FAT32_OK, 0);
-    EXPECT(errno_from_fat32, FAT32_ERR_INVALID, -EINVAL);
-    EXPECT(errno_from_fat32, FAT32_ERR_NOT_FAT32, -EIO);
-    EXPECT(errno_from_fat32, FAT32_ERR_IO, -EIO);
-    EXPECT(errno_from_fat32, FAT32_ERR_NOT_FOUND, -ENOENT);
-    EXPECT(errno_from_fat32, FAT32_ERR_NOT_DIR, -ENOTDIR);
-    EXPECT(errno_from_fat32, FAT32_ERR_IS_DIR, -EISDIR);
-    EXPECT(errno_from_fat32, FAT32_ERR_CORRUPT, -EIO);
-    EXPECT(errno_from_fat32, FAT32_ERR_CLUSTER, -EIO);
-    EXPECT(errno_from_fat32, FAT32_ERR_TOO_DEEP, -ELOOP);
-    EXPECT(errno_from_fat32, FAT32_ERR_NAME, -ENAMETOOLONG);
-    EXPECT(errno_from_fat32, FAT32_ERR_NO_MEMORY, -ENOMEM);
-    EXPECT(errno_from_fat32, FAT32_ERR_NO_SPACE, -ENOSPC);
-    EXPECT(errno_from_fat32, FAT32_ERR_EXISTS, -EEXIST);
-    EXPECT(errno_from_fat32, -999, -EINVAL);
-    EXPECT(errno_from_fat32, 123, -EINVAL);
-
     /* Object-manager statuses (kernel/include/kernel/object.h). */
     EXPECT(errno_from_object, OBJ_OK, 0);
     EXPECT(errno_from_object, OBJ_ERR_INVALID, -EINVAL);

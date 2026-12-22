@@ -37,7 +37,9 @@ F:	kernel/mm/sched.c
 F:	kernel/process/
 F:	kernel/include/kernel/sched.h
 F:	kernel/include/kernel/process.h
+F:	kernel/include/kernel/task.h
 F:	arch/i386/kernel/task.c
+F:	arch/amd64/kernel/task.c
 F:	arch/riscv64/kernel/task.c
 
 OBJECT MANAGER AND IPC
@@ -55,17 +57,27 @@ M:	Storage Maintainer <fs@example.com>
 L:	mupix-devel@example.com
 S:	Maintained
 F:	kernel/fs/
-F:	kernel/block/
 F:	kernel/include/kernel/vfs.h
-F:	kernel/include/kernel/fat32.h
-F:	kernel/include/kernel/block.h
+F:	kernel/include/kernel/fs.h
+F:	kernel/include/kernel/fd.h
+F:	libs/libfat32/
+F:	libs/libblock/
+F:	user/fssrv/
+F:	user/blksrv/
+F:	drivers/virtio_blk/
+F:	drivers/nvme/
+F:	drivers/ahci/
 
 NETWORKING
 M:	Network Maintainer <net@example.com>
 L:	mupix-devel@example.com
 S:	Maintained
-F:	kernel/net/
-F:	kernel/include/kernel/net.h
+F:	libs/libnet/
+F:	user/netsrv/
+F:	user/ping/
+F:	user/httpget/
+F:	drivers/virtio_net/
+F:	drivers/e1000/
 
 DEVICE MODEL AND VIRTIO
 M:	Device Maintainer <devices@example.com>
@@ -76,7 +88,6 @@ F:	kernel/pci/
 F:	kernel/virtio/
 F:	kernel/include/kernel/device.h
 F:	kernel/include/kernel/pci.h
-F:	kernel/include/kernel/virtio.h
 
 DISPLAY AND GPU
 M:	Display Maintainer <display@example.com>
@@ -84,8 +95,25 @@ L:	mupix-devel@example.com
 S:	Maintained
 F:	kernel/display/
 F:	kernel/gpu/
-F:	kernel/drivers/fb.c
+F:	kernel/include/kernel/display.h
+F:	kernel/include/kernel/fb.h
 F:	kernel/console/fb_console.c
+F:	user/dispsrv/
+F:	user/displib/
+
+INPUT AND CONSOLE
+M:	Input Maintainer <input@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	kernel/input/
+F:	kernel/console/
+F:	kernel/include/kernel/keymap.h
+F:	kernel/include/kernel/input.h
+F:	kernel/include/kernel/console.h
+F:	drivers/usb_hid/
+F:	drivers/usb_msc/
+F:	drivers/xhci/
+F:	drivers/hda/
 
 SYSCALL INTERFACE
 M:	ABI Maintainer <abi@example.com>
@@ -102,6 +130,13 @@ L:	mupix-devel@example.com
 S:	Maintained
 F:	arch/i386/
 
+ARCHITECTURE: amd64
+M:	amd64 Maintainer <amd64@example.com>
+R:	amd64 Reviewer <amd64-reviewer@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	arch/amd64/
+
 ARCHITECTURE: riscv64
 M:	riscv64 Maintainer <riscv64@example.com>
 L:	mupix-devel@example.com
@@ -112,8 +147,9 @@ DRIVERS
 M:	Driver Maintainer <drivers@example.com>
 L:	mupix-devel@example.com
 S:	Maintained
-F:	kernel/drivers/
+F:	drivers/
 F:	arch/i386/drivers/
+F:	arch/amd64/drivers/
 F:	arch/riscv64/drivers/
 
 USERLAND AND SERVERS
@@ -124,6 +160,14 @@ S:	Maintained
 F:	user/
 F:	libc/include/
 F:	libc/src/
+
+SHARED LIBRARIES AND RUNTIME
+M:	Library Maintainer <libs@example.com>
+L:	mupix-devel@example.com
+S:	Maintained
+F:	libs/
+F:	libkern/
+F:	common/
 
 MUSL PORT
 M:	musl Maintainer <musl@example.com>
@@ -136,7 +180,10 @@ M:	Build Maintainer <build@example.com>
 L:	mupix-devel@example.com
 S:	Maintained
 F:	Makefile
+F:	mk/
+F:	profiles/
 F:	arch/i386/make.config
+F:	arch/amd64/make.config
 F:	arch/riscv64/make.config
 F:	scripts/
 F:	tools/
@@ -153,7 +200,5 @@ M:	Docs Maintainer <docs@example.com>
 L:	mupix-devel@example.com
 S:	Maintained
 F:	docs/
-F:	README.md
-F:	AGENTS.md
-F:	CONTRIBUTING.md
-F:	UPDATES.md
+F:	*.md
+F:	plans/

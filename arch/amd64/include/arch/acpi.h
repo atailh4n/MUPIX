@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -26,7 +26,9 @@ struct acpi_info
     uint8_t acpi_enable;
 
     bool pm_timer_supported;
+    uint8_t pm_timer_space;
     uint16_t pm_timer_port;
+    uint64_t pm_timer_phys;
     bool pm_timer_32bit;
 
     bool s5_supported;

@@ -82,7 +82,15 @@ void apic_init(void)
      */
     asm volatile("cli");
 
-    if (lapic_init(info.local_apic_address) != 0)
+    /* 32-bit kernel can only map a 32-bit LAPIC physical address. */
+    if ((info.local_apic_address >> 32) != 0)
+    {
+        asm volatile("sti");
+        apic_fallback("LAPIC above 4 GiB");
+        return;
+    }
+
+    if (lapic_init((uint32_t)info.local_apic_address) != 0)
     {
         asm volatile("sti");
         apic_fallback("LAPIC not usable");

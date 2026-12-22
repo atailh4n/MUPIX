@@ -45,6 +45,7 @@ int madt_parse(const uint8_t *table, size_t len, struct madt_info *out)
     out->pcat_compat = (out->flags & MADT_FLAG_PCAT_COMPAT) != 0;
 
     size_t off = MADT_HEADER_LEN;
+    uint32_t uids[MADT_MAX_CPUS];
 
     while (off < len)
     {
@@ -70,9 +71,55 @@ int madt_parse(const uint8_t *table, size_t len, struct madt_info *out)
                 const uint32_t cpu_flags = madt_u32(e + 4);
                 if (cpu_flags & 0x1u) /* enabled */
                 {
-                    out->cpu_count++;
-                    if (out->cpu_stored < MADT_MAX_CPUS)
-                        out->cpu_apic_ids[out->cpu_stored++] = e[3];
+                    const uint32_t apic_id = e[3];
+                    bool dup = false;
+                    for (uint32_t k = 0; k < out->cpu_stored; k++)
+                    {
+                        if (out->cpu_apic_ids[k] == apic_id)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                    {
+                        out->cpu_count++;
+                        if (out->cpu_stored < MADT_MAX_CPUS)
+                        {
+                            uids[out->cpu_stored] = e[2];
+                            out->cpu_apic_ids[out->cpu_stored++] = apic_id;
+                        }
+                    }
+                }
+            }
+            break;
+
+        case MADT_TYPE_X2APIC:
+            if (elen >= 16)
+            {
+                /* ACPI Table 5-57: [4..7] x2APIC ID, [8..11] flags, [12..15] UID. */
+                const uint32_t cpu_flags = madt_u32(e + 8);
+                if (cpu_flags & 0x1u) /* enabled */
+                {
+                    const uint32_t apic_id = madt_u32(e + 4);
+                    bool dup = false;
+                    for (uint32_t k = 0; k < out->cpu_stored; k++)
+                    {
+                        if (out->cpu_apic_ids[k] == apic_id)
+                        {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup)
+                    {
+                        out->cpu_count++;
+                        if (out->cpu_stored < MADT_MAX_CPUS)
+                        {
+                            uids[out->cpu_stored] = madt_u32(e + 12);
+                            out->cpu_apic_ids[out->cpu_stored++] = apic_id;
+                        }
+                    }
                 }
             }
             break;
@@ -116,9 +163,8 @@ int madt_parse(const uint8_t *table, size_t len, struct madt_info *out)
                 /* ACPI Table 5.25: bytes 2..3 reserved, bytes 4..11 64-bit address. */
                 const uint64_t addr = madt_u64(e + 4);
 
-                /* 32-bit kernel: only a low-32-bit address is usable. */
-                if ((addr >> 32) == 0 && (uint32_t)addr != 0)
-                    out->local_apic_address = (uint32_t)addr;
+                if (addr != 0)
+                    out->local_apic_address = addr;
             }
             break;
 
@@ -129,5 +175,55 @@ int madt_parse(const uint8_t *table, size_t len, struct madt_info *out)
         off += elen;
     }
 
-    return (off == len) ? 0 : -1;
+    /* Local NMI entries (Type 4 LAPIC NMI and Type 10 x2APIC NMI) name
+     * ACPI UIDs, not APIC IDs, and may precede the processor records. */
+    for (off = MADT_HEADER_LEN; off < len; off += table[off + 1])
+    {
+        const uint8_t *e = table + off;
+        uint32_t target_uid = 0;
+        bool wildcard = false;
+        uint16_t flags = 0;
+        uint8_t lint_pin = 0;
+
+        if (e[0] == MADT_TYPE_LAPIC_NMI)
+        {
+            if (e[1] < 6 || e[5] > 1)
+                continue;
+            target_uid = e[2];
+            wildcard = (e[2] == 0xFFu);
+            flags = (uint16_t)(e[3] | (e[4] << 8));
+            lint_pin = e[5];
+        }
+        else if (e[0] == MADT_TYPE_X2APIC_NMI)
+        {
+            /* ACPI Table 5-58: [2..3] flags, [4..7] UID, [8] LINT#. */
+            if (e[1] < 12 || e[8] > 1)
+                continue;
+            flags = (uint16_t)(e[2] | (e[3] << 8));
+            target_uid = madt_u32(e + 4);
+            wildcard = (target_uid == 0xFFFFFFFFu);
+            lint_pin = e[8];
+        }
+        else
+        {
+            continue;
+        }
+
+        const unsigned polarity = flags & MADT_ISO_POLARITY_MASK;
+        const unsigned trigger = flags & MADT_ISO_TRIGGER_MASK;
+        if ((flags & ~0xFu) || polarity == 2 || trigger == 8)
+            continue;
+        for (uint32_t i = 0; i < out->cpu_stored; i++)
+        {
+            if (!wildcard && target_uid != uids[i])
+                continue;
+            struct madt_lint *lint = &out->cpu_lint[i][lint_pin];
+            if (wildcard && lint->nmi)
+                continue; /* A processor-specific entry takes precedence. */
+            lint->nmi = true;
+            lint->active_low = polarity == MADT_ISO_POLARITY_ACTIVE_LOW;
+            lint->level = trigger == MADT_ISO_TRIGGER_LEVEL;
+        }
+    }
+    return 0;
 }

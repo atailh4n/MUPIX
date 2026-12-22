@@ -97,7 +97,7 @@ bool mb2_parse(uint64_t info_phys, mb2_parsed_t *out,
     out->info_phys = info_phys;
     out->info_size = total_size;
 
-    memmap_range_t raw_usable[128];
+    memmap_range_t raw_usable[PMM_MAX_REGIONS];
     size_t raw_count = 0;
     size_t res_count = 0;
     bool have_acpi_v2 = false;
@@ -126,6 +126,27 @@ bool mb2_parse(uint64_t info_phys, mb2_parsed_t *out,
 
         switch (tag.type)
         {
+        case MB2_TAG_CMDLINE:
+            if (!out->has_cmdline && tag.size > sizeof(struct mb2_tag))
+            {
+                /*
+                 * The tag payload is a NUL-terminated string padded to
+                 * 8 bytes.  Keep the span in the reserved info block and
+                 * bound the length by the tag, never by strlen() alone.
+                 */
+                const char *str = (const char *)(tp + sizeof(struct mb2_tag));
+                const uint32_t max =
+                    tag.size - (uint32_t)sizeof(struct mb2_tag);
+                uint32_t n = 0;
+
+                while (n < max && str[n])
+                    n++;
+                out->has_cmdline = true;
+                out->cmdline = str;
+                out->cmdline_len = n;
+            }
+            break;
+
         case MB2_TAG_MODULE:
             if (!out->has_initrd && tag.size >= sizeof(struct mb2_tag_module))
             {
@@ -151,7 +172,7 @@ bool mb2_parse(uint64_t info_phys, mb2_parsed_t *out,
                 {
                     uint32_t eoff = sizeof(struct mb2_tag_mmap);
                     while (eoff + mm.entry_size <= tag.size &&
-                           raw_count < 128)
+                           raw_count < PMM_MAX_REGIONS)
                     {
                         struct mb2_mmap_entry e;
                         memcpy(&e, tp + eoff, sizeof(e));

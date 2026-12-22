@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -10,7 +10,7 @@
 
 /*
  * Physical and virtual addresses are pointer-sized: 32 bits on i386,
- * 64 bits on riscv64.  uintptr_t is compiler-provided (libc/stdint.h),
+ * 64 bits on riscv64.  uintptr_t is compiler-provided,
  * so nothing here has to know which architecture is being built and a
  * physical address can never be truncated on an LP64 target.
  */

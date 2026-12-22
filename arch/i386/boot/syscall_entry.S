@@ -32,6 +32,11 @@ isr_syscall:
     call syscall_handler
     addl $4, %esp
 
+    /* Deliver a pending signal before returning to Ring 3. */
+    pushl %esp
+    call arch_user_return_signal
+    addl $4, %esp
+
     /* Refresh LDT + sanitize saved user segment selectors before popping. */
     pushl %esp
     call arch_user_return_gs

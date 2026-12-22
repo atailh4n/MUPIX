@@ -92,6 +92,50 @@ int main(void)
     expect("stdio_flush delivers the partial line",
            g_writes == 1 && g_len == 1 && g_capture[0] == 'y');
 
+    reset();
+    test_printf("%u %u..%u %s %u %s %d\n", 200u, 1u, 1u, "yes",
+                4294967295u, "drv_null", -2147483647 - 1);
+    expect("driver manifest fields consume the right arguments",
+           strcmp(g_capture, "200 1..1 yes 4294967295 drv_null -2147483648\n") == 0);
+
+    reset();
+    test_printf("mac %02x:%02x:%02x:%02x:%02x:%02x -> %s\n",
+                0x52u, 0x54u, 0u, 1u, 0xabu, 0xffu, "net");
+    expect("MAC octets consume their arguments before a string",
+           strcmp(g_capture, "mac 52:54:00:01:AB:FF -> net\n") == 0);
+    reset();
+    test_printf("port %02u %04x:%04x %s %x %02x %03d\n",
+                3u, 0x46du, 1u, "USB", 0x42u, 0x123u, -7);
+    expect("USB widths, legacy hex, minimum width and sign",
+           strcmp(g_capture, "port 03 046D:0001 USB 00000042 123 -07\n") == 0);
+    reset();
+    test_printf("[%-8s][%8s][%-4d][%4d][%08x][%-8x]\n",
+                "ab", "cd", 7, 7, 0x2Au, 0x2Au);
+    expect("left/right justification and width",
+           strcmp(g_capture,
+                  "[ab      ][      cd][7   ][   7]"
+                  "[0000002A][2A      ]\n") == 0);
+    reset();
+    test_printf("[%-5d][%05d]\n", -7, -7);
+    expect("sign before zero padding, spaces after a left field",
+           strcmp(g_capture, "[-7   ][-0007]\n") == 0);
+    reset();
+    test_printf("%llx %llu %lld %llx\n",
+                0x123456789ABCDEFull, 18446744073709551615ull,
+                -9223372036854775807ll - 1, 0ull);
+    expect("64-bit length modifiers use no 64-bit division",
+           strcmp(g_capture,
+                  "0123456789ABCDEF 18446744073709551615 "
+                  "-9223372036854775808 0000000000000000\n") == 0);
+    reset();
+    expect("unknown format stops before a mismatched string",
+           test_printf("%q %s\n", 42u, "ignored") < 0 &&
+           strcmp(g_capture, "%q %s\n") == 0);
+    reset();
+    expect("incomplete conversion terminates safely", test_printf("end%") < 0);
+    stdio_flush();
+    expect("trailing percent is preserved", strcmp(g_capture, "end%") == 0);
+
     /* The 256-byte buffer boundary: a full buffer flushes, the rest waits. */
     reset();
     for (int i = 0; i < 300; i++)

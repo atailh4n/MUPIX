@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -26,6 +26,7 @@
 
 struct sched_task;
 struct process;
+struct object_header;
 
 /* Largest object shm_create() accepts (1 MiB = 256 frames). */
 #define SHM_MAX_SIZE (1024u * 1024u)
@@ -55,14 +56,26 @@ int shm_create(size_t size);
  * A DMA buffer is a shm object flagged DMA: the same contiguous, zeroed
  * physical run, mapped with the same shm_map() machinery, but its
  * physical address may be queried (dma_phys) because the holder is
- * trusted with a device that DMAs.  The object is owned by uid 0 with
- * mode 0 and only root may create one; any other caller gets -EACCES.
- * Once created, the handle is a capability: a non-root process that
- * receives it over IPC can use it (the grant travels with the handle).
+ * trusted with a device that DMAs.  Creating one needs CAP_DEVICE_CLAIM
+ * (Auth-A A7-08); without it the caller gets -EPERM.  The object belongs
+ * to the creating credential.  Once created, the handle is a capability:
+ * a process that receives it over IPC can use it (the grant travels with
+ * the handle).
  *
  * Returns the fd or a negative errno.
  */
 int dma_create(size_t size);
+
+/**
+ * dma_create_for_device - Allocate a device-scoped DMA shm object (internal)
+ *
+ * Like dma_create(), but tags the shm object with (dev_id, dev_gen, owner_gen)
+ * so destruction reports back to device_dma_on_buffer_release() for per-device
+ * quota accounting and IOMMU-less quarantine safety.  Returns 0 with one
+ * reference in *@out_obj (caller installs fd), or a negative errno.
+ */
+int dma_create_for_device(size_t size, uint32_t dev_id, uint32_t dev_gen,
+                          uint32_t owner_gen, struct object_header **out_obj);
 
 /**
  * dma_phys - Physical address of a DMA buffer's first frame (80)
@@ -138,6 +151,28 @@ int shm_map_object(struct object_header *object, uintptr_t vaddr,
 int shm_unmap(uintptr_t vaddr);
 
 struct object_header;
+
+/**
+ * shm_kernel_create - Allocate a shm object without installing a descriptor
+ * @size: bytes, rounded up to a page; 0 or more than SHM_MAX_SIZE fails
+ * @out:  receives a REFERENCED object (release with object_dereference)
+ *
+ * The object is owned by the kernel (uid 0, mode 0600).  Its frames can be
+ * accessed through shm_kernel_addr() and it can be handed to a server with
+ * ipc_kernel_call_cap().  Used by the userfs provider.
+ *
+ * Returns 0 or a negative errno.
+ */
+int shm_kernel_create(size_t size, struct object_header **out);
+
+/**
+ * shm_kernel_addr - Kernel virtual address of a shm object's frames
+ *
+ * The frames are contiguous, so the direct map gives a linear view.  Only
+ * valid while the caller holds a reference to @object.  Returns NULL for a
+ * non-shm object.
+ */
+void *shm_kernel_addr(struct object_header *object);
 
 /**
  * shm_mapping_release - Drop one mapping reference on a shm object

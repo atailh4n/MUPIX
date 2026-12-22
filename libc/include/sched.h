@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -23,7 +23,7 @@
  * WARNING: the child runs on a different stack with the caller's C frame
  * gone.  A C wrapper cannot be used as an ordinary function when @stack is
  * non-zero; a thread launcher must switch stacks in assembly before calling
- * its C entry point (see user/thtest).
+ * its C entry point (see libc/src/thread.c).
  *
  * The flag values are Linux's; only this subset is understood:
  */
@@ -48,6 +48,12 @@
      CLONE_SYSVSEM)
 
 int clone(uint32_t flags, uintptr_t stack, int *ptid, int *ctid, uintptr_t tls);
+
+/* Run fn(arg) on a caller-owned, 16-byte aligned stack top. Keep it alive
+ * until the thread exits. Returning from fn exits just that thread.
+ * Returns a positive TID or a negative value on failure. */
+int mupix_thread_start(void (*fn)(void *), void *arg, uintptr_t stack,
+                       uintptr_t tls, int *ptid, int *ctid, uintptr_t extra);
 
 /* The calling THREAD's id (getpid() is the whole process's id). */
 int gettid(void);

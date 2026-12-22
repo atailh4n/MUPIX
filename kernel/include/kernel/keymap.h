@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -44,5 +44,13 @@
  */
 int input_event_to_bytes(uint16_t type, uint16_t code, uint32_t value,
                          uint8_t out[INPUT_KEY_MAX]);
+
+/*
+ * Emergency kernel console fallback translator with modifier support
+ * (MUPIX_MOD_SHIFT / MUPIX_MOD_CTRL / MUPIX_MOD_CAPS).  Full selectable
+ * keyboard layouts live in userspace (libc/src/keymap.c).
+ */
+int input_event_to_bytes_mod(uint16_t type, uint16_t code, uint32_t value,
+                             uint16_t modifiers, uint8_t out[INPUT_KEY_MAX]);
 
 #endif /* KERNEL_KEYMAP_H */

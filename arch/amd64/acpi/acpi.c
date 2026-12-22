@@ -20,7 +20,7 @@
  * ACPI RSDP directly inside Multiboot2 Tag 15 (v2) or Tag 14 (v1).  We read
  * that first and fall back to EBDA/BIOS scanning only when absent.
  *
- * Tables residing below DIRECT_MAP_LIMIT are accessed through the 64 GiB
+ * Tables fully covered by the active page tables are accessed through the
  * direct map; tables above are mapped via mmio_map().  Full 64-bit XSDT and
  * X_DSDT physical addresses are supported.
  */
@@ -59,44 +59,65 @@ struct acpi_table_entry
     char signature[4];
     uint64_t phys;
     uint32_t length;
+    void *mapped;
 };
 
 static struct acpi_info acpi_info;
 static struct acpi_table_entry acpi_tables[ACPI_MAX_TABLES];
 static uint32_t acpi_table_count;
+static volatile uint32_t *pm_timer_mmio;
+static volatile uint16_t *pm1a_cnt_mmio;
+static volatile uint16_t *pm1b_cnt_mmio;
 
-static const uint8_t *acpi_phys_ptr(uint64_t phys, uint32_t len)
+static const uint8_t *acpi_phys_map(uint64_t phys, uint32_t len, bool *is_mmio)
 {
+    if (is_mmio)
+        *is_mmio = false;
     if (phys == 0 || len == 0 || len > ACPI_MAX_TABLE_LEN)
         return NULL;
     if (len > ~0ULL - phys)
         return NULL;
-    if (phys + len <= DIRECT_MAP_LIMIT)
+    if (phys + len <= paging_direct_map_end())
         return (const uint8_t *)phys_to_virt(phys);
-    return (const uint8_t *)mmio_map((phys_addr_t)phys, len, "acpi");
+    const uint8_t *p = (const uint8_t *)mmio_map((phys_addr_t)phys, len, "acpi");
+    if (p && is_mmio)
+        *is_mmio = true;
+    return p;
+}
+
+static void acpi_phys_unmap(const uint8_t *ptr, uint32_t len, bool is_mmio)
+{
+    if (is_mmio && ptr)
+        mmio_unmap((void *)(uintptr_t)ptr, len);
 }
 
 static bool acpi_validate_table(uint64_t phys, const char sig[4],
                                 struct acpi_sdt_header *out)
 {
-    const uint8_t *hp = acpi_phys_ptr(phys, sizeof(struct acpi_sdt_header));
+    bool hdr_mmio = false;
+    const uint8_t *hp = acpi_phys_map(phys, sizeof(struct acpi_sdt_header),
+                                      &hdr_mmio);
     if (!hp)
         return false;
 
     struct acpi_sdt_header hdr;
     memcpy(&hdr, hp, sizeof(hdr));
+    acpi_phys_unmap(hp, sizeof(struct acpi_sdt_header), hdr_mmio);
+
     if (hdr.length < sizeof(hdr) || hdr.length > ACPI_MAX_TABLE_LEN)
         return false;
     if (sig && memcmp(hdr.signature, sig, 4) != 0)
         return false;
 
-    const uint8_t *tp = acpi_phys_ptr(phys, hdr.length);
+    bool tbl_mmio = false;
+    const uint8_t *tp = acpi_phys_map(phys, hdr.length, &tbl_mmio);
     if (!tp)
         return false;
 
     uint8_t sum = 0;
     for (uint32_t i = 0; i < hdr.length; i++)
         sum = (uint8_t)(sum + tp[i]);
+    acpi_phys_unmap(tp, hdr.length, tbl_mmio);
     if (sum != 0)
         return false;
 
@@ -167,30 +188,82 @@ static void acpi_parse_fadt(uint64_t phys, uint64_t *dsdt_out)
     if (!acpi_validate_table(phys, "FACP", &hdr))
         return;
 
-    const uint8_t *f = acpi_phys_ptr(phys, hdr.length);
+    bool f_mmio = false;
+    const uint8_t *f = acpi_phys_map(phys, hdr.length, &f_mmio);
     if (!f)
         return;
 
     const uint32_t len = hdr.length;
     const uint32_t pm1a = fadt_u32(f, len, 64);
     const uint32_t pm1b = fadt_u32(f, len, 68);
-    if (pm1a <= 0xFFFF)
+    if (pm1a != 0 && pm1a <= 0xFFFF)
         acpi_info.pm1a_cnt = (uint16_t)pm1a;
-    if (pm1b <= 0xFFFF)
+    if (pm1b != 0 && pm1b <= 0xFFFF)
         acpi_info.pm1b_cnt = (uint16_t)pm1b;
     acpi_info.pm1_cnt_len = fadt_u8(f, len, 89);
+
+    /* ACPI 2.0+ X_PM1a_CNT_BLK (offset 232) / X_PM1b_CNT_BLK (offset 244). */
+    if (acpi_info.pm1a_cnt == 0 && !pm1a_cnt_mmio && len >= 244)
+    {
+        const uint8_t space = fadt_u8(f, len, 232);
+        const uint64_t addr = fadt_u64(f, len, 236);
+        if (space == ACPI_GAS_IO && addr != 0 && addr <= 0xFFFF)
+            acpi_info.pm1a_cnt = (uint16_t)addr;
+        else if (space == ACPI_GAS_MEMORY && addr != 0)
+            pm1a_cnt_mmio = (volatile uint16_t *)mmio_map((phys_addr_t)addr, 4,
+                                                          "acpi-pm1a");
+    }
+    if (acpi_info.pm1b_cnt == 0 && !pm1b_cnt_mmio && len >= 256)
+    {
+        const uint8_t space = fadt_u8(f, len, 244);
+        const uint64_t addr = fadt_u64(f, len, 248);
+        if (space == ACPI_GAS_IO && addr != 0 && addr <= 0xFFFF)
+            acpi_info.pm1b_cnt = (uint16_t)addr;
+        else if (space == ACPI_GAS_MEMORY && addr != 0)
+            pm1b_cnt_mmio = (volatile uint16_t *)mmio_map((phys_addr_t)addr, 4,
+                                                          "acpi-pm1b");
+    }
 
     const uint32_t smi = fadt_u32(f, len, 48);
     if (smi <= 0xFFFF)
         acpi_info.smi_cmd = (uint16_t)smi;
     acpi_info.acpi_enable = fadt_u8(f, len, 52);
 
+    const bool pmt_32bit = (fadt_u32(f, len, 112) & (1u << 8)) != 0;
     const uint32_t pmt = fadt_u32(f, len, 76);
     if (pmt != 0 && pmt <= 0xFFFF)
     {
+        acpi_info.pm_timer_space = ACPI_GAS_IO;
         acpi_info.pm_timer_port = (uint16_t)pmt;
+        acpi_info.pm_timer_phys = pmt;
         acpi_info.pm_timer_supported = true;
-        acpi_info.pm_timer_32bit = (fadt_u32(f, len, 112) & (1u << 8)) != 0;
+        acpi_info.pm_timer_32bit = pmt_32bit;
+    }
+    else if (len >= 220)
+    {
+        /* ACPI 2.0+ X_PM_TMR_BLK (12-byte GAS at FADT offset 208). */
+        const uint8_t space = fadt_u8(f, len, 208);
+        const uint64_t addr = fadt_u64(f, len, 212);
+        if (space == ACPI_GAS_IO && addr != 0 && addr <= 0xFFFF)
+        {
+            acpi_info.pm_timer_space = ACPI_GAS_IO;
+            acpi_info.pm_timer_port = (uint16_t)addr;
+            acpi_info.pm_timer_phys = addr;
+            acpi_info.pm_timer_supported = true;
+            acpi_info.pm_timer_32bit = pmt_32bit;
+        }
+        else if (space == ACPI_GAS_MEMORY && addr != 0)
+        {
+            pm_timer_mmio = (volatile uint32_t *)mmio_map((phys_addr_t)addr, 4,
+                                                          "acpi-pmtmr");
+            if (pm_timer_mmio)
+            {
+                acpi_info.pm_timer_space = ACPI_GAS_MEMORY;
+                acpi_info.pm_timer_phys = addr;
+                acpi_info.pm_timer_supported = true;
+                acpi_info.pm_timer_32bit = pmt_32bit;
+            }
+        }
     }
 
     if (len >= 129)
@@ -212,22 +285,28 @@ static void acpi_parse_fadt(uint64_t phys, uint64_t *dsdt_out)
     if (dsdt == 0)
         dsdt = fadt_u32(f, len, 40);
     *dsdt_out = dsdt;
+
+    acpi_phys_unmap(f, hdr.length, f_mmio);
 }
 
 static void acpi_parse_s5(uint64_t dsdt_phys)
 {
     struct acpi_sdt_header hdr;
-    const uint8_t *hp = acpi_phys_ptr(dsdt_phys, sizeof(hdr));
+    bool hp_mmio = false;
+    const uint8_t *hp = acpi_phys_map(dsdt_phys, sizeof(hdr), &hp_mmio);
     if (!hp)
         return;
 
     memcpy(&hdr, hp, sizeof(hdr));
+    acpi_phys_unmap(hp, sizeof(hdr), hp_mmio);
+
     if (hdr.length < sizeof(hdr) || hdr.length > ACPI_MAX_TABLE_LEN)
         return;
     if (memcmp(hdr.signature, "DSDT", 4) != 0)
         return;
 
-    const uint8_t *tp = acpi_phys_ptr(dsdt_phys, hdr.length);
+    bool tp_mmio = false;
+    const uint8_t *tp = acpi_phys_map(dsdt_phys, hdr.length, &tp_mmio);
     if (!tp)
         return;
 
@@ -238,6 +317,7 @@ static void acpi_parse_s5(uint64_t dsdt_phys)
         acpi_info.s5_slp_typa = a;
         acpi_info.s5_slp_typb = b;
     }
+    acpi_phys_unmap(tp, hdr.length, tp_mmio);
 }
 
 int acpi_init(const mb2_parsed_t *mb2)
@@ -297,7 +377,8 @@ int acpi_init(const mb2_parsed_t *mb2)
         struct acpi_sdt_header hdr;
         if (acpi_validate_table(root, root_name, &hdr))
         {
-            const uint8_t *tp = acpi_phys_ptr(root, hdr.length);
+            bool root_mmio = false;
+            const uint8_t *tp = acpi_phys_map(root, hdr.length, &root_mmio);
             if (tp)
             {
                 uint32_t count = (hdr.length - sizeof(hdr)) / entry_size;
@@ -328,8 +409,10 @@ int acpi_init(const mb2_parsed_t *mb2)
                     memcpy(slot->signature, th.signature, 4);
                     slot->phys = phys;
                     slot->length = th.length;
+                    slot->mapped = NULL;
                     acpi_table_count++;
                 }
+                acpi_phys_unmap(tp, hdr.length, root_mmio);
             }
         }
     }
@@ -370,7 +453,11 @@ uint32_t acpi_pm_timer_read(void)
 {
     if (!acpi_info.pm_timer_supported)
         return 0;
-    const uint32_t v = inl(acpi_info.pm_timer_port);
+    uint32_t v = 0;
+    if (acpi_info.pm_timer_space == ACPI_GAS_MEMORY && pm_timer_mmio)
+        v = *pm_timer_mmio;
+    else
+        v = inl(acpi_info.pm_timer_port);
     return acpi_info.pm_timer_32bit ? v : (v & 0xFFFFFFu);
 }
 
@@ -380,26 +467,34 @@ void *acpi_find_table(const char signature[4])
     {
         if (memcmp(acpi_tables[i].signature, signature, 4) != 0)
             continue;
+        if (acpi_tables[i].mapped)
+            return acpi_tables[i].mapped;
         struct acpi_sdt_header hdr;
         if (!acpi_validate_table(acpi_tables[i].phys, signature, &hdr))
             return NULL;
-        return (void *)acpi_phys_ptr(acpi_tables[i].phys, hdr.length);
+        bool is_mmio = false;
+        const uint8_t *p = acpi_phys_map(acpi_tables[i].phys, hdr.length,
+                                         &is_mmio);
+        acpi_tables[i].mapped = (void *)(uintptr_t)p;
+        return acpi_tables[i].mapped;
     }
     return NULL;
 }
 
 static void acpi_enable_if_needed(void)
 {
-    if (acpi_info.pm1a_cnt == 0)
+    if (acpi_info.pm1a_cnt == 0 && !pm1a_cnt_mmio)
         return;
-    if (inw(acpi_info.pm1a_cnt) & 0x0001)
+    const uint16_t cur = pm1a_cnt_mmio ? *pm1a_cnt_mmio : inw(acpi_info.pm1a_cnt);
+    if (cur & 0x0001u)
         return;
     if (acpi_info.smi_cmd == 0 || acpi_info.acpi_enable == 0)
         return;
     outb(acpi_info.smi_cmd, acpi_info.acpi_enable);
     for (uint32_t i = 0; i < 1000000; i++)
     {
-        if (inw(acpi_info.pm1a_cnt) & 0x0001)
+        const uint16_t st = pm1a_cnt_mmio ? *pm1a_cnt_mmio : inw(acpi_info.pm1a_cnt);
+        if (st & 0x0001u)
             break;
     }
 }
@@ -407,7 +502,8 @@ static void acpi_enable_if_needed(void)
 void acpi_shutdown(void)
 {
     const struct acpi_info *info = &acpi_info;
-    if (!info->present || !info->s5_supported || info->pm1a_cnt == 0)
+    if (!info->present || !info->s5_supported ||
+        (info->pm1a_cnt == 0 && !pm1a_cnt_mmio))
     {
         console_puts("[--] acpi: shutdown not supported\n");
         return;
@@ -416,9 +512,15 @@ void acpi_shutdown(void)
     acpi_enable_if_needed();
 
     const uint16_t slp_en = 1u << 13;
-    outw(info->pm1a_cnt,
-         (uint16_t)(((uint16_t)info->s5_slp_typa << 10) | slp_en));
-    if (info->pm1b_cnt != 0)
+    const uint16_t val_a = (uint16_t)(((uint16_t)info->s5_slp_typa << 10) | slp_en);
+    if (pm1a_cnt_mmio)
+        *pm1a_cnt_mmio = val_a;
+    else
+        outw(info->pm1a_cnt, val_a);
+
+    if (pm1b_cnt_mmio)
+        *pm1b_cnt_mmio = (uint16_t)(((uint16_t)info->s5_slp_typb << 10) | slp_en);
+    else if (info->pm1b_cnt != 0)
         outw(info->pm1b_cnt,
              (uint16_t)(((uint16_t)info->s5_slp_typb << 10) | slp_en));
 

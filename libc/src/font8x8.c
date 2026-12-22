@@ -12,9 +12,8 @@
  *
  * The table is shared: the kernel's framebuffer text console
  * (kernel/drivers/fb.c) and the user-space display server both draw with
- * it, so this file is linked into the kernel and into the user libc.  A
- * non-printable code point renders as blank.  The declaration and licence
- * note are in libc/include/font8x8.h.
+ * it. Each target compiles its own copy with its own font8x8.h.
+ * A non-printable code point renders as blank.
  */
 
 const uint8_t fb_font8x8[128][8] = {

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -23,12 +23,10 @@
  */
 
 #include <kernel/errno.h>
-#include <kernel/fat32.h>
 #include <kernel/object.h>
 #include <kernel/vfs.h>
 
 int errno_from_vfs(int vfs_status);
-int errno_from_fat32(int fat32_status);
 int errno_from_object(int object_status);
 
 /*

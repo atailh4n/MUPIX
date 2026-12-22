@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -6,6 +6,8 @@
 #define ARCH_SPINLOCK_H
 
 #include <stdint.h>
+
+#include <kernel/lockdep.h>
 
 /**
  * SMP spinlocks (i386)
@@ -62,7 +64,10 @@ static inline void spin_lock(spinlock_t *lock)
                          :
                          : "memory", "cc");
         if (!busy)
+        {
+            lockdep_acquire(lock);
             return;
+        }
 
         /* Contended: read-only spin until the cache line looks free. */
         while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED))
@@ -73,6 +78,7 @@ static inline void spin_lock(spinlock_t *lock)
 /** spin_unlock - Release @lock. */
 static inline void spin_unlock(spinlock_t *lock)
 {
+    lockdep_release(lock);
     __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
 }
 

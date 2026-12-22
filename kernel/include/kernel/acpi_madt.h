@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -18,8 +18,8 @@
  *
  * The kernel hands in the whole table (SDT header included) obtained from
  * acpi_find_table("APIC").  Only the fields the APIC bring-up needs are
- * decoded: local APIC address/flags, enabled processors, I/O APICs and
- * interrupt source overrides for the 16 ISA IRQs.
+ * decoded: local APIC address/flags, enabled processors, local NMI inputs,
+ * I/O APICs and interrupt source overrides for the 16 ISA IRQs.
  */
 
 #define MADT_MAX_CPUS      32
@@ -30,7 +30,10 @@
 #define MADT_TYPE_LAPIC       0
 #define MADT_TYPE_IOAPIC      1
 #define MADT_TYPE_ISO         2
+#define MADT_TYPE_LAPIC_NMI   4
 #define MADT_TYPE_LAPIC_OVR   5
+#define MADT_TYPE_X2APIC      9
+#define MADT_TYPE_X2APIC_NMI  10
 
 /* MADT flags bit 0: PC-AT dual 8259 compatible. */
 #define MADT_FLAG_PCAT_COMPAT 0x1
@@ -57,9 +60,16 @@ struct madt_ioapic
     uint32_t gsi_base;
 };
 
+struct madt_lint
+{
+    bool nmi;
+    bool active_low;
+    bool level;
+};
+
 struct madt_info
 {
-    uint32_t local_apic_address;
+    uint64_t local_apic_address;
     uint32_t flags;
     bool pcat_compat;
 
@@ -67,6 +77,7 @@ struct madt_info
     uint32_t cpu_count;
     uint32_t cpu_stored;
     uint32_t cpu_apic_ids[MADT_MAX_CPUS];
+    struct madt_lint cpu_lint[MADT_MAX_CPUS][2];
 
     /* I/O APICs; the array is capped, the count is not. */
     uint32_t ioapic_count;

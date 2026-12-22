@@ -10,7 +10,8 @@
 #include <arch/virtio.h>
 #include <kernel/console.h>
 #include <kernel/fdt.h>
-#include <kernel/keymap.h>
+#include <kernel/device.h>
+#include <kernel/input.h>
 #include <kernel/pmm.h>
 
 #include <stdbool.h>
@@ -18,23 +19,12 @@
 #include <string.h>
 
 /*
- * virtio-input keyboard over virtio-mmio.
+ * virtio-input keyboard/pointer over virtio-mmio (MUPIX 0.7-G).
  *
- * The event queue (queue 0) is a normal split virtqueue where every buffer
- * is device-writable: the driver pre-posts INPUT_BUFS single-descriptor
- * buffers, the device fills them with one or more struct
- * virtio_input_event, and the used ring names the buffer and the byte
- * count.  The driver translates each event to console bytes, pushes them
- * into a byte ring, and re-posts the same descriptor.
- *
- * Polling only: the PLIC is not wired for input interrupts, so the console
- * read path (which already yields while idle) drives the drain.  Every
- * loop is bounded by the number of posted buffers, so a wedged device can
- * never hang the kernel.
- *
- * The byte ring is what makes arrow keys work: one key press produces
- * ESC [ A/B/C/D, and the shell's line editor reads those bytes one at a
- * time from the same blocking read.
+ * Pre-posts INPUT_BUFS device-writable event buffers to queue 0, drains
+ * completed struct virtio_input_event entries on poll, and feeds them directly
+ * into the unified kernel input pipeline (input_push_event) so virtio-input
+ * and x86 PS/2 produce identical canonical mupix_input_event_t events.
  */
 
 /* Event buffers pre-posted to the device (one descriptor each). */
@@ -45,10 +35,6 @@
 #define INPUT_EVENT_BYTES 8u
 #define INPUT_BUF_BYTES (INPUT_EVENTS_PER_BUF * INPUT_EVENT_BYTES)
 
-/* Translated-byte ring: a burst of typed keys plus their escape
- * sequences fits comfortably. */
-#define INPUT_RING 64u
-
 typedef struct virtio_input_dev
 {
     virtio_mmio_t vdev;
@@ -58,55 +44,10 @@ typedef struct virtio_input_dev
     uint8_t *bufs;           /* direct-map alias of bufs_pa */
     uint16_t bufs_count;
 
-    uint8_t ring[INPUT_RING];
-    uint16_t ring_head;
-    uint16_t ring_tail;
-
     spinlock_t lock;
 } virtio_input_dev_t;
 
 static virtio_input_dev_t vinput;
-
-/* ------------------------------------------------------------------ */
-/* Byte ring (caller holds vinput.lock)                                 */
-/* ------------------------------------------------------------------ */
-
-static uint16_t ring_used(const virtio_input_dev_t *dev)
-{
-    return (uint16_t)((dev->ring_head + INPUT_RING - dev->ring_tail) %
-                      INPUT_RING);
-}
-
-static uint16_t ring_free(const virtio_input_dev_t *dev)
-{
-    /* One slot stays empty to tell full from empty. */
-    return (uint16_t)(INPUT_RING - 1 - ring_used(dev));
-}
-
-/* Push @len bytes, or nothing at all: a partially stored escape sequence
- * would confuse the line editor more than a dropped key. */
-static void ring_push(virtio_input_dev_t *dev, const uint8_t *bytes,
-                      uint16_t len)
-{
-    if (ring_free(dev) < len)
-        return;
-    for (uint16_t i = 0; i < len; i++)
-    {
-        dev->ring[dev->ring_head] = bytes[i];
-        dev->ring_head = (uint16_t)((dev->ring_head + 1) % INPUT_RING);
-    }
-}
-
-static int ring_pop(virtio_input_dev_t *dev)
-{
-    int c;
-
-    if (dev->ring_head == dev->ring_tail)
-        return -1;
-    c = dev->ring[dev->ring_tail];
-    dev->ring_tail = (uint16_t)((dev->ring_tail + 1) % INPUT_RING);
-    return c;
-}
 
 /* ------------------------------------------------------------------ */
 /* Event queue                                                         */
@@ -119,14 +60,16 @@ static void post_buf(virtio_input_dev_t *dev, uint16_t head)
 }
 
 /*
- * Drain completed buffers, translate their events and re-post them.
- * Bounded: each iteration consumes one used entry, and re-posting can at
- * worst double the work the device had queued.
+ * Drain completed buffers into @staged (caller holds vinput.lock) and re-post
+ * descriptors.  Returns number of staged raw events to push outside the lock.
  */
-static void input_drain(virtio_input_dev_t *dev)
+static uint32_t input_drain_locked(virtio_input_dev_t *dev,
+                                   virtio_input_event_t *staged,
+                                   uint32_t staged_cap)
 {
     uint32_t id, len;
     uint32_t budget = dev->bufs_count * 2;
+    uint32_t out_n = 0;
     bool posted = false;
 
     while (budget-- > 0 &&
@@ -141,15 +84,8 @@ static void input_drain(virtio_input_dev_t *dev)
             if (count > INPUT_EVENTS_PER_BUF)
                 count = INPUT_EVENTS_PER_BUF;
 
-            for (uint32_t i = 0; i < count; i++)
-            {
-                uint8_t bytes[INPUT_KEY_MAX];
-                int n = input_event_to_bytes(events[i].type, events[i].code,
-                                             events[i].value, bytes);
-
-                if (n > 0)
-                    ring_push(dev, bytes, (uint16_t)n);
-            }
+            for (uint32_t i = 0; i < count && out_n < staged_cap; i++)
+                staged[out_n++] = events[i];
 
             post_buf(dev, (uint16_t)id);
             posted = true;
@@ -159,6 +95,25 @@ static void input_drain(virtio_input_dev_t *dev)
     if (posted)
         virtio_mmio_notify_queue(&dev->vdev, 0);
     virtio_mmio_ack_interrupt(&dev->vdev);
+    return out_n;
+}
+
+static void virtio_input_poll(void)
+{
+    virtio_input_event_t staged[32];
+    uint32_t flags;
+    uint32_t n;
+
+    if (!vinput.ready)
+        return;
+
+    spin_lock_irqsave(&vinput.lock, &flags);
+    n = input_drain_locked(&vinput, staged, 32u);
+    spin_unlock_irqrestore(&vinput.lock, flags);
+
+    for (uint32_t i = 0; i < n; i++)
+        input_push_event(MUPIX_INPUT_DEV_VIRTIO, staged[i].type,
+                         staged[i].code, (int32_t)staged[i].value);
 }
 
 /* ------------------------------------------------------------------ */
@@ -190,11 +145,23 @@ static int input_find_mmio(virtio_mmio_t *out)
         {
             virtio_mmio_t probe;
 
-            if (virtio_mmio_probe(&probe, fdt_read_cells(reg, i, addr_cells)) !=
-                VIRTIO_MMIO_OK)
+            const uint64_t base = fdt_read_cells(reg, i, addr_cells);
+            if (virtio_mmio_probe(&probe, base) != VIRTIO_MMIO_OK)
                 continue;
             if (probe.device_id != VIRTIO_ID_INPUT)
                 continue;
+            const device_desc_t desc = {
+                .name = "virtio-input",
+                .kind = DEVICE_KIND_INPUT,
+                .bus_type = DEVICE_BUS_VIRTIO_MMIO,
+                .vendor_id = 0x1AF4u,
+                .device_id = VIRTIO_ID_INPUT,
+                .bus_addr = base,
+                .mmio_base = base,
+                .mmio_size = fdt_read_cells(reg, i + addr_cells, size_cells),
+            };
+            if (device_register_kernel(&desc) < 0)
+                return -1;
             *out = probe;
             return 0;
         }
@@ -309,21 +276,15 @@ int virtio_input_init(void)
         console_puts("[--] input: virtio input setup failed\n");
         return 0;
     }
+    input_register_poll(virtio_input_poll);
     return 1;
 }
 
 int virtio_input_getc(void)
 {
-    uint32_t flags;
-    int c;
-
     if (!vinput.ready)
         return -1;
 
-    spin_lock_irqsave(&vinput.lock, &flags);
-    input_drain(&vinput);
-    c = ring_pop(&vinput);
-    spin_unlock_irqrestore(&vinput.lock, flags);
-
-    return c;
+    const char c = input_console_getc();
+    return c ? (int)(unsigned char)c : -1;
 }

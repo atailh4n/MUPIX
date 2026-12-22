@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
+#
+# /etc/mupix/services.policy - per-service boot credential (Auth-A A10).
+#
+# One service per line:
+#   service=<profile name> path=<exec path> uid=<n> gid=<n> groups=<n,n>
+#   caps=<NAME,NAME> inherit=<NAME,NAME> endpoint_mode=<octal>
+#
+# Capability names are the CAP_ names without the prefix; "none" is the
+# empty set.  `caps` is the token's permitted AND effective set; `inherit`
+# is what survives the exec transition (P' = P n I), so a capability that
+# the service must use after exec appears in both.  A missing `inherit`
+# defaults to `caps`.  Services without an entry get a fail-closed token
+# with no capabilities (never init's set).
+#
+# Identity table (the source of truth is libc/include/mupix_ids.h):
+#
+#   service      binary        uid  gid  groups
+#   init         (PID 1)         0    -   -        keeps its policy caps
+#   shell        /shell        100  200   -
+#   logd         /logd         101  201   -
+#   console      /consrv       102  202   input,tty
+#   block        /blksrv       103  203   disk,tty
+#   fs           /fssrv        104  204   -
+#   net          /netsrv       105  205   net
+#   proc         /procsrv      106  206   -
+#   drvmgr       /drvmgr      107  207   disk,net,input,tty,display,audio,usb
+#   display      /dispsrv      108  208   display,tty
+#   term         /term         109  209   display,tty
+#   driver       /drv_*        110  210   -
+#   policytest   /policytest   111  211   -
+#
+# Class group names: disk=100 net=101 input=102 tty=103 display=104
+# audio=105 usb=106.  Service private groups are 200..211 (svc-<name>).
+#
+# drvmgr is the one service that legitimately reaches every device class:
+# it claims a device and hands the claimed capability to the driver.  A
+# driver never opens a class node itself.
+#
+# POLICY FILE PROTECTION: this file and devices.policy are root-owned and
+# must have no write bit (0444).  init verifies ownership and mode at boot
+# and refuses to apply a policy that fails the check, logging FATAL: a
+# writable policy on a writable root would let a capless service rewrite
+# its own identity for the next boot.
+
+# The interactive shell is the administrator session: the in-tree test
+# binaries (credtest, captest, dmesgtest, ...) run from it and exercise
+# every Auth-A capability, so it explicitly holds them all.
+service=shell path=/shell uid=100 gid=200 groups= caps=DAC_OVERRIDE,DAC_READ_SEARCH,FOWNER,CHOWN,SETUID,SETGID,CRED_ISSUE,DEVICE_CLAIM,IPC_OWNER,MOUNT,KILL,SYSLOG,SYSTEM_SHUTDOWN,SERVICE_CONTROL,DRIVER_CONTROL inherit=DAC_OVERRIDE,DAC_READ_SEARCH,FOWNER,CHOWN,SETUID,SETGID,CRED_ISSUE,DEVICE_CLAIM,IPC_OWNER,MOUNT,KILL,SYSLOG,SYSTEM_SHUTDOWN,SERVICE_CONTROL,DRIVER_CONTROL endpoint_mode=0600
+
+# Log server: drains the kernel ring (CAP_SYSLOG), serves log clients and
+# writes the storage directory.  Its uid owns the writable data volume
+# (fssrv --uid logd) so /var/log needs no DAC bypass.
+service=logd path=/logd uid=101 gid=201 groups= caps=SYSLOG inherit=SYSLOG endpoint_mode=0600
+
+# Console server: generates terminal signals for the foreground group.
+service=console path=/consrv uid=102 gid=202 groups=input,tty caps=KILL inherit=KILL endpoint_mode=0600
+
+# Block server: claims the block device directly in the default profile.
+service=block path=/blksrv uid=103 gid=203 groups=disk,tty caps=DEVICE_CLAIM inherit=DEVICE_CLAIM endpoint_mode=0600
+
+# Filesystem server: no capabilities of its own; it needs only the
+# block endpoint handle (W) and authorizes clients with peer creds.
+service=fs path=/fssrv uid=104 gid=204 groups= caps=none inherit=none endpoint_mode=0600
+
+# Network server: claims the NIC directly in the default profile.
+service=net path=/netsrv uid=105 gid=205 groups=net caps=DEVICE_CLAIM inherit=DEVICE_CLAIM endpoint_mode=0600
+
+# Process server: kills/stops processes on behalf of clients.
+service=proc path=/procsrv uid=106 gid=206 groups= caps=KILL inherit=KILL endpoint_mode=0600
+
+# Driver manager: claims devices and drives the driver lifecycle.  It is
+# the only service in every device class group because it hands claimed
+# capabilities to the driver instances.
+service=drvmgr path=/drvmgr uid=107 gid=207 groups=disk,net,input,tty,display,audio,usb caps=DEVICE_CLAIM,DRIVER_CONTROL inherit=DEVICE_CLAIM,DRIVER_CONTROL endpoint_mode=0600
+
+# Display server and display terminal: terminal signal generation.
+service=display path=/dispsrv uid=108 gid=208 groups=display,tty caps=KILL inherit=KILL endpoint_mode=0600
+service=term path=/term uid=109 gid=209 groups=display,tty caps=KILL inherit=KILL endpoint_mode=0600
+
+# Driver instances: device resources arrive as claimed handles, so the
+# credential itself needs nothing.
+service=driver path=/drv_driver uid=110 gid=210 groups= caps=none inherit=none endpoint_mode=0600
+
+# Control clients (plan 0.10-03 §3.9, least authority): each tool carries
+# only the capability of the operations it performs.  powerctl carries none:
+# CAP_SYSTEM_SHUTDOWN lives in init, the shutdown coordinator, and powerctl
+# only sends it a request.
+service=svcctl path=/svcctl uid=112 gid=212 groups= caps=SERVICE_CONTROL inherit=SERVICE_CONTROL endpoint_mode=0600
+service=drvctl path=/drvctl uid=113 gid=213 groups= caps=DRIVER_CONTROL inherit=DRIVER_CONTROL endpoint_mode=0600
+service=powerctl path=/powerctl uid=114 gid=214 groups= caps=none inherit=none endpoint_mode=0600
+
+# Boot-time policy self-test (test images only): exactly one capability.
+service=policytest path=/policytest uid=111 gid=211 groups= caps=SYSLOG inherit=SYSLOG endpoint_mode=0600

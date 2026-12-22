@@ -2,16 +2,21 @@
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
+#include <errno.h>
+#include <net.h>
+#include <net_ipc.h>
+#include <netclient.h>
 #include <stdint.h>
-#include <stdlib.h>
-
-#include "net.h"
 
 /*
- * Userland helpers and the wrappers for the temporary network syscalls
- * (70 net_resolve, 71 net_ping).  The raw syscall wrapper applies the
- * usual errno translation, so these return -1 with errno set on failure.
+ * Userland network convenience wrappers (MUPIX 0.9-D).
+ *
+ * All networking operations go exclusively through the ring-3 network server
+ * (/services/net over IPC v2 via netclient.c).  No kernel network syscalls
+ * remain.
  */
+
+static int g_tcp_sock = -1;
 
 int net_aton(const char *s, uint32_t *ip_out)
 {
@@ -81,33 +86,106 @@ const char *net_ntoa(uint32_t ip, char *buf)
 
 int net_resolve(const char *name, uint32_t *ip_out)
 {
-    return (int)syscall(70, (uintptr_t)name, (uintptr_t)ip_out, 0);
+    return netsrv_resolve(name, ip_out);
 }
 
 int net_ping(uint32_t ip, uint32_t seq, uint32_t *rtt_ns_out)
 {
-    return (int)syscall(71, (uintptr_t)ip, (uintptr_t)seq,
-                        (uintptr_t)rtt_ns_out);
+    return netsrv_ping(ip, (uint16_t)seq, rtt_ns_out);
 }
 
-/* Experimental TCP client (syscalls 72..75), see libc/include/net.h. */
 int net_connect(uint32_t ip, uint32_t port)
 {
-    return (int)syscall(72, (uintptr_t)ip, (uintptr_t)port, 0);
+    if (port == 0 || port > 65535u)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (g_tcp_sock > 0)
+    {
+        (void)netsrv_close(g_tcp_sock);
+        g_tcp_sock = -1;
+    }
+
+    const int fd = netsrv_socket(NET_AF_INET, NET_SOCK_STREAM);
+    if (fd < 0)
+        return -1;
+
+    if (netsrv_connect(fd, ip, (uint16_t)port) < 0)
+    {
+        const int err = errno;
+        (void)netsrv_close(fd);
+        errno = err;
+        return -1;
+    }
+
+    g_tcp_sock = fd;
+    return 0;
 }
 
 int net_send(const void *buf, uint32_t len)
 {
-    return (int)syscall(73, (uintptr_t)buf, (uintptr_t)len, 0);
+    if (g_tcp_sock <= 0)
+    {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (!buf && len > 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+
+    const uint8_t *p = (const uint8_t *)buf;
+    uint32_t sent = 0;
+
+    while (sent < len)
+    {
+        uint32_t chunk = len - sent;
+        if (chunk > NET_IPC_MAX_DATA)
+            chunk = NET_IPC_MAX_DATA;
+        const int n = netsrv_send(g_tcp_sock, p + sent, chunk);
+        if (n < 0)
+        {
+            if (errno == EPIPE || errno == ENODEV || errno == EBADF)
+                g_tcp_sock = -1;
+            return sent > 0 ? (int)sent : -1;
+        }
+        if (n == 0)
+            break;
+        sent += (uint32_t)n;
+    }
+    return (int)sent;
 }
 
 int net_recv(void *buf, uint32_t max, uint32_t timeout_ticks)
 {
-    return (int)syscall(74, (uintptr_t)buf, (uintptr_t)max,
-                        (uintptr_t)timeout_ticks);
+    if (g_tcp_sock <= 0)
+    {
+        errno = ENOTCONN;
+        return -1;
+    }
+    if (!buf && max > 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    if (max > NET_IPC_MAX_DATA)
+        max = NET_IPC_MAX_DATA;
+
+    const int n = netsrv_recv_timeout(g_tcp_sock, buf, max, timeout_ticks);
+    if (n < 0 && (errno == EPIPE || errno == ENODEV || errno == EBADF))
+        g_tcp_sock = -1;
+    return n;
 }
 
 int net_disconnect(void)
 {
-    return (int)syscall(75, 0, 0, 0);
+    if (g_tcp_sock > 0)
+    {
+        const int fd = g_tcp_sock;
+        g_tcp_sock = -1;
+        (void)netsrv_close(fd);
+    }
+    return 0;
 }

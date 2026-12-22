@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -11,7 +11,7 @@
 /* Some definitions here */
 #define PMM_FRAME_SIZE     4096
 #define PMM_POOL_SIZE      64
-#define PMM_MAX_REGIONS    32
+#define PMM_MAX_REGIONS    128
 /*
  * Maximum number of bootloader-owned ranges reported by the Multiboot
  * layer (MBI, cmdline, mmap array, module descriptors + cmdlines,
@@ -19,8 +19,8 @@
  * modules, which is far beyond what the initrd needs.
  */
 #define PMM_MAX_RESERVED   64
-/* Covers the whole direct-map window (1 bit per 4 KiB frame). */
-#define PMM_BOOTSTRAP_SIZE 1024*32
+/* Initial bitmap spans 1 GiB. Larger maps get dedicated frames at boot. */
+#define PMM_BOOTSTRAP_SIZE (32u * 1024u)
 
 /**
  * pmm_region_t - Defines a range of usable physical memory
@@ -61,7 +61,7 @@ typedef struct pmm_stats {
     size_t total_frames;
     size_t used_frames;
     size_t free_frames;
-    /* Usable RAM above the direct-map window that is not managed. */
+    /* Address span above the managed limit, including any holes. */
     phys_addr_t unmanaged_bytes;
 } pmm_stats_t;
 

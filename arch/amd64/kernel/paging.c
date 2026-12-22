@@ -16,6 +16,11 @@
 #define PAGE_SIZE 4096ULL
 #define PAGE_2M   (2ULL * 1024ULL * 1024ULL)
 
+/* A non-present PROT_NONE leaf still owns a frame. Check OCCUPIED for
+ * lifetime operations and PRESENT only for actual memory access. */
+#define PTE_PROT_NONE (1ULL << 9)
+#define PTE_OCCUPIED (PTE_PRESENT | PTE_PROT_NONE)
+
 #define PML4_IDX(va) (((va) >> 39) & 0x1FFULL)
 #define PDPT_IDX(va) (((va) >> 30) & 0x1FFULL)
 #define PD_IDX(va)   (((va) >> 21) & 0x1FFULL)
@@ -24,10 +29,17 @@
 static phys_addr_t kernel_pml4_phys;
 static phys_addr_t boot_pml4_phys;
 static bool nx_enabled = true;
+static uint64_t direct_map_end;
 
-/* SMP TLB shootdown state. */
-static spinlock_t tlb_shootdown_lock = SPINLOCK_INIT;
-static volatile uint32_t tlb_shootdown_pending;
+/* Each CPU acknowledges a generation only after a full local flush.
+ * A later generation includes all prior PTE stores. No sender lock. */
+static uint64_t tlb_generation;
+static uint64_t tlb_seen[MAX_CPUS];
+
+uint64_t paging_direct_map_end(void)
+{
+    return direct_map_end;
+}
 
 void paging_enable_nx(bool supported)
 {
@@ -61,43 +73,48 @@ static inline void invlpg(uint64_t va)
     __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
 }
 
+/* Called with local interrupts disabled, including from the IPI gate. */
 void paging_tlb_ipi_handler(void)
 {
+    uint64_t generation = __atomic_load_n(&tlb_generation, __ATOMIC_ACQUIRE);
     write_cr3(read_cr3());
-    __atomic_sub_fetch(&tlb_shootdown_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&tlb_seen[this_cpu()->index], generation, __ATOMIC_RELEASE);
 }
 
 void paging_tlb_shootdown(void)
 {
-    write_cr3(read_cr3());
-
     if (!apic_enabled() || cpu_count() <= 1)
+    {
+        write_cr3(read_cr3());
         return;
+    }
 
-    uint32_t others = 0;
-    const uint32_t self_idx = this_cpu()->index;
+    const uint32_t irq = irq_disable_save();
+    const uint32_t self = this_cpu()->index;
+    const uint64_t target = __atomic_add_fetch(&tlb_generation, 1, __ATOMIC_ACQ_REL);
+    paging_tlb_ipi_handler();
+    if (lapic_send_ipi_all_others(LAPIC_TLB_IPI_VECTOR) != 0)
+        panic("TLB: failed to send shootdown IPI");
+
     for (uint32_t i = 0; i < cpu_count(); i++)
     {
-        if (i != self_idx && cpus[i].online)
-            others++;
-    }
-    if (others == 0)
-        return;
+        if (i == self || !__atomic_load_n(&cpus[i].online, __ATOMIC_ACQUIRE))
+            continue;
 
-    uint32_t irq;
-    spin_lock_irqsave(&tlb_shootdown_lock, &irq);
-    __atomic_store_n(&tlb_shootdown_pending, others, __ATOMIC_RELEASE);
-    if (lapic_send_ipi_all_others(LAPIC_TLB_IPI_VECTOR) == 0)
-    {
-        for (uint32_t spins = 0; spins < 5000000u; spins++)
+        for (uint32_t spins = 0;
+             __atomic_load_n(&tlb_seen[i], __ATOMIC_ACQUIRE) < target; spins++)
         {
-            if (__atomic_load_n(&tlb_shootdown_pending, __ATOMIC_ACQUIRE) == 0)
-                break;
+            /* Simultaneous senders cannot take IPIs while IRQs are off.
+             * Service their requests here even if the hardware coalesces IPIs. */
+            if (__atomic_load_n(&tlb_generation, __ATOMIC_ACQUIRE) !=
+                __atomic_load_n(&tlb_seen[self], __ATOMIC_RELAXED))
+                paging_tlb_ipi_handler();
+            if (spins == 50000000u)
+                panic("TLB: missing shootdown acknowledgement");
             cpu_relax();
         }
     }
-    __atomic_store_n(&tlb_shootdown_pending, 0, __ATOMIC_RELEASE);
-    spin_unlock_irqrestore(&tlb_shootdown_lock, irq);
+    irq_restore(irq);
 }
 
 static uint64_t *alloc_zero_table(phys_addr_t *phys_out)
@@ -105,6 +122,8 @@ static uint64_t *alloc_zero_table(phys_addr_t *phys_out)
     phys_addr_t p = pmm_alloc();
     if (!p)
         return NULL;
+    if (!direct_map_end && p >= BOOT_DIRECT_MAP_LIMIT)
+        panic("paging_init: page table outside boot direct map");
     uint64_t *v = (uint64_t *)phys_to_virt(p);
     memset(v, 0, PAGE_SIZE);
     *phys_out = p;
@@ -185,7 +204,7 @@ void paging_init(const boot_memmap_t *memmap)
 {
     boot_pml4_phys = (phys_addr_t)(read_cr3() & PTE_ADDR_MASK);
 
-    uint64_t max_phys = 0x100000000ULL; /* map at least 4 GiB in direct map */
+    uint64_t max_phys = BOOT_DIRECT_MAP_LIMIT;
     if (memmap)
     {
         for (size_t i = 0; i < memmap->region_count; i++)
@@ -200,7 +219,7 @@ void paging_init(const boot_memmap_t *memmap)
     max_phys = (max_phys + PAGE_2M - 1) & ~(PAGE_2M - 1);
 
     uint64_t *pml4 = alloc_zero_table(&kernel_pml4_phys);
-    if (!pml4 || kernel_pml4_phys >= 0x100000000ULL)
+    if (!pml4)
         panic("paging_init: failed to allocate low kernel PML4");
 
     /* 1. Direct map [0, max_phys) at DIRECT_MAP_BASE (PML4[272]) using 2 MiB pages. */
@@ -271,6 +290,7 @@ void paging_init(const boot_memmap_t *memmap)
     cpus[0].page_dir = pml4;
     cpus[0].page_dir_phys = kernel_pml4_phys;
     write_cr3(kernel_pml4_phys);
+    direct_map_end = max_phys;
 }
 
 uint64_t *paging_current_dir(void)
@@ -321,6 +341,8 @@ phys_addr_t paging_create_user_dir(void)
 
 static uint64_t user_flags_to_pte(uint64_t flags)
 {
+    if (!(flags & (PAGING_PAGE_R | PAGING_PAGE_W | PAGING_PAGE_X)))
+        return PTE_PROT_NONE;
     uint64_t pte = PTE_PRESENT | PTE_USER;
     if (flags & PAGING_PAGE_W)
         pte |= PTE_RW;
@@ -352,7 +374,7 @@ int map_user_page(uint64_t vaddr, uint64_t paddr, uint64_t flags)
     if (!pt)
         return -1;
 
-    if (pt[PT_IDX(vaddr)] & PTE_PRESENT)
+    if (pt[PT_IDX(vaddr)] & PTE_OCCUPIED)
         return -1;
 
     pt[PT_IDX(vaddr)] = (paddr & PTE_ADDR_MASK) | user_flags_to_pte(flags);
@@ -409,7 +431,7 @@ void paging_destroy_dir(phys_addr_t dir_phys)
 
                 for (uint64_t i1 = 0; i1 < 512; i1++)
                 {
-                    if (pt[i1] & PTE_PRESENT)
+                    if (pt[i1] & PTE_OCCUPIED)
                         pmm_free(pt[i1] & PTE_ADDR_MASK);
                 }
                 pmm_free(pt_pa);
@@ -457,28 +479,17 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas)
                 for (uint64_t i1 = 0; i1 < 512; i1++)
                 {
                     const uint64_t pte = src_pt[i1];
-                    if (!(pte & PTE_PRESENT))
+                    if (!(pte & PTE_OCCUPIED))
                         continue;
 
                     const uint64_t va = (i4 << 39) | (i3 << 30) |
                                         (i2 << 21) | (i1 << 12);
                     const phys_addr_t frame = pte & PTE_ADDR_MASK;
                     const uint64_t flags = pte & ~PTE_ADDR_MASK;
-                    const vma_t *vma = vma_find((vma_t *)src_vmas, (uintptr_t)va);
-
-                    if (vma && vma->kind == VMA_KIND_DEVICE)
-                        continue; /* never inherit device MMIO */
-
-                    if (vma && vma->kind == VMA_KIND_SHM)
-                    {
-                        /* Shared memory: map the same physical frame. */
-                        if (map_user_page_in(dst_pml4, va, frame, flags) < 0)
-                        {
-                            paging_destroy_dir(dst_pa);
-                            return 0;
-                        }
+                    /* Only private leaves belong to the child's page tables.
+                     * Object-backed mappings must be explicitly mapped again. */
+                    if (vma_addr_skip_fork(src_vmas, (uintptr_t)va))
                         continue;
-                    }
 
                     phys_addr_t copy = pmm_alloc();
                     if (!copy)
@@ -554,6 +565,56 @@ bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr)
     return true;
 }
 
+uint64_t paging_user_rss(phys_addr_t dir_phys)
+{
+    uint64_t pages = 0;
+
+    if (!dir_phys)
+        return 0;
+
+    const uint64_t *pml4 = (const uint64_t *)phys_to_virt(dir_phys);
+    /* Entries 256..511 are the shared kernel half: never user pages. */
+    for (uint32_t i4 = 0; i4 < 256; i4++)
+    {
+        const uint64_t e4 = pml4[i4];
+
+        if (!(e4 & PTE_PRESENT) || !(e4 & PTE_USER))
+            continue;
+        const uint64_t *pdpt = (const uint64_t *)phys_to_virt(e4 & PTE_ADDR_MASK);
+        for (uint32_t i3 = 0; i3 < 512; i3++)
+        {
+            const uint64_t e3 = pdpt[i3];
+
+            if (!(e3 & PTE_PRESENT) || !(e3 & PTE_USER))
+                continue;
+            if (e3 & PTE_PS) /* 1 GiB leaf */
+            {
+                pages += 512u * 512u;
+                continue;
+            }
+            const uint64_t *pd = (const uint64_t *)phys_to_virt(e3 & PTE_ADDR_MASK);
+            for (uint32_t i2 = 0; i2 < 512; i2++)
+            {
+                const uint64_t e2 = pd[i2];
+
+                if (!(e2 & PTE_PRESENT) || !(e2 & PTE_USER))
+                    continue;
+                if (e2 & PTE_PS) /* 2 MiB leaf */
+                {
+                    pages += 512u;
+                    continue;
+                }
+                const uint64_t *pt =
+                    (const uint64_t *)phys_to_virt(e2 & PTE_ADDR_MASK);
+                for (uint32_t i1 = 0; i1 < 512; i1++)
+                    if ((pt[i1] & PTE_PRESENT) && (pt[i1] & PTE_USER))
+                        pages++;
+            }
+        }
+    }
+    return pages * 4096u;
+}
+
 bool paging_user_range_free(uintptr_t addr, size_t len)
 {
     if (len == 0)
@@ -571,7 +632,7 @@ bool paging_user_range_free(uintptr_t addr, size_t len)
     for (uint64_t va = start;; va += PAGE_SIZE)
     {
         uint64_t *pte = walk_pte(pml4, va);
-        if (pte && (*pte & PTE_PRESENT))
+        if (pte && (*pte & PTE_OCCUPIED))
             return false;
         if (va == end)
             break;
@@ -606,7 +667,7 @@ static void unmap_range_impl(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
     for (uint64_t va = start; va < end; va += PAGE_SIZE)
     {
         uint64_t *pte = walk_pte(pml4, va);
-        if (!pte || !(*pte & PTE_PRESENT))
+        if (!pte || !(*pte & PTE_OCCUPIED))
             continue;
 
         const phys_addr_t frame = *pte & PTE_ADDR_MASK;
@@ -665,16 +726,16 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
     for (uint64_t va = start; va < end; va += PAGE_SIZE)
     {
         uint64_t *pte = walk_pte(pml4, va);
-        if (!pte || !(*pte & PTE_PRESENT))
+        if (!pte || !(*pte & PTE_OCCUPIED))
             continue;
 
         const phys_addr_t frame = *pte & PTE_ADDR_MASK;
         const uint64_t cache_bits = *pte & (PTE_PCD | PTE_PWT);
-        uint64_t flags = PTE_PRESENT | cache_bits;
+        uint64_t flags = cache_bits;
 
         if (prot != 0)
         {
-            flags |= PTE_USER;
+            flags |= PTE_PRESENT | PTE_USER;
             if (prot & 2u) /* PROT_WRITE */
                 flags |= PTE_RW;
             if (!(prot & 4u)) /* !PROT_EXEC */
@@ -682,9 +743,7 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
         }
         else
         {
-            /* PROT_NONE: keep PRESENT so teardown still frees the frame,
-             * clear USER so Ring 3 faults, set NX. */
-            flags |= nx_mask();
+            flags |= PTE_PROT_NONE;
         }
 
         *pte = frame | flags;

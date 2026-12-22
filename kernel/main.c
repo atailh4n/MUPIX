@@ -3,189 +3,138 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/boot.h>
+#include <kernel/bootargs.h>
 #include <kernel/config.h>
 #include <kernel/console.h>
+#include <kernel/devfs.h>
 #if CONFIG_DAG_DEMO
 #include <kernel/dag_run.h>
 #endif
 #include <kernel/device.h>
 #include <kernel/display.h>
-#include <kernel/fat32.h>
-#include <kernel/fat32_vfs.h>
 #include <kernel/fs.h>
 #include <kernel/mupixfs_vfs.h>
 #include <kernel/object.h>
-#include <kernel/partition.h>
-#include <kernel/service.h>
+#include <kernel/panic.h>
+#include <kernel/pci.h>
+#include <kernel/task.h>
 #include <kernel/time.h>
 #include <kernel/version.h>
 #include <kernel/vfs.h>
 #include <arch/task.h>
-
-/* The window over the boot disk's FAT32 partition; it outlives the mount. */
-static partition_subdev_t disk_subdev;
+#include <mupix_ids.h>
 
 /*
- * Exact decimal 64-bit printer without 64-bit division helpers (__udivdi3).
- * Uses restoring bitwise divide-by-10 so it works identically on i386, amd64,
- * and riscv64 for every uint64_t up to 18446744073709551615.
+ * PID 1 argv, built once from the boot command line (plan 0.10-03 B3).
+ * The storage is static because arch_enter_init() runs later in another
+ * task; the parsed bootargs_t itself is a local of kernel_main() and is
+ * never reachable after this.
  */
-static void put_dec64(uint64_t value)
-{
-    char buf[21];
-    int i = 0;
+static char g_init_argv_storage[BOOTARGS_ARGV_MAX];
+static char *g_init_argv[BOOTARGS_MAX_TOKENS + 2] = { (char *)BOOT_INIT_PATH };
+static int g_init_argc = 1;
 
-    if (value == 0)
+/* PID 1's argv and its count, for the architecture init entry. */
+char *const *boot_init_argv(int *argc)
+{
+    if (argc)
+        *argc = g_init_argc;
+    return g_init_argv;
+}
+
+/*
+ * Parse the raw command line into the fixed-size table and turn it into
+ * PID 1's argv.  The kernel interprets no key (plan B2): everything the
+ * parser accepted reaches init in its original order.
+ */
+static void boot_init_argv_build(const boot_info_t *info)
+{
+    bootargs_t args;
+
+    bootargs_reset(&args);
+    bootargs_parse(&args, info->cmdline, info->cmdline_len);
+
+    const int argc = bootargs_build_argv(
+        &args, BOOT_INIT_PATH, g_init_argv_storage, sizeof(g_init_argv_storage),
+        g_init_argv, (int)(sizeof(g_init_argv) / sizeof(g_init_argv[0])));
+
+    if (argc < 0)
     {
-        console_putc('0');
+        /* Unreachable: the parser bounds the text below the storage size. */
+        g_init_argv[0] = (char *)BOOT_INIT_PATH;
+        g_init_argv[1] = NULL;
+        g_init_argc = 1;
         return;
     }
-
-    while (value > 0)
-    {
-        uint64_t q = 0;
-        uint32_t r = 0;
-
-        for (int bit = 63; bit >= 0; bit--)
-        {
-            r = (r << 1) | (uint32_t)((value >> bit) & 1u);
-            if (r >= 10u)
-            {
-                r -= 10u;
-                q |= (uint64_t)1u << bit;
-            }
-        }
-        buf[i++] = (char)('0' + r);
-        value = q;
-    }
-
-    while (i > 0)
-        console_putc(buf[--i]);
-}
-
-/* "MBR partition 1 at LBA 2048" / "GPT partition 2 (data) at LBA ..." */
-static void print_partition_name(const partition_t *part, size_t index)
-{
-    if (part->is_gpt)
-    {
-        console_puts("GPT partition ");
-        console_putdec((uint32_t)(index + 1));
-        if (part->label[0])
-        {
-            console_puts(" (");
-            console_puts(part->label);
-            console_putc(')');
-        }
-    }
-    else
-    {
-        console_puts("MBR partition ");
-        console_putdec((uint32_t)(index + 1));
-    }
-    console_puts(" at LBA ");
-    put_dec64(part->start_lba);
+    g_init_argc = argc;
 }
 
 /*
- * Mount /disk from the boot disk.
- *
- * A FAT BPB at LBA 0 keeps the old whole-disk (superfloppy) behaviour.
- * Otherwise the partition table is scanned and the first FAT32 partition is
- * mounted through a sub-device that presents it at sector 0, so the FAT32
- * driver never learns about partitions.
- *
- * Returns non-zero when /disk was mounted.
+ * Boot mounts: only the read-only initrd at "/".  External disks, partition
+ * tables, filesystems, and mount points are selected and owned by userspace
+ * (blksrv/drv_* + fssrv).
  */
-static int boot_mount_disk(block_device_t *dev)
+static void boot_mounts(void)
 {
-    partition_t parts[PARTITION_MAX];
-    size_t count = 0;
-    int rc;
-
-    if (partition_bpb_at(dev, 0))
-    {
-        rc = vfs_mount("/disk", &fat32_fs_type, dev);
-        if (rc == VFS_OK)
-        {
-            console_puts("[OK] vfs: /disk (fat32)\n");
-            return 1;
-        }
-        console_puts("[--] vfs: /disk: not FAT32\n");
-        return 0;
-    }
-
-    rc = partition_scan(dev, parts, PARTITION_MAX, &count);
-    if (rc != PARTITION_OK)
-    {
-        console_puts("[--] vfs: /disk: unreadable partition table\n");
-        return 0;
-    }
-
-    for (size_t i = 0; i < count; i++)
-    {
-        const bool bpb = partition_bpb_at(dev, parts[i].start_lba);
-        int mount_rc = -1;
-
-        /* A FAT type hint or a BPB at the start makes it a candidate. */
-        if (!bpb && !partition_type_is_fat(parts[i].type))
-            continue;
-
-        if (bpb && partition_subdev_init(&disk_subdev, dev, &parts[i]) ==
-                        PARTITION_OK)
-            mount_rc = vfs_mount("/disk", &fat32_fs_type,
-                                 &disk_subdev.block);
-
-        if (mount_rc == VFS_OK)
-        {
-            console_puts("[OK] vfs: /disk (fat32, ");
-            print_partition_name(&parts[i], i);
-            console_puts(")\n");
-            return 1;
-        }
-
-        console_puts("[--] vfs: /disk: ");
-        print_partition_name(&parts[i], i);
-        console_puts(bpb ? ": not FAT32\n" : ": no FAT BPB\n");
-    }
-
-    console_puts("[--] vfs: /disk: no FAT32 partition\n");
-    return 0;
-}
-
-/*
- * Boot mounts: the initrd at "/" and, when a block device is present, the
- * FAT32 volume at "/disk".  Exactly one line is printed per mount point.
- * The VFS mount is the only place the boot disk is mounted, so it is
- * never mounted twice.
- *
- * Returns non-zero when /disk was mounted (the VFS self-test reads the
- * disk file only in that case).
- */
-static int boot_mounts(const boot_info_t *info)
-{
-    int rc;
+    /*
+     * The initrd stores no metadata: the mount record supplies the
+     * security descriptor of every inode.  Boot content is executable and
+     * searchable but never writable (0555 files, 0755 directories), owned
+     * by the boot identity, no MS_* restriction.  Policy files are
+     * tightened to 0444 by init after its ownership check.
+     */
+    const mount_sec_t root_sec = { 0u, 0u, 0555u, 0755u, 0u };
 
     vfs_init();
 
-    rc = vfs_mount("/", &mupixfs_fs_type, NULL);
-    if (rc == VFS_OK)
-    {
+    if (vfs_mount_ex("/", &mupixfs_fs_type, NULL, &root_sec) == VFS_OK)
         console_puts("[OK] vfs: / (mupixfs)\n");
-    }
     else
-    {
         console_puts("[--] vfs: /: not mounted\n");
-        console_puts("[--] vfs: /disk: no mount point\n");
-        return 0;
-    }
 
-    if (!info->disk)
+    /*
+     * /dev is a kernel mount created before PID 1 exists (plan V6):
+     * built-in device nodes plus the namespace services register into.
+     * The mount point need not exist in the read-only initrd; mount
+     * traversal resolves the mount before the parent filesystem is asked
+     * for the component.  The directory is sticky, owned by the boot
+     * identity with the terminal class group (the plan's devreg group is
+     * the current class-gid table's tty).
+     */
+    if (devfs_mount("/dev", 0u, MUPIX_GID_TTY, 01775u, 0u) == 0)
+        console_puts("[OK] vfs: /dev (devfs)\n");
+    else
+        console_puts("[--] vfs: /dev: not mounted\n");
+
+    /*
+     * /usr is the read-only system tree (plan V7/V8): the initrd's usr
+     * subtree mounted at /usr with MS_RDONLY|MS_NOSUID.  A later boot
+     * stage may mount the disk tree over it; the top mount's flags win.
+     * (The plan describes this as a self bind mount; mounting the
+     * subtree directly is the same view without requiring /usr to exist
+     * as an initrd entry first.)
+     */
     {
-        console_puts("[--] vfs: /disk: no disk\n");
-        return 0;
+        const mount_sec_t usr_sec = { 0u, 0u, 0555u, 0755u,
+                                      MS_RDONLY | MS_NOSUID };
+
+        if (vfs_mount_full("/usr", &mupixfs_fs_type, (void *)"usr", &usr_sec,
+                           "initrd:/usr") == VFS_OK)
+            console_puts("[OK] vfs: /usr (initrd, ro nosuid)\n");
+        else
+            console_puts("[--] vfs: /usr: not mounted\n");
     }
 
-    return boot_mount_disk(info->disk);
+    /*
+     * Reserve the root-selection mount point.  The initrd is read-only, so
+     * on that root the directory cannot be created; a mount point may be
+     * absent, and the mount at the path still resolves.  Task 03's init
+     * mounts the selected root here and calls root_switch("/.newroot").
+     */
+    if (vfs_prepare_mount_point("/.newroot", 0755u) == VFS_OK)
+        console_puts("[OK] vfs: /.newroot mount point\n");
+    else
+        console_puts("[--] vfs: /.newroot mount point unavailable\n");
 }
 
 void kernel_main(const boot_info_t *info)
@@ -200,20 +149,11 @@ void kernel_main(const boot_info_t *info)
     }
 
     /*
-     * Create /services, the name space servers publish their endpoints in
-     * (object_publish/service_open).  Needs the object manager and runs
-     * before any user task could ask for a service.
+     * Register all remaining PCI endpoints (e.g. secondary virtio-blk-pci,
+     * NVMe, xHCI) generically into the Device Manager without needing per-
+     * driver calls in arch_init.c, then publish /devices/<name>.
      */
-    if (service_init() != 0)
-    {
-        console_puts("[ERR]: service namespace init failed"); console_putc('\n');
-    }
-
-    /*
-     * Publish the hardware windows the arch drivers registered during their
-     * probe as /devices/<name> capabilities.  Needs the object manager and
-     * runs before any server could ask for one.
-     */
+    pci_register_devices();
     device_init();
 
     /*
@@ -231,16 +171,17 @@ void kernel_main(const boot_info_t *info)
     display_init();
 
     /* The image is immutable after boot; the VFS adapter reads it directly. */
-    if (info->initrd)
-        mupixfs_init((void *)info->initrd);
+    mupixfs_init((void *)info->initrd, info->initrd_size);
+    if (!mupixfs_load_file(BOOT_INIT_FILE, NULL))
+        panic("missing or invalid boot image: expected " BOOT_INIT_PATH);
 
-    const int disk_mounted = boot_mounts(info);
+    boot_mounts();
 
-    vfs_boot_self_test(disk_mounted);
+    vfs_boot_self_test();
 
     console_puts("Kernel loaded.\n");
     console_puts("[MUPIX " MUPIX_VERSION_FULL
-                 " - capability-based hybrid kernel, ring-3 services]\n");
+                 " - capability-based hybrid kernel]\n");
     console_puts("Copyright (C) 2026 Ata Ilhan Kokturk\n");
     console_puts("\n");
     console_puts("This program is free software; you can redistribute it and/or modify\n");
@@ -263,8 +204,16 @@ void kernel_main(const boot_info_t *info)
     dag_demo();
 #endif
 
-    /* Architecture-specific: create or exec the first user process. */
-    arch_start_init();
+    /*
+     * Turn the raw bootloader command line into PID 1's argv before the
+     * first user process exists.  It is delivered as argv only (plan B3):
+     * no global table, file or environment variable keeps a copy.
+     */
+    boot_init_argv_build(info);
+
+    /* Earlier kernel workers use dynamic IDs. The first user process
+     * always owns PID 1, even before another CPU can run it. */
+    arch_create_task(SCHED_INIT_PID, arch_enter_init);
 
     /*
      * Idle loop.  It runs whenever the user tasks are preempted, blocked

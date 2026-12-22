@@ -8,6 +8,7 @@ assignees: ''
 
 **Architecture**
 - [ ] i386
+- [ ] amd64
 - [ ] riscv64
 - [ ] build/host tests only
 

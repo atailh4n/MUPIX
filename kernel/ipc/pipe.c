@@ -4,6 +4,7 @@
  */
 #include <kernel/pipe.h>
 
+#include <cred.h>
 #include <kernel/errno.h>
 #include <kernel/fd.h>
 #include <kernel/object.h>
@@ -128,6 +129,7 @@ int pipe_create(int fds[2])
 {
     task_t *current = task_get_current();
     object_security_t security;
+    cred_t *cred;
     object_header_t *object;
     pipe_body_t *pipe;
     int read_fd, write_fd;
@@ -135,8 +137,11 @@ int pipe_create(int fds[2])
     if (!fds || !current)
         return -EBADF;
 
-    security.owner_id = current->proc->uid;
-    security.mode = OBJECT_ACCESS_ALL;
+    cred = cred_current_get();
+    if (!cred)
+        return -EACCES;
+    object_security_init(&security, cred->euid, cred->egid, 0777);
+    cred_put(cred);
 
     object = object_create(&pipe_type, sizeof(pipe_body_t), &security);
     if (!object)
@@ -154,14 +159,16 @@ int pipe_create(int fds[2])
      * end, WRITE for the write end.  fd_install_object() consumes the
      * creation reference on success; the second end needs its own.
      */
-    read_fd = fd_install_object(object, OBJECT_ACCESS_READ);
+    read_fd = fd_install_object(object,
+                                OBJECT_ACCESS_READ | OBJECT_ACCESS_TRANSFER);
     if (read_fd < 0) {
         object_dereference(object);
         return read_fd;
     }
 
     object_reference(object);
-    write_fd = fd_install_object(object, OBJECT_ACCESS_WRITE);
+    write_fd = fd_install_object(object,
+                                 OBJECT_ACCESS_WRITE | OBJECT_ACCESS_TRANSFER);
     if (write_fd < 0) {
         object_dereference(object);
         fd_close(read_fd);

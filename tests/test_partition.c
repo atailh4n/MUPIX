@@ -5,13 +5,13 @@
 /**
  * Host-side tests for the partition-table scanner.
  *
- * These tests compile the REAL kernel/block/partition.c (plus the real
+ * These tests compile the REAL libs/libblock/partition.c (plus the real
  * block layer) and feed it in-memory disk images: MBR with primaries and an
  * extended chain, protective MBR + GPT, corrupt GPT CRCs, a superfloppy, a
  * zeroed disk, entries past the end of the device and an EBR loop.
  */
 
-#include <kernel/partition.h>
+#include <libblock/partition.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -203,6 +203,7 @@ typedef struct gpt_spec {
     uint64_t first;
     uint64_t last;
     const char *name;
+    const uint8_t *unique; /* optional unique partition GUID */
 } gpt_spec_t;
 
 /* Test-side CRC32: same polynomial, independent implementation. */
@@ -223,6 +224,8 @@ static void gpt_entry(uint8_t *entry, const gpt_spec_t *spec)
 {
     memset(entry, 0, GPT_ENTRY_SIZE);
     memcpy(entry, spec->guid, 16);
+    if (spec->unique)
+        memcpy(entry + 16, spec->unique, 16);
     put64(entry + 32, spec->first);
     put64(entry + 40, spec->last);
     put32(entry + 48, 0); /* attributes */
@@ -409,9 +412,9 @@ static void test_gpt(void)
     static const uint8_t basic[16] = GPT_GUID_BASIC;
     static const uint8_t other[16] = GPT_GUID_OTHER;
     const gpt_spec_t specs[] = {
-        { esp, 2048, 4095, "EFI System" },
-        { basic, 4096, 8191, "Data" },
-        { other, 8192, 12287, "FAT data" },
+        { esp, 2048, 4095, "EFI System", NULL },
+        { basic, 4096, 8191, "Data", NULL },
+        { other, 8192, 12287, "FAT data", NULL },
     };
     fake_device_t fake;
     partition_t parts[PARTITION_MAX];
@@ -443,10 +446,79 @@ static void test_gpt(void)
     fake_free(&fake);
 }
 
-static void test_gpt_bad_crc(void)
+#define GPT_GUID_UNIQUE_P1 \
+    { 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, \
+      0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19 }
+
+static void test_identity(void)
 {
+    static const uint8_t basic[16] = GPT_GUID_BASIC;
+    static const uint8_t unique[16] = GPT_GUID_UNIQUE_P1;
+    fake_device_t fake;
+    partition_t parts[PARTITION_MAX];
+    partition_disk_t disk;
+    size_t count;
+    char text[64];
+    uint8_t *img;
+
+    printf("\n=== Test: disk and partition identity ===\n");
+
+    /* MBR: the 0x1B8 signature plus the primary slot numbers. */
+    img = fake_init(&fake, 8192, 512);
+    mbr_signature(img);
+    put32(img + 0x1B8, 0xDEADBEEFu);
+    mbr_entry(img, 0, 0, 0x0C, 100, 200);
+    mbr_entry(img, 2, 0, 0x0B, 400, 300);
+    count = 0;
+    memset(&disk, 0, sizeof(disk));
+    TEST_ASSERT_EQ(partition_scan_ex(&fake.block, parts, PARTITION_MAX,
+                                     &count, &disk),
+                   PARTITION_OK, "MBR scan with disk info");
+    TEST_ASSERT_EQ(count, 2, "two MBR primaries");
+    TEST_ASSERT_EQ(disk.mbr_signature, 0xDEADBEEFu, "MBR disk signature");
+    TEST_ASSERT(!disk.is_gpt, "MBR disk is not GPT");
+    TEST_ASSERT_EQ(parts[0].part_index, 1, "first primary slot");
+    TEST_ASSERT_EQ(parts[1].part_index, 3, "third primary slot");
+    TEST_ASSERT_EQ(parts[0].disk_signature, 0xDEADBEEFu,
+                   "partition carries the disk signature");
+    TEST_ASSERT(partition_partuuid(&parts[0], text, sizeof(text)) == 11 &&
+                    strcmp(text, "deadbeef-01") == 0,
+                "MBR PARTUUID text of slot 1");
+    TEST_ASSERT(partition_partuuid(&parts[1], text, sizeof(text)) == 11 &&
+                    strcmp(text, "deadbeef-03") == 0,
+                "MBR PARTUUID text of slot 3");
+    fake_free(&fake);
+
+    /* GPT: disk GUID from the header, unique GUID from the entry. */
+    const gpt_spec_t specs[] = { { basic, 2048, 4095, "Data", unique } };
+    img = fake_init(&fake, GPT_SECTORS, 512);
+    gpt_build(img, specs, 1, false, false);
+    count = 0;
+    memset(&disk, 0, sizeof(disk));
+    TEST_ASSERT_EQ(partition_scan_ex(&fake.block, parts, PARTITION_MAX,
+                                     &count, &disk),
+                   PARTITION_OK, "GPT scan with disk info");
+    TEST_ASSERT_EQ(count, 1, "one GPT partition");
+    TEST_ASSERT(disk.is_gpt, "disk reports GPT");
+    TEST_ASSERT_EQ(disk.mbr_signature, 0, "no MBR signature on GPT");
+    TEST_ASSERT(memcmp(disk.gpt_disk_guid, img + 512 + 56, 16) == 0,
+                "disk GUID comes from the GPT header");
+    TEST_ASSERT(memcmp(parts[0].part_guid, unique, 16) == 0,
+                "raw unique partition GUID");
+    TEST_ASSERT(memcmp(parts[0].disk_guid, disk.gpt_disk_guid, 16) == 0,
+                "partition carries the disk GUID");
+    TEST_ASSERT_EQ(parts[0].part_index, 1, "GPT entry number");
+    TEST_ASSERT(partition_partuuid(&parts[0], text, sizeof(text)) == 36 &&
+                    strcmp(text, "0d0c0b0a-0f0e-1110-1213-141516171819") == 0,
+                "GPT PARTUUID text is the canonical GUID");
+    TEST_ASSERT(partition_guid_to_string(unique, text, 16) < 0,
+                "GUID text needs room for the whole string");
+    fake_free(&fake);
+}
+
+static void test_gpt_bad_crc(void){
     static const uint8_t esp[16] = GPT_GUID_ESP;
-    const gpt_spec_t specs[] = { { esp, 2048, 4095, "EFI System" } };
+    const gpt_spec_t specs[] = { { esp, 2048, 4095, "EFI System", NULL } };
     fake_device_t fake;
     partition_t parts[PARTITION_MAX];
     size_t count = 0;
@@ -618,6 +690,7 @@ int main(void)
     test_mbr_four_primaries();
     test_mbr_extended();
     test_gpt();
+    test_identity();
     test_gpt_bad_crc();
     test_superfloppy_and_zeroed();
     test_mbr_out_of_range();

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -34,12 +34,31 @@
 #define PCI_BAR0           0x10
 #define PCI_BAR(index)     (PCI_BAR0 + 4u * (index))
 #define PCI_ROM_BAR        0x30
+#define PCI_CAPABILITY_LIST 0x34u
+#define PCI_INTERRUPT_LINE  0x3cu
+#define PCI_INTERRUPT_PIN   0x3du
 #define PCI_CONFIG_SPACE_SIZE 0x1000u
 
 /* Command register bits. */
-#define PCI_COMMAND_IO         0x0001u
-#define PCI_COMMAND_MEMORY     0x0002u
-#define PCI_COMMAND_BUS_MASTER 0x0004u
+#define PCI_COMMAND_IO           0x0001u
+#define PCI_COMMAND_MEMORY       0x0002u
+#define PCI_COMMAND_BUS_MASTER   0x0004u
+#define PCI_COMMAND_INTX_DISABLE 0x0400u
+
+/* Status register bits. */
+#define PCI_STATUS_CAP_LIST 0x0010u
+
+/* Standard PCI capability IDs (PCI 3.0 / PCIe). */
+#define PCI_CAP_ID_MSI  0x05u
+#define PCI_CAP_ID_VNDR 0x09u
+#define PCI_CAP_ID_PCIE 0x10u
+#define PCI_CAP_ID_MSIX 0x11u
+
+/* MSI Message Control register bits (offset cap + 2). */
+#define PCI_MSI_CTRL_ENABLE   0x0001u
+#define PCI_MSI_CTRL_MME_MASK 0x0070u
+#define PCI_MSI_CTRL_64BIT    0x0080u
+#define PCI_MSI_CTRL_PVM      0x0100u
 
 /* Header type: low 7 bits are the layout, bit 7 means multi-function. */
 #define PCI_HEADER_TYPE_MASK 0x7fu
@@ -67,7 +86,7 @@
 #define PCI_SUBCLASS_PCI_BRIDGE 0x04u
 
 /* Static device table filled by pci_init(). */
-#define PCI_MAX_DEVICES 32
+#define PCI_MAX_DEVICES 64
 
 /* Upper bound on assigned BAR ranges remembered for occupancy checks. */
 #define PCI_MAX_ASSIGNED (PCI_MAX_DEVICES * 6)
@@ -191,6 +210,13 @@ int arch_pci_bus_present(uint8_t bus);
  * (the caller then reports no devices and continues the boot). */
 int arch_pci_init(pci_platform_t *platform);
 
+/* Allocate one exclusive MSI vector on architectures that support it
+ * (amd64 LAPIC).  Returns 0 and fills @out_irq (logical IRQ registered
+ * with device_irq_dispatch), @out_addr (MSI target address), and
+ * @out_data (MSI message data), or -1 if MSI is unavailable. */
+int arch_pci_alloc_msi(uint32_t *out_irq, uint64_t *out_addr,
+                       uint32_t *out_data);
+
 /* ------------------------------------------------------------------ */
 /* Pure helpers (host-tested)                                          */
 /* ------------------------------------------------------------------ */
@@ -259,6 +285,41 @@ static inline int pci_bar_addr_ok(uint64_t addr, uint64_t size, uint64_t limit)
     if (addr >= limit || size > limit - addr)
         return 0;
     return 1;
+}
+
+/*
+ * pci_bar_addr_ok_for_width - Validate a firmware BAR for 32-bit vs 64-bit CPU
+ *
+ * On 32-bit targets without PAE, any BAR at or above 4 GiB is unreachable by
+ * the CPU even if the device implements a 64-bit BAR; on 64-bit targets any
+ * naturally aligned BAR below @limit (e.g. 48-bit physical address space) is
+ * directly mappable.
+ */
+static inline int pci_bar_addr_ok_for_width(uint64_t addr, uint64_t size,
+                                            uint64_t limit, int phys_is_64bit)
+{
+    if (!phys_is_64bit && addr > 0xffffffffull)
+        return 0;
+    return pci_bar_addr_ok(addr, size, limit);
+}
+
+/*
+ * pci_msi_format_x86 - Encode x86/amd64 LAPIC MSI address and data words
+ *
+ * Physical destination mode (DM=0, RH=0), fixed delivery mode (000),
+ * edge-triggered (TM=0).  Requires an 8-bit xAPIC destination ID and an
+ * external interrupt vector in [0x20, 0xFE].
+ */
+static inline int pci_msi_format_x86(uint32_t dest_apic_id, uint8_t vector,
+                                     uint64_t *addr_out, uint32_t *data_out)
+{
+    if (!addr_out || !data_out)
+        return -1;
+    if (dest_apic_id > 0xffu || vector < 0x20u || vector == 0xffu)
+        return -1;
+    *addr_out = 0xFEE00000ULL | ((uint64_t)dest_apic_id << 12);
+    *data_out = (uint32_t)vector;
+    return 0;
 }
 
 /*
@@ -481,6 +542,13 @@ static inline int pci_window_for_bar(const pci_window_spec_t *windows,
  * fallback line). */
 int pci_init(void);
 
+/*
+ * Register every enumerated normal PCI endpoint that was not already claimed
+ * by an early boot driver into the dynamic Device Manager (MUPIX 0.7-H).
+ * Returns the number of newly registered PCI devices.
+ */
+int pci_register_devices(void);
+
 uint8_t pci_config_read8(uint32_t bus, uint32_t slot, uint32_t func,
                          uint32_t off);
 uint16_t pci_config_read16(uint32_t bus, uint32_t slot, uint32_t func,
@@ -491,6 +559,16 @@ void pci_config_write16(uint32_t bus, uint32_t slot, uint32_t func,
                         uint32_t off, uint16_t value);
 void pci_config_write32(uint32_t bus, uint32_t slot, uint32_t func,
                         uint32_t off, uint32_t value);
+
+/* Walk the PCI capability list starting at 0x34 and return the config offset
+ * of @cap_id, or -1 if absent / malformed. */
+int pci_find_capability(uint32_t bus, uint32_t slot, uint32_t func,
+                        uint8_t cap_id);
+
+/* Program and enable single-vector PCI MSI (capability 0x05) on a function
+ * and disable its legacy INTx assertion.  Returns 0 on success, -1 otherwise. */
+int pci_enable_msi(uint32_t bus, uint32_t slot, uint32_t func,
+                   uint64_t addr, uint32_t data);
 
 /* Find the first device with this vendor/device id.  Returns 0 and copies
  * the descriptor into @out, or -1 when there is no match. */

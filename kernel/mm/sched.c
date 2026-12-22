@@ -3,6 +3,8 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include "kernel/sched.h"
+#include <cred.h>
+#include <kernel/audit.h>
 #include <kernel/errno.h>
 #include <kernel/futex.h>
 #include <kernel/ipc.h>
@@ -66,11 +68,8 @@ static sched_task_t *timeout_head;
  */
 static volatile uint32_t system_ticks;
 static volatile uint64_t monotonic_ticks;
-static uint32_t next_pid = 1;
+static uint32_t next_pid = SCHED_FIRST_DYNAMIC_PID;
 static uint32_t next_cpu_rr;
-
-/* PID of the first user process, recorded when it is created (init_pid). */
-static uint32_t first_user_pid;
 
 /* Assembly function defined in switch.asm / switch.S. */
 extern void switch_to_task(uintptr_t *old_esp, uintptr_t new_esp);
@@ -329,6 +328,151 @@ void sched_block_timeout(wait_queue_t *wq, uint32_t ticks)
     cur->timeout_armed = 1;
 
     spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+int sched_ipc_block_prepare(wait_queue_t *wq, struct ipc_wait *wait,
+                            int has_timeout, uint32_t ticks)
+{
+    sched_task_t *cur = this_cpu()->current;
+    uint32_t flags;
+
+    if (!cur || !wq || !wait)
+        return -EINVAL;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    if (cur->exit_requested)
+    {
+        cur->ipc_wait_active = NULL;
+        cur->ipc_cancel_pending = 0;
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+        return -EINTR;
+    }
+    if (cur->ipc_cancel_pending)
+    {
+        cur->ipc_wait_active = NULL;
+        cur->ipc_cancel_pending = 0;
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+        return -ECANCELED;
+    }
+
+    cur->ipc_wait_active = wait;
+    cur->ipc_status = 0;
+    cur->state = TASK_BLOCKED;
+    wq_append(wq, cur);
+
+    if (has_timeout)
+    {
+        cur->wake_tick =
+            __atomic_load_n(&system_ticks, __ATOMIC_RELAXED) + ticks;
+        cur->timeout_next = timeout_head;
+        timeout_head = cur;
+        cur->timeout_armed = 1;
+    }
+
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return 0;
+}
+
+void sched_ipc_block_clear(void)
+{
+    sched_task_t *cur = this_cpu()->current;
+    uint32_t flags;
+
+    if (!cur)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    cur->ipc_wait_active = NULL;
+    cur->ipc_cancel_pending = 0;
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+int sched_ipc_cancel(uint32_t target_tid)
+{
+    sched_task_t *self = this_cpu()->current;
+    sched_task_t *target = NULL;
+    cred_t *self_cred;
+    uint32_t flags;
+    int rc = 0;
+
+    if (!self || !self->proc)
+        return -ESRCH;
+    if (target_tid == 0)
+        return -EINVAL;
+
+    /* Snapshot before taking the scheduler lock (cred_lock nests inside). */
+    self_cred = cred_current_get();
+    if (!self_cred)
+        return -ESRCH;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->pid == target_tid)
+        {
+            target = t;
+            break;
+        }
+    }
+
+    if (!target || target->state == TASK_ZOMBIE)
+    {
+        rc = -ESRCH;
+        goto out;
+    }
+
+    if (!target->proc || target->proc->page_dir == 0)
+    {
+        rc = -EPERM;
+        goto out;
+    }
+
+    /*
+     * Cancelling another process's wait is an IPC-owner operation:
+     * CAP_IPC_OWNER bypasses, otherwise only the same process or the same
+     * effective identity may do it (Auth-A A7-05).
+     */
+    if (self->proc != target->proc &&
+        !cred_has_cap(self_cred, CAP_IPC_OWNER))
+    {
+        cred_t *target_cred = cred_proc_get(target->proc);
+        const int same_id = target_cred &&
+                            (self_cred->euid == target_cred->euid ||
+                             self_cred->euid == target_cred->uid ||
+                             self_cred->euid == target_cred->suid);
+
+        cred_put(target_cred);
+        if (!same_id)
+        {
+            rc = -EPERM;
+            goto out;
+        }
+    }
+
+    if (target->ipc_wait_active != NULL)
+    {
+        if (target->state == TASK_BLOCKED && target->wait_queue != NULL)
+        {
+            wq_remove(target->wait_queue, target);
+            target->ipc_status = (uint32_t)(-ECANCELED);
+            target->state = TASK_READY;
+            if (target->on_cpu == 0)
+                enqueue_on(pick_cpu(), target);
+        }
+        else
+        {
+            target->ipc_cancel_pending = 1;
+        }
+    }
+
+out:
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    cred_put(self_cred);
+    if (rc == -EPERM)
+        klog_audit(LOG_EVENT_AUTH_DENIED, rc, "sched",
+                   "ipc cancel denied tid=%u", target_tid);
+    return rc;
 }
 
 sched_task_t *sched_wq_pop(wait_queue_t *wq)
@@ -591,16 +735,16 @@ static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
         sizeof(sched_task_t), "idle task descriptor");
 
     memset(idle, 0, sizeof(*idle));
-    idle->pid = sched_alloc_pid();
+    idle->pid = SCHED_IDLE_PID;
     /*
      * Every thread belongs to a process, kernel-only ones included: the
      * idle task's process has no address space (page_dir 0 = kernel
-     * directory), no handle table, root credentials and cwd "/".
+     * directory), no handle table, the boot credential and cwd "/".
      */
     idle->proc = process_create(idle->pid);
     if (!idle->proc)
         panic("SCHED: Failed to allocate idle process");
-    /* "idle0", "idle1", ...: one per CPU, readable in ps. */
+    /* "idle0", "idle1", ...: one per CPU for kernel diagnostics. */
     {
         char *comm = idle->proc->comm;
         uint32_t index = c->index;
@@ -628,12 +772,8 @@ static sched_task_t *make_idle(struct cpu *c, uintptr_t stack_top)
     idle->kernel_stack_top = stack_top;
     idle->on_cpu = c->index + 1;
 
-    uint32_t flags;
-    spin_lock_irqsave(&sched_state_lock, &flags);
-    idle->all_next = all_tasks;
-    all_tasks = idle;
-    spin_unlock_irqrestore(&sched_state_lock, flags);
-
+    /* Idle contexts are permanent and CPU-local. They never enter the
+     * global task list used by ps, kill, wait and PID allocation. */
     c->idle = idle;
     c->current = idle;
     c->prev_task = NULL;
@@ -703,6 +843,8 @@ void sched_finish_switch(void)
         if (*pp)
         {
             *pp = done->all_next;
+            cred_put(done->ipc_peer_cred);
+            done->ipc_peer_cred = NULL;
             kfree((void *)(uintptr_t)done->stack_base);
             kfree(done->user_regs);
             kfree(done);
@@ -939,18 +1081,23 @@ void sched_tick(int from_user)
         c->need_resched = 1;
     }
 
-    if (c->need_resched)
+    /* A tick can interrupt a plain spin_lock critical section. Finish
+     * the syscall before switching away from a non-idle kernel context. */
+    if (from_user && c->need_resched)
         sched_schedule();
 }
 
-int sched_wait_child(int *status)
+int sched_wait_child_opts(int target_pid, int *status, int options)
 {
     struct cpu *c = this_cpu();
     sched_task_t *cur = c->current;
     process_t *cur_proc = cur ? cur->proc : NULL;
 
     if (!cur_proc)
-        return -1;
+        return -ESRCH;
+    if (target_pid < -1 ||
+        (options & ~(WAIT_WNOHANG | WAIT_WUNTRACED | WAIT_WCONTINUED)) != 0)
+        return -EINVAL;
 
     int has_child = 0;
 
@@ -978,11 +1125,39 @@ int sched_wait_child(int *status)
                 continue;
             if (t->pid != p->leader_tid)
                 continue;
+            if (target_pid > 0 && p->pid != (uint32_t)target_pid)
+                continue;
 
             has_child = 1;
 
             if (!p->has_exited)
+            {
+                /*
+                 * Stop/continue observations are one-shot: consume the
+                 * event under the lock and report the encoded status.
+                 * Exit always wins (checked above on the next round).
+                 */
+                if ((options & WAIT_WUNTRACED) && p->group_stop_event)
+                {
+                    const int st =
+                        signal_wait_status_stopped(p->group_stop_sig);
+
+                    p->group_stop_event = 0;
+                    if (status)
+                        *status = st;
+                    spin_unlock_irqrestore(&sched_state_lock, flags);
+                    return (int)p->pid;
+                }
+                if ((options & WAIT_WCONTINUED) && p->group_cont_event)
+                {
+                    p->group_cont_event = 0;
+                    if (status)
+                        *status = signal_wait_status_continued();
+                    spin_unlock_irqrestore(&sched_state_lock, flags);
+                    return (int)p->pid;
+                }
                 continue;
+            }
 
             /*
              * Never destroy an address space or handle table while a
@@ -1027,6 +1202,8 @@ int sched_wait_child(int *status)
                 if (t2->proc == victim)
                 {
                     *pp = t2->all_next;
+                    cred_put(t2->ipc_peer_cred);
+                    t2->ipc_peer_cred = NULL;
                     kfree((void *)(uintptr_t)t2->stack_base);
                     kfree(t2->user_regs);
                     kfree(t2);
@@ -1051,13 +1228,22 @@ int sched_wait_child(int *status)
         spin_unlock_irqrestore(&sched_state_lock, flags);
 
         if (!has_child)
-            return -1;
+            return -ECHILD;
+
+        if (options & WAIT_WNOHANG)
+            return 0;
 
         if (cur->exit_requested)
             return -EINTR;
 
         sched_schedule();
     }
+}
+
+int sched_wait_child(int *status)
+{
+    const int rc = sched_wait_child_opts(-1, status, 0);
+    return rc < 0 ? -1 : rc;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1087,14 +1273,17 @@ static void sleep_remove(sched_task_t *t)
  *
  * The exit itself is cooperative: the thread runs sched_exit() at its next
  * safe point (timer tick or syscall return), never in the middle of a
- * locked kernel section.  A blocked thread must therefore be made
- * runnable; a running one is already on a CPU and only needs the flag.
+ * locked kernel section.  A blocked or stopped thread must therefore be
+ * made runnable; a running one is already on a CPU and only needs the
+ * flag (a READY one is already queued).
  */
 static void wake_for_exit(sched_task_t *t)
 {
     t->exit_requested = 1;
 
-    if (t->state != TASK_BLOCKED)
+    if (t->state == TASK_READY || t->state == TASK_RUNNING)
+        return;
+    if (t->state != TASK_BLOCKED && t->state != TASK_STOPPED)
         return;
 
     if (t->wait_queue)
@@ -1110,118 +1299,690 @@ static void wake_for_exit(sched_task_t *t)
         enqueue_on(pick_cpu(), t);
 }
 
+/* Find a live process by thread-group id.  Caller holds sched_state_lock. */
+static process_t *process_find_locked(uint32_t pid)
+{
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc && t->proc->pid == pid)
+            return t->proc;
+    }
+    return NULL;
+}
+
+/*
+ * SIGCHLD to the parent of @p when the child exits, stops or continues.
+ * Only a handler makes it visible: SIG_DFL for SIGCHLD is ignore and
+ * SIG_IGN discards it.  Caller holds sched_state_lock.
+ */
+static void notify_parent_locked(process_t *p, int sig)
+{
+    process_t *parent;
+
+    if (!p || p->parent_pid == 0 || p->parent_pid == p->pid)
+        return;
+    parent = process_find_locked((uint32_t)p->parent_pid);
+    if (!parent)
+        return;
+    if (parent->sig_actions[sig].handler == SIG_DFL ||
+        parent->sig_actions[sig].handler == SIG_IGN)
+        return;
+    parent->sig_pending |= signal_mask(sig);
+}
+
+/*
+ * Apply a terminate default action (or SIGKILL) to @p.  The whole thread
+ * group dies with 128+sig: the legacy MUPIX waitable status whose low
+ * seven bits are the signal.  group_exit keeps it through sched_exit().
+ * Caller holds sched_state_lock.
+ */
+static void terminate_process_locked(process_t *p, int sig)
+{
+    p->group_exit = 1;
+    p->exit_status = 128 + sig;
+
+    /* A killed stopped process reports its death, not the old stop. */
+    p->group_stop_sig = 0;
+    p->group_stop_event = 0;
+    p->group_cont_event = 0;
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc != p || t->state == TASK_ZOMBIE)
+            continue;
+        wake_for_exit(t);
+    }
+}
+
+/*
+ * Stop every thread of @p (SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU).  The first
+ * stop signal is kept in group_stop_sig until SIGCONT.  A blocked thread
+ * is unlinked and unwinds with -EINTR once continued; a READY one leaves
+ * the run queue; a RUNNING one leaves the CPU at its next schedule point.
+ * Caller holds sched_state_lock.
+ */
+static void group_stop_locked(process_t *p, int sig)
+{
+    if (signal_group_stop_begin(&p->group_stop_sig, sig))
+        p->group_stop_event = 1;
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc != p || t->state == TASK_ZOMBIE ||
+            t->state == TASK_STOPPED)
+            continue;
+
+        if (t->state == TASK_BLOCKED)
+        {
+            if (t->wait_queue)
+                wq_remove(t->wait_queue, t);
+            else
+                sleep_remove(t);
+            timeout_disarm(t);
+            t->ipc_status = (uint32_t)(-EINTR);
+        }
+        else if (t->state == TASK_READY)
+        {
+            rq_remove_task(t);
+        }
+
+        t->state = TASK_STOPPED;
+    }
+
+    notify_parent_locked(p, SIGCHLD);
+}
+
+/*
+ * SIGCONT: clear the stop state and make every stopped thread runnable
+ * again.  Pending stop signals are discarded (POSIX).  Caller holds
+ * sched_state_lock.
+ */
+static void group_continue_locked(process_t *p)
+{
+    if (signal_group_stop_end(&p->group_stop_sig) == 0)
+        return; /* was not stopped: no continue event */
+
+    /* The stop report is superseded by the continue report. */
+    p->group_stop_event = 0;
+    p->group_cont_event = 1;
+
+    p->sig_pending &= ~(signal_mask(SIGTSTP) | signal_mask(SIGSTOP) |
+                        signal_mask(SIGTTIN) | signal_mask(SIGTTOU));
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc != p || t->state != TASK_STOPPED)
+            continue;
+
+        t->state = TASK_READY;
+        if (t->on_cpu == 0)
+            enqueue_on(pick_cpu(), t);
+    }
+
+    notify_parent_locked(p, SIGCHLD);
+}
+
+/*
+ * Deliver one signal to @p according to its disposition.  Caller holds
+ * sched_state_lock.  A process-directed signal counts as deliverable when
+ * at least one live thread does not block it; otherwise it stays pending.
+ */
+static void signal_send_locked(process_t *p, int sig)
+{
+    struct k_sigaction *act = &p->sig_actions[sig];
+    int deliverable = 0;
+    int action;
+
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc == p && t->state != TASK_ZOMBIE &&
+            !signal_blocked(t->sig_blocked, sig))
+        {
+            deliverable = 1;
+            break;
+        }
+    }
+
+    /* The two uncatchable signals bypass the mask and the disposition. */
+    if (sig == SIGKILL)
+    {
+        terminate_process_locked(p, sig);
+        return;
+    }
+    if (sig == SIGSTOP)
+    {
+        group_stop_locked(p, sig);
+        return;
+    }
+    if (sig == SIGCONT)
+    {
+        group_continue_locked(p);
+        if (act->handler != SIG_DFL && act->handler != SIG_IGN)
+            p->sig_pending |= signal_mask(sig);
+        return;
+    }
+
+    if (!deliverable)
+    {
+        p->sig_pending |= signal_mask(sig);
+        return;
+    }
+
+    if (act->handler == SIG_IGN)
+        return; /* discarded */
+
+    action = act->handler == SIG_DFL ? signal_default_action(sig)
+                                     : SIG_ACT_HANDLER;
+
+    switch (action)
+    {
+    case SIG_ACT_TERMINATE:
+        terminate_process_locked(p, sig);
+        break;
+    case SIG_ACT_STOP:
+        group_stop_locked(p, sig);
+        break;
+    case SIG_ACT_CONTINUE:
+        group_continue_locked(p);
+        break;
+    case SIG_ACT_HANDLER:
+        /*
+         * S1 has no user frame yet: the signal stays pending and S2's
+         * return-to-user path will deliver it.
+         */
+        p->sig_pending |= signal_mask(sig);
+        break;
+    case SIG_ACT_IGNORE:
+    default:
+        break;
+    }
+}
+
+/*
+ * POSIX kill permission (Auth-A A7-06/A7-07): CAP_KILL, or the sender's
+ * real/effective uid matches the target's real or saved set-user-ID.
+ * Caller holds sched_state_lock and @target is alive.
+ */
+static int sched_kill_allowed_locked(const cred_t *self, process_t *target)
+{
+    cred_t *t = cred_proc_get(target);
+    int allowed;
+
+    if (!t)
+        return 0;
+
+    allowed = cred_has_cap(self, CAP_KILL) ||
+              self->euid == t->uid || self->euid == t->suid ||
+              self->uid == t->uid || self->uid == t->suid;
+    cred_put(t);
+    return allowed;
+}
+
 int sched_kill_process(int pid, int sig)
 {
     struct cpu *c = this_cpu();
     sched_task_t *self = c->current;
-    process_t *target = NULL;
+    cred_t *self_cred;
+    uint32_t flags;
+    int rc = 0;
+    int resched_self = 0;
+
+    if (!self || !self->proc)
+        return -ESRCH;
+    if (sig < 0 || sig > _NSIG - 1)
+        return -EINVAL;
+    if (pid == 0)
+        return -ESRCH; /* process-group form: 04 owns the session calls */
+
+    /* Snapshot before the scheduler lock (cred_lock nests inside it). */
+    self_cred = cred_current_get();
+    if (!self_cred)
+        return -ESRCH;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+
+    if (pid > 0)
+    {
+        process_t *target = NULL;
+
+        /*
+         * @pid names a process (its thread-group id) or any of its
+         * threads; either way the whole process is the target, like
+         * Linux kill().
+         */
+        for (sched_task_t *t = all_tasks; t; t = t->all_next)
+        {
+            process_t *p = t->proc;
+
+            if (!p)
+                continue;
+            if (p->pid == (uint32_t)pid || t->pid == (uint32_t)pid)
+            {
+                target = p;
+                break;
+            }
+        }
+
+        if (!target)
+        {
+            rc = -ESRCH;
+            goto out;
+        }
+        if (target->pid == SCHED_INIT_PID || target->page_dir == 0)
+        {
+            rc = -EPERM;
+            goto out;
+        }
+        if (!sched_kill_allowed_locked(self_cred, target))
+        {
+            rc = -EPERM;
+            goto out;
+        }
+
+        /* Existence/permission check only, or nothing left to change. */
+        if (sig == 0 || target->has_exited)
+            goto out;
+
+        signal_send_locked(target, sig);
+        if (self->state == TASK_STOPPED)
+            resched_self = 1;
+        goto out;
+    }
+
+    /*
+     * pid == -1: every process; pid < -1: the process group -pid.
+     * Only one thread per process is inspected (its leader) and targets
+     * the caller cannot signal are silently skipped, like POSIX.
+     */
+    {
+        int matched = 0;
+        int sent = 0;
+
+        for (sched_task_t *t = all_tasks; t; t = t->all_next)
+        {
+            process_t *p = t->proc;
+
+            if (!p || t->pid != p->leader_tid)
+                continue;
+            if (pid < -1 && p->pgid != (int32_t)(-(int64_t)pid))
+                continue;
+
+            matched++;
+
+            if (p->pid == SCHED_INIT_PID || p->page_dir == 0)
+                continue;
+            if (!sched_kill_allowed_locked(self_cred, p))
+                continue;
+
+            sent++;
+            if (sig == 0 || p->has_exited)
+                continue;
+
+            signal_send_locked(p, sig);
+        }
+
+        if (sent == 0)
+            rc = matched ? -EPERM : -ESRCH;
+        if (self->state == TASK_STOPPED)
+            resched_self = 1;
+    }
+
+out:
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    cred_put(self_cred);
+    if (rc == -EPERM)
+        klog_audit(LOG_EVENT_AUTH_DENIED, rc, "sched",
+                   "kill denied pid=%d sig=%d", pid, sig);
+
+    /*
+     * A stop signal aimed at our own group leaves this thread marked
+     * STOPPED while it still runs the kill syscall: switch away now and
+     * resume here after SIGCONT.
+     */
+    if (resched_self)
+        sched_schedule();
+
+    return rc;
+}
+
+/* Is any live process in group @pgid?  Caller holds sched_state_lock. */
+static int process_group_exists_locked(int pgid)
+{
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+    {
+        if (t->proc && t->proc->pgid == pgid)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * setpgid(pid, pgid) (S3).  Sessions are 04, so "the destination group is
+ * in the caller's session" reduces to "the group exists"; a brand-new
+ * group is created by naming the target's own pid.  The whole change is
+ * one process-wide field, taken under sched_state_lock like kill.
+ */
+int sched_setpgid(int pid, int pgid)
+{
+    sched_task_t *self = this_cpu()->current;
+    process_t *target;
     uint32_t flags;
     int rc = 0;
 
     if (!self || !self->proc)
         return -ESRCH;
-    if (pid <= 0)
-        return -ESRCH; /* the process-group forms do not exist here */
-    /*
-     * PID 1 is the boot CPU's idle task, not user-space init, and is always
-     * refused: there is no capability that could authorize killing it.
-     */
-    if (pid == 1)
-        return -EPERM;
-    if (sig < 0 || (sig != 0 && sig != 9 && sig != 15))
+    if (pgid < 0)
         return -EINVAL;
+    if (pid < 0)
+        return -ESRCH;
 
     spin_lock_irqsave(&sched_state_lock, &flags);
 
-    /*
-     * @pid names a process (its thread-group id) or any of its threads; a
-     * tid is how Linux's kill() behaves too, and ps prints the process id
-     * on every thread row.  Either way the whole process is the target.
-     */
-    for (sched_task_t *t = all_tasks; t; t = t->all_next)
-    {
-        process_t *p = t->proc;
-
-        if (!p)
-            continue;
-        if (p->pid == (uint32_t)pid || t->pid == (uint32_t)pid)
-        {
-            target = p;
-            break;
-        }
-    }
-
+    target = pid == 0 ? self->proc : process_find_locked((uint32_t)pid);
     if (!target)
     {
         rc = -ESRCH;
-        goto out;
     }
-
-    /* Protect init and every kernel thread (including AP idle tasks). */
-    if (target->pid == init_pid() || target->page_dir == 0)
+    else if (target != self->proc && target->parent_pid != self->proc->pid)
     {
-        rc = -EPERM;
-        goto out;
+        rc = -ESRCH; /* not the caller and not one of its children */
     }
-
-    if (self->proc->uid != 0 && self->proc->uid != target->uid)
+    else
     {
-        rc = -EPERM;
-        goto out;
+        const int newpgid = pgid == 0 ? (int)target->pid : pgid;
+
+        /*
+         * A target's own pid always starts a group (an existing one with
+         * that id, or a fresh one).  Any other group must already exist;
+         * with no sessions that is the whole "same session" rule.
+         */
+        if (newpgid != (int)target->pid &&
+            !process_group_exists_locked(newpgid))
+            rc = -EPERM;
+        else
+            target->pgid = newpgid;
     }
 
-    /* Existence/permission check only, or nothing left to change. */
-    if (sig == 0 || target->has_exited)
-        goto out;
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    if (rc == -EPERM)
+        klog_audit(LOG_EVENT_AUTH_DENIED, rc, "sched",
+                   "setpgid denied pid=%d pgid=%d", pid, pgid);
+    return rc;
+}
 
-    /*
-     * The whole thread group dies with the signal's status.  group_exit
-     * makes sched_exit() keep this status instead of the last thread's own
-     * exit code.  128+sig is the shell convention for a signal death;
-     * POSIX wait-status encoding is not implemented.
-     */
-    target->group_exit = 1;
-    target->exit_status = 128 + sig;
+/* getpgid(pid) (S3): pid 0 is the caller.  Returns the group or -ESRCH. */
+int sched_getpgid(int pid)
+{
+    sched_task_t *self = this_cpu()->current;
+    process_t *target;
+    uint32_t flags;
+    int rc;
 
-    for (sched_task_t *t = all_tasks; t; t = t->all_next)
-    {
-        if (t->proc != target || t->state == TASK_ZOMBIE)
-            continue;
-        wake_for_exit(t);
-    }
+    if (!self || !self->proc || pid < 0)
+        return -ESRCH;
 
-out:
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    target = pid == 0 ? self->proc : process_find_locked((uint32_t)pid);
+    rc = target ? (int)target->pgid : -ESRCH;
     spin_unlock_irqrestore(&sched_state_lock, flags);
     return rc;
 }
 
-int sched_snapshot_procs(mupix_proc_info_t *out, int max)
+/* ------------------------------------------------------------------ */
+/* Delivering a pending signal on the way back to user mode (S2)       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Apply a pending terminate action to the current thread group: the whole
+ * group dies with the legacy 128+sig status and this thread never returns.
+ * Caller does not hold sched_state_lock.
+ */
+static void sched_signal_die(int sig)
 {
-    int n = 0;
+    sched_task_t *t = this_cpu()->current;
+    process_t *p = t ? t->proc : NULL;
     uint32_t flags;
 
-    if (!out || max <= 0)
-        return 0;
+    if (!p)
+        return;
 
     spin_lock_irqsave(&sched_state_lock, &flags);
+    terminate_process_locked(p, sig);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
 
-    for (sched_task_t *t = all_tasks; t && n < max; t = t->all_next)
+    sched_exit(p->exit_status);
+}
+
+/* Stop the whole group (SIGSTOP/SIGTSTP/SIGTTIN/SIGTTOU), no lock held. */
+static void sched_signal_stop(int sig)
+{
+    sched_task_t *t = this_cpu()->current;
+    uint32_t flags;
+
+    if (!t || !t->proc)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    group_stop_locked(t->proc, sig);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+/* Resume the whole group after SIGCONT, no lock held. */
+static void sched_signal_continue(void)
+{
+    sched_task_t *t = this_cpu()->current;
+    uint32_t flags;
+
+    if (!t || !t->proc)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    group_continue_locked(t->proc);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+/*
+ * Deliver one pending signal on the way back to user mode (plan 00 §3.1
+ * steps 4-5).  Called by the arch return path with the saved user frame,
+ * interrupts disabled and no locks held.
+ *
+ * The default terminate/stop/continue/ignore actions are applied here;
+ * for a caught signal the handler mask and SA_RESETHAND disposition are
+ * updated under the lock and the user frame is built outside it (usercopy
+ * must not run under a spinlock).  The thread resumes here after a stop.
+ */
+void signal_deliver(struct regs *r)
+{
+    sched_task_t *t = this_cpu()->current;
+    process_t *p = t ? t->proc : NULL;
+
+    if (!r || !p || t->exit_requested)
+        return;
+
+    for (;;)
+    {
+        uint32_t flags;
+        struct k_sigaction act;
+        sigset_t old_mask, new_mask, pending;
+        int sig, action;
+
+        spin_lock_irqsave(&sched_state_lock, &flags);
+
+        pending = signal_pending_effective(p->sig_pending, t->sig_pending,
+                                          t->sig_blocked);
+        sig = signal_select(pending);
+        if (sig == 0)
+        {
+            spin_unlock_irqrestore(&sched_state_lock, flags);
+            return;
+        }
+
+        p->sig_pending &= ~signal_mask(sig);
+        t->sig_pending &= ~signal_mask(sig);
+
+        act = p->sig_actions[sig];
+        action = (sig == SIGKILL)   ? SIG_ACT_TERMINATE
+                 : (sig == SIGSTOP) ? SIG_ACT_STOP
+                                    : signal_resolve_action(&act, sig);
+
+        if (action == SIG_ACT_HANDLER)
+        {
+            old_mask = t->sig_blocked;
+            new_mask = signal_handler_mask(old_mask, &act, sig);
+            t->sig_blocked = new_mask;
+
+            if (act.sa_flags & SA_RESETHAND)
+            {
+                p->sig_actions[sig].handler = SIG_DFL;
+                p->sig_actions[sig].restorer = SIG_RESTORER_DFL;
+                p->sig_actions[sig].sa_mask = 0;
+                p->sig_actions[sig].sa_flags = 0;
+            }
+
+            spin_unlock_irqrestore(&sched_state_lock, flags);
+
+            if (arch_signal_setup_frame(r, sig, (uintptr_t)act.handler,
+                                        (uintptr_t)act.restorer,
+                                        old_mask) < 0)
+                sched_signal_die(SIGSEGV);
+            return;
+        }
+
+        spin_unlock_irqrestore(&sched_state_lock, flags);
+
+        switch (action)
+        {
+        case SIG_ACT_TERMINATE:
+            sched_signal_die(sig);
+            return;
+
+        case SIG_ACT_STOP:
+            sched_signal_stop(sig);
+            sched_schedule();
+            /*
+             * Resumed by SIGCONT.  A concurrent SIGKILL may have marked us
+             * for exit while stopped; never return to user mode then.
+             */
+            if (t->exit_requested)
+                sched_exit(p->exit_status);
+            break;
+
+        case SIG_ACT_CONTINUE:
+            sched_signal_continue();
+            break;
+
+        case SIG_ACT_IGNORE:
+        default:
+            break;
+        }
+    }
+}
+
+/*
+ * Read/install the disposition of @sig in the current process
+ * (SYS_SIGACTION).  SIGKILL/SIGSTOP are refused; the caller validates the
+ * user struct and its flags.  Takes sched_state_lock for the shared table.
+ */
+int sched_sigaction(int sig, const struct k_sigaction *newact,
+                    struct k_sigaction *oldact)
+{
+    sched_task_t *t = this_cpu()->current;
+    process_t *p = t ? t->proc : NULL;
+    uint32_t flags;
+
+    if (!p || !signal_valid(sig) || signal_uncatchable(sig))
+        return -EINVAL;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    if (oldact)
+        *oldact = p->sig_actions[sig];
+    if (newact)
+        p->sig_actions[sig] = *newact;
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+    return 0;
+}
+
+/*
+ * Force @sig on the current process and unblock it: used when a sigreturn
+ * frame is unreadable or corrupt, so the process dies with SIGSEGV instead
+ * of looping in the trampoline (kernel panic is never an option).
+ */
+void sched_signal_force(int sig)
+{
+    sched_task_t *t = this_cpu()->current;
+    uint32_t flags;
+
+    if (!t || !t->proc || !signal_valid(sig))
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    t->sig_blocked = signal_block_del(t->sig_blocked, sig);
+    /*
+     * An ignored forced signal would be discarded: reset it to the
+     * default action (Linux force_sig_info does the same), so a corrupt
+     * sigreturn frame always kills unless the user catches SIGSEGV.
+     */
+    if (t->proc->sig_actions[sig].handler == SIG_IGN)
+        t->proc->sig_actions[sig].handler = SIG_DFL;
+    t->proc->sig_pending |= signal_mask(sig);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
+}
+
+int sched_find_process(uint32_t pid, process_t **out)
+{
+    uint32_t flags;
+    int saw_non_leader = 0;
+    int rc = -ESRCH;
+
+    if (!out)
+        return -EINVAL;
+    *out = NULL;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
     {
         process_t *p = t->proc;
 
-        memset(&out[n], 0, sizeof(out[n]));
-        out[n].pid = (int)(p ? p->pid : t->pid);
-        out[n].tid = (int)t->pid;
-        out[n].uid = p ? p->uid : 0;
-        out[n].state = (uint32_t)t->state;
-        if (p)
-            memcpy(out[n].comm, p->comm, PROCESS_COMM_LEN);
-        out[n].comm[PROCESS_COMM_LEN - 1] = '\0';
-        n++;
+        if (!p || t->pid != pid)
+            continue;
+        if (p->pid != pid)
+        {
+            /* A thread id was named, not the process identity. */
+            saw_non_leader = 1;
+            continue;
+        }
+        if (!process_try_reference(p))
+            continue;
+        if (p->has_exited)
+        {
+            process_dereference(p);
+            rc = -ESRCH;
+        }
+        else
+        {
+            *out = p;
+            rc = 0;
+        }
+        break;
     }
-
     spin_unlock_irqrestore(&sched_state_lock, flags);
-    return n;
+
+    if (rc == -ESRCH && saw_non_leader)
+        return -EINVAL;
+    return rc;
+}
+
+void sched_visit_tasks(sched_task_visit_fn fn, void *ctx)
+{
+    uint32_t flags;
+
+    if (!fn)
+        return;
+
+    spin_lock_irqsave(&sched_state_lock, &flags);
+    for (sched_task_t *t = all_tasks; t; t = t->all_next)
+        (void)fn(ctx, t->proc, t);
+    spin_unlock_irqrestore(&sched_state_lock, flags);
 }
 
 void sched_sleep(uint32_t ticks)
@@ -1320,18 +2081,20 @@ void sched_exit(int status)
          * process waitable and keeps the leader zombie for the parent. */
         if (process_detach_thread(proc))
         {
+            /* Tell the parent before orphans are reparented to init. */
+            notify_parent_locked(proc, SIGCHLD);
+
             /*
              * Orphan reparenting: adopt any remaining children (alive or
              * zombie) to init so they can still be reaped instead of
              * leaking forever.
              */
-            const uint32_t adopter = init_pid();
-            if (adopter != 0 && proc->pid != adopter)
+            if (proc->pid != SCHED_INIT_PID)
             {
                 for (sched_task_t *t = all_tasks; t; t = t->all_next)
                 {
                     if (t->proc && t->proc->parent_pid == proc->pid)
-                        t->proc->parent_pid = adopter;
+                        t->proc->parent_pid = SCHED_INIT_PID;
                 }
             }
         }
@@ -1366,6 +2129,7 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
         sched_task_t *retired = NULL;
         sched_task_t *reply_to = NULL;
         uint32_t reply_tid = 0;
+        uint64_t reply_token = 0;
         object_header_t *reply_obj = NULL;
         uint32_t flags;
 
@@ -1376,7 +2140,12 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
             if (t == cur || t->proc != proc || t->state == TASK_ZOMBIE)
                 continue;
 
-            if (t->on_cpu != 0)
+            /*
+             * A thread currently executing on a CPU or holding a stack-pinned
+             * IPC v2 wait record must unwind cooperatively so its stack node
+             * is unlinked under ep->lock and pinned refs are released cleanly.
+             */
+            if (t->on_cpu != 0 || t->ipc_wait_active != NULL)
             {
                 t->exit_requested = 1;
                 if (t->state == TASK_BLOCKED)
@@ -1388,6 +2157,8 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
                     timeout_disarm(t);
                     t->ipc_status = (uint32_t)(-EINTR);
                     t->state = TASK_READY;
+                    if (t->on_cpu == 0)
+                        enqueue_on(pick_cpu(), t);
                 }
                 running++;
                 continue;
@@ -1406,9 +2177,11 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
 
             reply_to = t->ipc_reply_to;
             reply_tid = t->ipc_reply_tid;
+            reply_token = t->ipc_reply_token;
             reply_obj = t->ipc_reply_object;
             t->ipc_reply_to = NULL;
             t->ipc_reply_tid = 0;
+            t->ipc_reply_token = 0;
             t->ipc_reply_object = NULL;
 
             t->state = TASK_ZOMBIE;
@@ -1426,7 +2199,9 @@ static void retire_other_threads(process_t *proc, sched_task_t *cur)
              * sched_state_lock to preserve lock ordering.  @proc is still
              * pinned by @cur, so @retired cannot be reaped yet.
              */
-            if (reply_to || reply_obj)
+            if (reply_token != 0)
+                ipc_abort_reply_v2_parts(reply_obj, reply_token);
+            else if (reply_to || reply_obj)
                 ipc_abort_reply_parts(reply_to, reply_tid, reply_obj);
             arch_thread_exit_tls(retired);
             process_detach_thread(proc);
@@ -1494,11 +2269,8 @@ uint32_t sched_alloc_pid(void)
     for (;;)
     {
         cand = next_pid++;
-        if (cand == 0 || cand > 0x7FFFFFFFu)
-        {
-            next_pid = 2;
-            cand = next_pid++;
-        }
+        if (next_pid > 0x7FFFFFFFu)
+            next_pid = SCHED_FIRST_DYNAMIC_PID;
 
         int in_use = 0;
         for (sched_task_t *t = all_tasks; t; t = t->all_next)
@@ -1515,140 +2287,4 @@ uint32_t sched_alloc_pid(void)
 
     spin_unlock_irqrestore(&sched_state_lock, flags);
     return cand;
-}
-
-/*
- * Record init's PID.  Called once, by arch_start_init() (kernel/mm/sched.c
- * owns the PID counter, the arch-specific spawn lives in arch/<arch>).
- */
-void sched_set_init_pid(uint32_t pid)
-{
-    __atomic_store_n(&first_user_pid, pid, __ATOMIC_RELAXED);
-}
-
-uint32_t init_pid(void)
-{
-    return __atomic_load_n(&first_user_pid, __ATOMIC_RELAXED);
-}
-
-/* ------------------------------------------------------------------ */
-/* Diagnostic dump                                                     */
-/* ------------------------------------------------------------------ */
-
-static const char *state_name(task_state_t s)
-{
-    switch (s)
-    {
-        case TASK_RUNNING: return "RUNNING";
-        case TASK_READY:   return "READY";
-        case TASK_BLOCKED: return "SLEEP";
-        case TASK_ZOMBIE:  return "ZOMBIE";
-    }
-    return "?";
-}
-
-/* Print @s left-aligned in a @width column (never truncates @s). */
-static void dump_str_pad(const char *s, int width)
-{
-    int n = 0;
-
-    while (s && s[n])
-    {
-        console_putc(s[n]);
-        n++;
-    }
-    while (n++ < width)
-        console_putc(' ');
-}
-
-/* Decimal digits of @v (at least one). */
-static int dec_digits(uint32_t v)
-{
-    int n = 1;
-
-    while (v >= 10)
-    {
-        v /= 10;
-        n++;
-    }
-    return n;
-}
-
-/* Print @value in decimal, left-aligned in a @width column. */
-static void dump_dec_pad(uint32_t value, int width)
-{
-    int n = dec_digits(value);
-
-    console_putdec(value);
-    while (n++ < width)
-        console_putc(' ');
-}
-
-/*
- * ps: one row per THREAD.
- *
- *   PID    thread-group id (the process)
- *   TID    thread id (equal to PID for the leader)
- *   COMM   the process's executable basename; every thread of one
- *          process shows the same name
- *   STATE  scheduler state
- *   CPU    index of the CPU running the thread, '-' if none
- *
- * The old separate "CPU CURRENT" section is folded into this table: a
- * running thread has on_cpu set, so the task each CPU runs is exactly the
- * row naming that CPU.  PIDs are decimal now (they used to be raw
- * pointer-width hex).
- */
-void sched_dump(void)
-{
-    struct dump_row
-    {
-        uint32_t pid;
-        uint32_t tid;
-        uint32_t on_cpu;
-        task_state_t state;
-        char comm[PROCESS_COMM_LEN];
-    };
-    struct dump_row rows[64];
-    int count = 0;
-    uint32_t flags;
-
-    /*
-     * Snapshot under sched_state_lock, then release before calling console
-     * I/O so we never nest console_lock under sched_state_lock or stall
-     * other CPUs on serial output.
-     */
-    spin_lock_irqsave(&sched_state_lock, &flags);
-    for (sched_task_t *node = all_tasks; node && count < 64;
-         node = node->all_next)
-    {
-        rows[count].pid = node->proc ? node->proc->pid : node->pid;
-        rows[count].tid = node->pid;
-        rows[count].on_cpu = node->on_cpu;
-        rows[count].state = node->state;
-        if (node->proc)
-            memcpy(rows[count].comm, node->proc->comm, PROCESS_COMM_LEN);
-        else
-        {
-            rows[count].comm[0] = '-';
-            rows[count].comm[1] = '\0';
-        }
-        rows[count].comm[PROCESS_COMM_LEN - 1] = '\0';
-        count++;
-    }
-    spin_unlock_irqrestore(&sched_state_lock, flags);
-
-    console_puts("PID      TID      COMM             STATE   CPU\n");
-    for (int i = 0; i < count; i++)
-    {
-        dump_dec_pad(rows[i].pid, 9);
-        dump_dec_pad(rows[i].tid, 9);
-        dump_str_pad(rows[i].comm, 17);
-        dump_str_pad(state_name(rows[i].state), 8);
-        if (rows[i].on_cpu)
-            console_putdec(rows[i].on_cpu - 1);
-        else
-            console_putc('-');
-        console_puts("\n");
-    }
 }

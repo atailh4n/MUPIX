@@ -15,6 +15,7 @@
 #include <kernel/vfs.h>
 #include <kernel/sched.h>
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -98,6 +99,55 @@ sched_task_t *sched_get_current(void)
     /* The shared state (uid/gid, cwd, ...) now lives in the process. */
     test_task.proc = &test_proc;
     return &test_task;
+}
+
+/* cred.c's process-side helpers for the host build. */
+process_t *current_proc(void)
+{
+    return &test_proc;
+}
+
+void panic(const char *msg)
+{
+    fprintf(stderr, "unexpected kernel panic: %s\n", msg ? msg : "(null)");
+    abort();
+}
+
+/*
+ * The permission tests act as an identity with an explicit capability set.
+ * The process mirror (test_proc.uid/gid) is kept in sync by cred_commit(),
+ * so the legacy helpers below still see the same values.
+ */
+static void test_set_identity(uint32_t uid, uint32_t gid)
+{
+    cred_t *next;
+
+    if (!test_proc.cred)
+    {
+        test_proc.cred = cred_alloc_initial();
+        if (!test_proc.cred)
+            return;
+    }
+
+    next = cred_prepare(test_proc.cred);
+    if (!next)
+        return;
+    next->uid = next->euid = next->suid = uid;
+    next->gid = next->egid = next->sgid = gid;
+    cred_commit(&test_proc, next);
+}
+
+static void test_set_caps(cap_t caps)
+{
+    cred_t *next;
+
+    if (!test_proc.cred)
+        return;
+    next = cred_prepare(test_proc.cred);
+    if (!next)
+        return;
+    cred_set_caps(next, caps, caps, 0);
+    cred_commit(&test_proc, next);
 }
 
 /* ------------------------------------------------------------------ */
@@ -222,7 +272,7 @@ static ram_node_t *node_new_dynamic(const char *name, bool is_dir)
 
 /* ---------------------------- inode ops ---------------------------- */
 
-static vfs_inode_t *ram_make_inode(vfs_super_t *sb, ram_node_t *node)
+static vfs_inode_t *ram_make_inode(mount_t *sb, ram_node_t *node)
 {
     vfs_inode_t *inode = kmalloc(sizeof(*inode));
 
@@ -233,9 +283,7 @@ static vfs_inode_t *ram_make_inode(vfs_super_t *sb, ram_node_t *node)
     inode->ino = next_inode_ino++;
     inode->type = node->is_dir ? VFS_DIR : VFS_FILE;
     inode->size = node->is_dir ? 0 : node->size;
-    inode->mode = node->mode;
-    inode->uid = node->uid;
-    inode->gid = node->gid;
+    object_security_init(&inode->security, node->uid, node->gid, node->mode);
     inode->nlink = 1;
     inode->refcount = 1;
     inode->sb = sb;
@@ -348,7 +396,7 @@ static int ram_stat(vfs_inode_t *inode, vfs_stat_t *out)
     out->ino = inode->ino;
     out->type = inode->type;
     out->size = inode->size;
-    out->mode = inode->mode;
+    out->mode = inode->security.mode;
     out->nlink = inode->nlink;
     return VFS_OK;
 }
@@ -481,7 +529,7 @@ static void ram_destroy_inode(vfs_inode_t *inode)
     inodes_destroyed++;
 }
 
-static void ram_destroy_super(vfs_super_t *sb)
+static void ram_destroy_super(mount_t *sb)
 {
     (void)sb;
 }
@@ -491,7 +539,7 @@ static const vfs_super_ops_t ram_super_ops = {
     .destroy_super = ram_destroy_super,
 };
 
-static int ram_mount_common(vfs_super_t *sb, ram_node_t *root)
+static int ram_mount_common(mount_t *sb, ram_node_t *root)
 {
     vfs_inode_t *inode;
 
@@ -509,20 +557,20 @@ static int ram_mount_common(vfs_super_t *sb, ram_node_t *root)
     return VFS_OK;
 }
 
-static int ram_mount_a(vfs_super_t *sb, block_device_t *dev)
+static int ram_mount_a(mount_t *sb, void *dev)
 {
     (void)dev;
     return ram_mount_common(sb, mount_a_root);
 }
 
-static int ram_mount_b(vfs_super_t *sb, block_device_t *dev)
+static int ram_mount_b(mount_t *sb, void *dev)
 {
     (void)dev;
     return ram_mount_common(sb, mount_b_root);
 }
 
 /* Mount tree A read-only: no write/create/unlink/mkdir/truncate ops. */
-static int ram_mount_ro(vfs_super_t *sb, block_device_t *dev)
+static int ram_mount_ro(mount_t *sb, void *dev)
 {
     int rc = ram_mount_common(sb, mount_a_root);
 
@@ -629,9 +677,14 @@ static void test_begin(void)
     mount_a_root = NULL;
     mount_b_root = NULL;
     ram_dynamic_cleanup();
-    /* Every test starts as root; permission tests change this. */
-    test_proc.uid = 0;
-    test_proc.gid = 0;
+    /*
+     * Every test starts as the privileged boot identity: uid/gid 0 with
+     * CAP_DAC_OVERRIDE (the old "root bypasses DAC" behavior, now expressed
+     * as a capability).  Permission tests clear the capability to exercise
+     * pure DAC.
+     */
+    test_set_identity(0, 0);
+    test_set_caps(CAP_DAC_OVERRIDE);
 }
 
 static bool same_inode(const char *a, const char *b)
@@ -676,9 +729,14 @@ static int read_all(const char *path, char *buf, size_t cap, size_t *out)
     return rc;
 }
 
+/* Blocks allocated before the test run (the process cred) stay live. */
+static size_t baseline_alloc;
+static size_t baseline_free;
+
 static void expect_balance(const char *msg)
 {
-    TEST_ASSERT_EQ(alloc_blocks, free_blocks, msg);
+    TEST_ASSERT_EQ(alloc_blocks - baseline_alloc,
+                   free_blocks - baseline_free, msg);
 }
 
 /* ------------------------------------------------------------------ */
@@ -957,12 +1015,16 @@ static void test_paths(void)
                        "a component longer than 255 is rejected");
     }
 
-    /* 4 x 255-byte components + slashes = 1024 bytes. */
+    /* Fill exactly VFS_PATH_MAX bytes with '/'-separated components. */
     pos = 0;
-    for (int i = 0; i < 4; i++) {
+    while (pos < VFS_PATH_MAX) {
+        size_t chunk = VFS_PATH_MAX - pos - 1;
+
         long_path[pos++] = '/';
-        memset(long_path + pos, 'b', 255);
-        pos += 255;
+        if (chunk > VFS_NAME_MAX)
+            chunk = VFS_NAME_MAX;
+        memset(long_path + pos, 'b', chunk);
+        pos += chunk;
     }
     long_path[pos] = '\0';
     {
@@ -1170,8 +1232,8 @@ static void test_permissions(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_proc.uid = 1000;
-    test_proc.gid = 1000;
+    test_set_caps(0);
+    test_set_identity(1000, 1000);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "owner may read");
     vfs_close(file);
@@ -1179,24 +1241,23 @@ static void test_permissions(void)
                    "owner may write");
     vfs_close(file);
 
-    test_proc.uid = 2000; /* same group, group bits are r-- */
-    test_proc.gid = 1000;
+    test_set_identity(2000, 1000); /* same group, group bits are r-- */
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "group may read");
     vfs_close(file);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_WRONLY, &file), VFS_ERR_ACCESS,
                    "group may not write");
 
-    test_proc.uid = 2000; /* neither owner nor group: other bits are --- */
-    test_proc.gid = 2000;
+    test_set_identity(2000, 2000); /* neither owner nor group: other is --- */
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
                    "other is denied");
 
-    test_proc.uid = 0; /* root bypasses DAC */
-    test_proc.gid = 0;
+    test_set_identity(0, 0);
+    test_set_caps(CAP_DAC_OVERRIDE);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDWR, &file), VFS_OK,
-                   "root bypasses DAC");
+                   "CAP_DAC_OVERRIDE bypasses DAC");
     vfs_close(file);
+    test_set_caps(0);
 
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
     expect_balance("allocator balanced");
@@ -1213,27 +1274,26 @@ static void test_permission_traversal(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_proc.uid = 1000;
-    test_proc.gid = 1000;
+    test_set_caps(0);
+    test_set_identity(1000, 1000);
     TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_OK,
                    "owner traverses a 0700 directory");
     vfs_inode_dereference(inode);
 
-    test_proc.uid = 2000;
-    test_proc.gid = 2000;
+    test_set_identity(2000, 2000);
     TEST_ASSERT_EQ(vfs_lookup("/d700/inside", &inode), VFS_ERR_ACCESS,
                    "another uid is denied 0700 traversal");
 
-    test_proc.uid = 1000;
-    test_proc.gid = 1000;
+    test_set_identity(1000, 1000);
     TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_ERR_ACCESS,
                    "0644 denies traversal (no x) even for read");
 
-    test_proc.uid = 0;
-    test_proc.gid = 0;
+    test_set_identity(0, 0);
+    test_set_caps(CAP_DAC_OVERRIDE);
     TEST_ASSERT_EQ(vfs_lookup("/d644/inside2", &inode), VFS_OK,
-                   "root traverses a 0644 directory");
+                   "CAP_DAC_OVERRIDE traverses a 0644 directory");
     vfs_inode_dereference(inode);
+    test_set_caps(0);
 
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
     expect_balance("allocator balanced");
@@ -1249,8 +1309,8 @@ static void test_permission_mutation(void)
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    test_proc.uid = 1000;
-    test_proc.gid = 1000;
+    test_set_caps(0);
+    test_set_identity(1000, 1000);
 
     /* d500 is r-x for its owner: write is missing. */
     TEST_ASSERT_EQ(vfs_create("/d500/new", 0666, NULL), VFS_ERR_ACCESS,
@@ -1277,17 +1337,19 @@ static void test_permission_vs_read_only(void)
     mount_a_root = build_tree_a(a);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_ro, NULL), VFS_OK,
                    "mount a read-only filesystem");
-    test_proc.uid = 0;
+    test_set_identity(0, 0);
+    test_set_caps(CAP_DAC_OVERRIDE);
     TEST_ASSERT_EQ(vfs_create("/x", 0666, NULL), VFS_ERR_READ_ONLY,
-                   "root on a read-only fs gets READ_ONLY");
+                   "a DAC-authorized create on a read-only fs gets READ_ONLY");
+    test_set_caps(0);
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
 
     test_begin();
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK,
                    "mount a writable filesystem");
-    test_proc.uid = 1000;
-    test_proc.gid = 1000;
+    test_set_caps(0);
+    test_set_identity(1000, 1000);
     TEST_ASSERT_EQ(vfs_create("/d500/x", 0666, NULL), VFS_ERR_ACCESS,
                    "a permission failure is ACCESS");
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
@@ -1299,44 +1361,138 @@ static void test_credentials(void)
 {
     ram_node_t n[9];
     vfs_file_t *file = NULL;
+    cred_t *cur;
+    cred_t *next;
 
     printf("\n=== Test: credential changes ===\n");
     test_begin();
     mount_a_root = build_tree_perm(n);
     TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
 
-    /*
-     * Safe drop order: setgid() first while still root, setuid() last.
-     * Both operations are gated on euid 0, not on the current gid.
-     */
-    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 1000), 0,
-                   "root may setgid(1000)");
-    TEST_ASSERT_EQ(test_proc.gid, 1000, "gid is now 1000");
-    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
-                   "root may setuid(1000)");
-    TEST_ASSERT_EQ(test_proc.uid, 1000, "uid is now 1000");
+    test_set_caps(0);
+    test_set_identity(0, 0);
+    cur = test_proc.cred;
 
-    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 0), -1,
-                   "a non-root task cannot regain gid 0");
-    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 2000), -1,
-                   "a non-root task cannot widen its gid");
-    TEST_ASSERT_EQ(sched_task_setgid(&test_task, 1000), 0,
-                   "re-setting the own gid is a no-op");
-    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 0), -1,
-                   "a dropped task cannot regain root");
-    TEST_ASSERT_EQ(test_proc.uid, 1000, "uid stays 1000");
-    TEST_ASSERT_EQ(sched_task_setuid(&test_task, 1000), 0,
-                   "re-setting the own uid is a no-op");
+    /* Without CAP_SETUID only an identity-preserving change is allowed. */
+    next = cred_prepare(cur);
+    TEST_ASSERT_EQ(security_check_setuid_family(cur, SEC_SETUID, 1000, next),
+                   -EPERM, "setuid(1000) without CAP_SETUID is refused");
+    cred_put(next);
 
-    /* The VFS check reads the current task's credentials. */
+    /* With the capability any value is allowed, including the way back. */
+    test_set_caps(CAP_SETUID | CAP_SETGID);
+    cur = test_proc.cred;
+    next = cred_prepare(cur);
+    TEST_ASSERT_EQ(security_check_setuid_family(cur, SEC_SETUID, 1000, next),
+                   0, "CAP_SETUID allows setuid(1000)");
+    TEST_ASSERT_EQ(security_check_setuid_family(next, SEC_SETUID, 0, NULL),
+                   0, "CAP_SETUID still allows going back");
+    cred_commit(&test_proc, next);
+    TEST_ASSERT_EQ(test_proc.cred->euid, 1000, "effective uid is 1000");
+    TEST_ASSERT_EQ(test_proc.cred->uid, 1000, "real uid moved too");
+
+    test_set_caps(0);
+    next = cred_prepare(test_proc.cred);
+    TEST_ASSERT_EQ(security_check_setuid_family(test_proc.cred, SEC_SETUID, 0,
+                                                next),
+                   -EPERM, "without CAP_SETUID the old id is unreachable");
+    cred_put(next);
+
+    /* The VFS check reads the current process credential. */
+    test_set_identity(1000, 1000);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_OK,
                    "uid 1000 may read the 0640 file");
     vfs_close(file);
-    test_proc.uid = 2000;
-    test_proc.gid = 2000;
+    test_set_identity(2000, 2000);
     TEST_ASSERT_EQ(vfs_open("/f640", VFS_O_RDONLY, &file), VFS_ERR_ACCESS,
                    "the same open is denied for uid 2000");
 
+    TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
+    expect_balance("allocator balanced");
+}
+
+/* 15b. chmod / chown / ACL metadata through the VFS helpers (Auth-A A8). */
+static void test_vfs_metadata(void)
+{
+    ram_node_t n[9];
+    vfs_file_t *file = NULL;
+    vfs_inode_t *inode;
+    acl_t *acl = NULL;
+    acl_t *mask_acl = NULL;
+    size_t done = 0;
+
+    printf("\n=== Test: chmod / chown / ACL metadata ===\n");
+    test_begin();
+    mount_a_root = build_tree_a(n);
+    TEST_ASSERT_EQ(vfs_mount("/", &ram_fs_a, NULL), VFS_OK, "mount root");
+    test_set_identity(0, 0);
+    test_set_caps(CAP_ALL_AUTH_A);
+
+    TEST_ASSERT_EQ(vfs_open("/wfile.txt", VFS_O_RDWR, &file), VFS_OK,
+                   "open the writable file");
+    inode = file->inode;
+
+    TEST_ASSERT_EQ(vfs_chmod(inode, 04755), 0, "the owner may chmod");
+    TEST_ASSERT_EQ(inode->security.mode, 04755, "the mode is applied");
+
+    /* K12: a write drops S_ISUID and, with group-exec set, S_ISGID. */
+    TEST_ASSERT_EQ(vfs_chmod(inode, 06755), 0, "mode 06755");
+    TEST_ASSERT_EQ(vfs_write(file, "x", 1, &done), VFS_OK, "write one byte");
+    TEST_ASSERT_EQ(inode->security.mode & 06000, 0,
+                   "a write clears the set-id bits");
+
+    /* K12: chown always clears both set-id bits on a regular file. */
+    TEST_ASSERT_EQ(vfs_chmod(inode, 06755), 0, "mode 06755 again");
+    TEST_ASSERT_EQ(vfs_chown(inode, 1000, 1000), 0, "CAP_CHOWN may chown");
+    TEST_ASSERT_EQ(inode->security.owner_uid, 1000, "owner changed");
+    TEST_ASSERT_EQ(inode->security.owner_gid, 1000, "group changed");
+    TEST_ASSERT_EQ(inode->security.mode & 06000, 0, "chown clears both bits");
+
+    /* A no-op chown (both ids -1) is still a chown: it clears the bits. */
+    TEST_ASSERT_EQ(vfs_chmod(inode, 04755), 0, "mode 04755");
+    TEST_ASSERT_EQ(vfs_chown(inode, (uid_t)-1, (gid_t)-1), 0,
+                   "a no-op chown succeeds for the owner");
+    TEST_ASSERT_EQ(inode->security.mode & 04000, 0,
+                   "the no-op chown cleared S_ISUID");
+
+    TEST_ASSERT_EQ(vfs_chown(inode, 0, 0), 0, "back to the boot owner");
+
+    /* ACL: get derives from the mode, set is COW and resyncs the mode. */
+    TEST_ASSERT_EQ(vfs_acl_get(inode, &acl), 0, "acl_get succeeds");
+    TEST_ASSERT(acl != NULL && acl->n == 3, "an ACL-less file yields 3 entries");
+    acl_put(acl);
+    acl = NULL;
+
+    TEST_ASSERT_EQ(acl_from_mode(0644, &mask_acl), 0, "build a mode ACL");
+    TEST_ASSERT_EQ(acl_set_entry(mask_acl, ACL_USER, 1234, ACL_READ), 0,
+                   "add a named user");
+    TEST_ASSERT_EQ(acl_set_entry(mask_acl, ACL_MASK, 0,
+                                 ACL_READ | ACL_WRITE), 0, "add a mask");
+    TEST_ASSERT_EQ(vfs_acl_set(inode, mask_acl), 0, "acl_set succeeds");
+    TEST_ASSERT_EQ(inode->security.mode & 0777, 0664,
+                   "acl_set resyncs the mode (group = mask)");
+    acl_put(mask_acl);
+    mask_acl = NULL;
+
+    TEST_ASSERT_EQ(vfs_acl_get(inode, &acl), 0, "acl_get reads it back");
+    TEST_ASSERT(acl != NULL && acl->n == 5, "the stored ACL has 5 entries");
+    acl_put(acl);
+    acl = NULL;
+
+    TEST_ASSERT_EQ(vfs_acl_delete(inode), 0, "acl_delete succeeds");
+    TEST_ASSERT(inode->security.acl == NULL, "the ACL is gone");
+
+    /* chmod on a foreign file needs CAP_FOWNER (-EPERM otherwise). */
+    test_set_identity(1000, 1000);
+    test_set_caps(0);
+    TEST_ASSERT_EQ(vfs_chmod(inode, 0644), -EPERM,
+                   "a foreign chmod without CAP_FOWNER is EPERM");
+    TEST_ASSERT_EQ(vfs_chown(inode, 5000, 0), -EPERM,
+                   "a foreign chown without CAP_CHOWN is EPERM");
+    test_set_identity(0, 0);
+    test_set_caps(CAP_ALL_AUTH_A);
+
+    vfs_close(file);
     TEST_ASSERT_EQ(vfs_umount("/"), VFS_OK, "unmount root");
     expect_balance("allocator balanced");
 }
@@ -1349,6 +1505,14 @@ int main(void)
 {
     printf("VFS Core Tests\n");
     printf("==============\n");
+
+    /* The process identity lives in one cred for the whole run. */
+    test_proc.cred = cred_alloc_initial();
+    if (!test_proc.cred)
+        return 2;
+    test_task.proc = &test_proc;
+    baseline_alloc = alloc_blocks;
+    baseline_free = free_blocks;
 
     test_mount_boundary();
     test_mount_dotdot();
@@ -1365,6 +1529,10 @@ int main(void)
     test_permission_mutation();
     test_permission_vs_read_only();
     test_credentials();
+    test_vfs_metadata();
+
+    cred_put(test_proc.cred);
+    test_proc.cred = NULL;
 
     printf("\n==============\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

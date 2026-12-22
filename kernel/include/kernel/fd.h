@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -51,10 +51,14 @@ struct sched_task;
  * libc/include/unistd.h:
  *
  *   ino   - filesystem inode number
- *   type  - MUPIX_S_IFREG (0) or MUPIX_S_IFDIR (1)
- *   size  - file size in bytes (0 for directories)
- *   mode  - permission bits (not enforced yet)
+ *   type  - MUPIX_S_IFREG (0), MUPIX_S_IFDIR (1), MUPIX_S_IFCHR (2) or
+ *           MUPIX_S_IFBLK (3)
+ *   size  - file size in bytes (0 for directories and device nodes)
+ *   mode  - permission bits
  *   nlink - link count
+ *   uid   - owner (boot policy verification needs it)
+ *   gid   - owning group
+ *   rdev  - device id of a character/block node, 0 otherwise
  */
 struct mupix_stat {
     uint32_t ino;
@@ -62,10 +66,15 @@ struct mupix_stat {
     uint32_t size;
     uint32_t mode;
     uint32_t nlink;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t rdev;
 };
 
 #define MUPIX_S_IFREG 0u
 #define MUPIX_S_IFDIR 1u
+#define MUPIX_S_IFCHR 2u
+#define MUPIX_S_IFBLK 3u
 
 /*
  * Userspace O_* bits the fd layer handles itself (mirrored in
@@ -93,6 +102,7 @@ struct mupix_stat {
 #define FD_F_GETFL          3
 #define FD_F_SETFL          4
 #define FD_F_DUPFD_CLOEXEC  1030
+#define FD_F_ENDPOINT_STATUS 2048 /* live: 0, dead: -EPIPE, wrong type: -EINVAL */
 
 /**
  * fd_open - Resolve @path through the VFS and install a descriptor
@@ -123,6 +133,13 @@ int fd_close(int fd);
  * non-directory or -EBADF for an invalid handle.
  */
 int fd_readdir(int fd, char *name, size_t cap);
+
+/**
+ * fd_dir_tell / fd_dir_restore_pos - Save and conditionally roll back a
+ * directory cursor when a subsequent copy_to_user() faults.
+ */
+int fd_dir_tell(int fd, uint32_t *pos_out);
+void fd_dir_restore_pos(int fd, uint32_t expected_after, uint32_t old_pos);
 
 /**
  * fd_stat_path - Stat @path (path-based, chosen over fd-based)
@@ -240,6 +257,14 @@ void fd_close_cloexec(void);
 object_header_t *fd_get_object(int fd, uint32_t access);
 
 /**
+ * fd_get_object_err - Like fd_get_object(), distinguishing -EBADF vs -EACCES
+ *
+ * Returns 0 with a referenced object in @*out, -EBADF for an invalid/closed
+ * descriptor, or -EACCES when the descriptor is open but lacks @access.
+ */
+int fd_get_object_err(int fd, uint32_t access, object_header_t **out);
+
+/**
  * fd_open_object_at - Open @name below @dir and install a descriptor atomically
  *
  * Resolves @name below @dir with @access under the current process's uid,
@@ -257,6 +282,43 @@ int fd_open_object_at(object_header_t *dir, const char *name, uint32_t access);
  * errno (-EMFILE when full); on failure the caller still owns @object.
  */
 int fd_install_object(object_header_t *object, uint32_t granted_access);
+
+/**
+ * fd_install_object_for_task - Install @object into @target's fd table
+ *
+ * Same ownership contract as fd_install_object(), targeting @target->proc.
+ * Safe to call without holding any IPC endpoint lock.
+ */
+int fd_install_object_for_task(struct sched_task *target,
+                               object_header_t *object,
+                               uint32_t granted_access);
+
+/**
+ * fd_close_for_task - Close @fd in @target's process table
+ *
+ * Used by IPC v2 to roll back a newly installed capability fd if delivery
+ * fails or faults before reaching userland.
+ */
+int fd_close_for_task(struct sched_task *target, int fd);
+
+/**
+ * Sentinel for fd_resolve_for_transfer(): preserve sender's granted rights.
+ */
+#define FD_TRANSFER_RIGHTS_SAME 0xFFFFFFFFu
+
+/**
+ * fd_resolve_for_transfer - Validate and pin @cap_fd before IPC v2 queueing
+ *
+ * Resolves @cap_fd in @sender's table, requires OBJECT_ACCESS_TRANSFER, checks
+ * that @req_rights (unless FD_TRANSFER_RIGHTS_SAME) is a subset of the
+ * sender's granted mask (returning -EACCES otherwise), and returns a pinned
+ * reference in @*out_obj and the effective rights in @*out_rights.
+ * @cap_fd == -1 succeeds with @*out_obj = NULL and @*out_rights = 0.
+ */
+int fd_resolve_for_transfer(struct sched_task *sender, int cap_fd,
+                            uint32_t req_rights,
+                            object_header_t **out_obj,
+                            uint32_t *out_rights);
 
 /**
  * fd_install_handle - Install an already-created handle in the lowest free fd
@@ -299,5 +361,23 @@ int fd_capability_transfer(struct sched_task *sender, int cap_fd,
  * the standard descriptors, so the shell and libc always have a console).
  */
 void fd_install_console_std(void);
+
+/*
+ * Descriptor-based metadata operations (Auth-A A8).  Each resolves @fd to
+ * its VFS file, requires the handle right below (attenuation: a handle
+ * restricted further cannot change metadata), then runs the VFS check:
+ *
+ *   fd_chmod / fd_chown / fd_acl_set / fd_acl_delete  require WRITE
+ *   fd_acl_get                                       requires READ
+ *
+ * The DAC decision itself is in kernel/fs/vfs.c (R_SETATTR / chown rules).
+ * All return 0 on success or a negative errno (-EBADF, -EACCES, -EPERM,
+ * -EROFS, -EINVAL, -ENOTSUP ...).
+ */
+int fd_chmod(int fd, uint16_t mode);
+int fd_chown(int fd, uid_t uid, gid_t gid);
+int fd_acl_get(int fd, acl_t **out);
+int fd_acl_set(int fd, const acl_t *acl);
+int fd_acl_delete(int fd);
 
 #endif /* KERNEL_FD_H */

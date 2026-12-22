@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -33,7 +33,7 @@
 #define PTE_NX      (1ULL << 63)
 #define PTE_ADDR_MASK 0x000FFFFFFFFFF000ULL
 
-/* Portable permission flags accepted by map_user_page() (matches riscv64). */
+/* map_user_page() accepts R/W/X. Zero permissions select PROT_NONE. */
 #define PAGING_PAGE_R        (1ULL << 1)
 #define PAGING_PAGE_W        (1ULL << 2)
 #define PAGING_PAGE_X        (1ULL << 3)
@@ -60,6 +60,14 @@ void paging_unmap_kernel_page(uint64_t vaddr);
 
 bool paging_user_range_ok(uintptr_t addr, size_t len, bool write);
 bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr);
+
+/*
+ * Resident user bytes of the address space rooted at @dir_phys (0 = the
+ * kernel directory).  Walks the given PML4 instead of the active CR3, so
+ * PROC_VM can inspect another process; huge user leaves are counted as
+ * their full page span.
+ */
+uint64_t paging_user_rss(phys_addr_t dir_phys);
 bool paging_user_range_free(uintptr_t addr, size_t len);
 bool paging_user_range_in_bounds(uintptr_t addr, size_t len);
 
@@ -70,5 +78,6 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
                          uint32_t prot);
 
 void paging_tlb_shootdown(void);
+uint64_t paging_direct_map_end(void);
 
 #endif /* ARCH_AMD64_PAGING_H */

@@ -25,7 +25,37 @@ void console_putc(char c) { (void)c; }
 void console_put_hex(uint32_t v) { (void)v; }
 void *kmalloc(size_t sz) { return malloc(sz); }
 void kfree(void *p) { free(p); }
-void vfs_super_inode_added(vfs_super_t *sb) { (void)sb; }
+void vfs_super_inode_added(mount_t *m) { (void)m; }
+
+/* The wrapper constructor the mupixfs mount callback uses; the parser test
+ * never mounts, so it only needs the symbol for linking. */
+struct vfs_inode *vfs_provider_inode(mount_t *m, prov_node_t *node)
+{
+    (void)m;
+    (void)node;
+    return 0;
+}
+
+/* The inode reference helpers mupixfs.c uses (the real ones live in
+ * kernel/fs/vfs.c, which this focused parser test does not link). */
+void vfs_inode_reference(vfs_inode_t *inode)
+{
+    if (inode)
+        inode->refcount++;
+}
+
+void vfs_inode_dereference(vfs_inode_t *inode)
+{
+    if (!inode)
+        return;
+    if (--inode->refcount == 0)
+    {
+        if (inode->sb && inode->sb->ops && inode->sb->ops->destroy_inode)
+            inode->sb->ops->destroy_inode(inode);
+        object_security_release(&inode->security);
+        free(inode);
+    }
+}
 
 static int tests_passed = 0;
 static int tests_failed = 0;
@@ -103,7 +133,7 @@ static void test_valid_image() {
     TEST_ASSERT_EQ(entries[1].size, 200, "Second file size");
     
     // Verify file data via the real kernel driver
-    mupixfs_init(img);
+    mupixfs_init(img, img_size);
     size_t sz1 = 0, sz2 = 0;
     uint8_t *file1_data = (uint8_t *)mupixfs_load_file("init", &sz1);
     TEST_ASSERT(file1_data != NULL && sz1 == 100, "mupixfs_load_file loads init");
@@ -132,9 +162,10 @@ static void test_truncated_image() {
     struct mupixfs_header *hdr = (struct mupixfs_header *)img;
     struct mupixfs_entry *entries = (struct mupixfs_entry *)((uint8_t *)img + sizeof(struct mupixfs_header));
     
-    // Check that we can detect truncation
-    int is_truncated = (hdr->image_size > truncated_size);
-    TEST_ASSERT(is_truncated, "Detects truncated image");
+    mupixfs_init(img, sizeof(*hdr) - 1);
+    TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Rejects incomplete header");
+    mupixfs_init(img, img_size - 1);
+    TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Rejects truncated initrd");
     
     // Check file boundary overflow detection
     int file1_overflow = (entries[0].offset + entries[0].size > truncated_size);
@@ -154,13 +185,13 @@ static void test_invalid_magic() {
     struct mupixfs_header *hdr = (struct mupixfs_header *)img;
     // Corrupt magic and verify real driver refuses it and clears state
     hdr->magic[0] = 'X';
-    mupixfs_init(img);
+    mupixfs_init(img, img_size);
     TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Driver rejects invalid magic");
 
     // Corrupt num_files exceeding image_size
     hdr->magic[0] = 'M';
     hdr->num_files = 100000;
-    mupixfs_init(img);
+    mupixfs_init(img, img_size);
     TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL, "Driver rejects oversized num_files");
     
     free(img);
@@ -221,7 +252,7 @@ static void test_offset_overflow() {
     /* Overlap with header/table (offset < data_start). */
     entries[1].offset = 4u;
     entries[1].size = 8u;
-    mupixfs_init(img);
+    mupixfs_init(img, img_size);
     TEST_ASSERT(mupixfs_load_file("init", NULL) == NULL,
                 "Driver rejects 32-bit offset+size wraparound");
     TEST_ASSERT(mupixfs_load_file("shell", NULL) == NULL,
@@ -234,7 +265,7 @@ static void test_offset_overflow() {
     char full64[65];
     memset(full64, 'Z', 64);
     full64[64] = '\0';
-    mupixfs_init(img);
+    mupixfs_init(img, img_size);
     size_t sz = 0;
     TEST_ASSERT(mupixfs_load_file(full64, &sz) != NULL && sz == 16,
                 "Driver safely handles non-NUL 64-byte filename");

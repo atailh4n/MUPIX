@@ -86,6 +86,7 @@ void apic_init(void)
     outb(0xA1, 0xFF);
 
     apic_active = true;
+    lapic_enable_nmis();
 
     console_puts("[OK] apic: LAPIC @0x");
     console_put_hex(lapic_phys_base());

@@ -13,6 +13,7 @@
 #include <arch/memlayout.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
+#include <arch/user.h>
 #include <kernel/acpi_madt.h>
 #include <kernel/console.h>
 #include <kernel/pmm.h>
@@ -81,6 +82,8 @@ static void smp_ap_entry(struct cpu *c)
 
     fpu_write_cr0(bsp_cr0);
     fpu_write_cr4(bsp_cr4);
+    if (arch_smap_enabled)
+        __asm__ volatile(".byte 0x0f, 0x01, 0xca" ::: "memory", "cc"); /* clac */
     fpu_init_live();
 
     if (lapic_init_ap() != 0)

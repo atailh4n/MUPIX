@@ -34,12 +34,19 @@ MAX_LEN = 80
 INDENT_WIDTH = 4  # the C style of this repository
 
 # Files that must carry an SPDX identifier when they are created.
-SPDX_SUFFIXES = (".c", ".h", ".S", ".ld", ".py", ".sh")
+SPDX_SUFFIXES = (".c", ".h", ".S", ".ld", ".py", ".sh", ".mk")
+SPDX_NAMES = ("Makefile", "make.config")
+
+# Embedded public-domain data (Daniel Hepper's font8x8) keeps its own
+# provenance note and deliberately carries no project license header.
+PUBLIC_DOMAIN_NAMES = ("font8x8.c", "font8x8.h")
 
 
 def eligible_for_spdx(path):
-    return path.endswith(SPDX_SUFFIXES) or path.rsplit("/", 1)[-1] in (
-        "Makefile",)
+    base = path.rsplit("/", 1)[-1]
+    if base in PUBLIC_DOMAIN_NAMES:
+        return False
+    return path.endswith(SPDX_SUFFIXES) or base in SPDX_NAMES
 
 
 def is_c_source(path):

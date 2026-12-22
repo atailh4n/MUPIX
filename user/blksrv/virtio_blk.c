@@ -6,7 +6,7 @@
  * user/blksrv/virtio_blk.c - virtio-blk backend of the block server (riscv64).
  *
  * The kernel's virtio-mmio transport is reimplemented here in user space
- * over the device's MMIO window (/devices/vda): reset, feature
+ * over the claimed device's MMIO window with reset, feature
  * negotiation, queue 0 setup, then one 3-descriptor request chain per
  * transfer (header, data, status).  The device is polled; no interrupt is
  * enabled.
@@ -118,6 +118,10 @@ typedef struct vb_priv {
     virtio_blk_hdr_t *hdr;
     volatile uint8_t *status;
     uint64_t hdr_pa;
+
+    int bounce_fd;
+    uint8_t *bounce;
+    uint64_t bounce_pa;
 
     uint64_t capacity;
     int read_only;
@@ -303,18 +307,23 @@ static int vb_setup(vb_priv_t *p, uint64_t ring_pa, uint8_t *ring)
     return BLKSRV_OK;
 }
 
-/* One request chain; @pa is the data buffer's physical address. */
+/* One request chain; @pa is the data buffer's physical address (0 => bounce). */
 static int vb_rw(blk_dev_t *d, uint64_t lba, uint32_t count, uint8_t *buf,
                  uintptr_t pa, int write)
 {
     vb_priv_t *p = d->priv;
+    const int use_bounce = (pa == 0);
 
-    if (pa == 0)
-        return BLKSRV_ERR_INVAL; /* virtio addresses memory physically */
+    if (use_bounce && (!p->bounce || p->bounce_pa == 0))
+        return BLKSRV_ERR_INVAL;
 
     while (count > 0) {
         const uint32_t chunk = count > VB_MAX_SECTORS ? VB_MAX_SECTORS : count;
         const uint32_t len = chunk * VB_SECTOR_SIZE;
+        const uint64_t data_pa = use_bounce ? p->bounce_pa : (uint64_t)pa;
+
+        if (use_bounce && write)
+            memcpy(p->bounce, buf, len);
 
         p->hdr->type = write ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
         p->hdr->reserved = 0;
@@ -326,7 +335,7 @@ static int vb_rw(blk_dev_t *d, uint64_t lba, uint32_t count, uint8_t *buf,
         p->desc[0].flags = VIRTQ_DESC_F_NEXT;
         p->desc[0].next = 1;
 
-        p->desc[1].addr = pa;
+        p->desc[1].addr = data_pa;
         p->desc[1].len = len;
         p->desc[1].flags = VIRTQ_DESC_F_NEXT |
                           (write ? 0 : VIRTQ_DESC_F_WRITE);
@@ -363,9 +372,13 @@ static int vb_rw(blk_dev_t *d, uint64_t lba, uint32_t count, uint8_t *buf,
         if (id != 0 || *p->status != 0)
             return BLKSRV_ERR_IO;
 
+        if (use_bounce && !write)
+            memcpy(buf, p->bounce, len);
+
         lba += chunk;
         buf += len;
-        pa += len;
+        if (!use_bounce)
+            pa += len;
         count -= chunk;
     }
     return BLKSRV_OK;
@@ -383,15 +396,19 @@ static int vb_write(blk_dev_t *d, uint64_t lba, uint32_t count,
     return vb_rw(d, lba, count, (uint8_t *)buf, pa, 1);
 }
 
-int virtio_blk_open(blk_dev_t *dev, const char *name)
+int virtio_blk_open(blk_dev_t *dev, const mupix_device_info_t *info)
 {
     static const size_t window = 1024u * 1024u;
     uint8_t *ring;
     uint64_t ring_pa;
+    uint32_t owner_gen = 0;
     int fd, ring_fd;
     int rc;
 
-    fd = device_open(name, DEVICE_ACCESS_READ | DEVICE_ACCESS_WRITE);
+    if (info->bus_type != DEVICE_BUS_VIRTIO_MMIO || info->device_id != 2u)
+        return BLKSRV_ERR_NODEV;
+    fd = device_claim(info->dev_id, info->dev_gen,
+                      DEVICE_ACCESS_READ | DEVICE_ACCESS_WRITE, &owner_gen);
     if (fd < 0)
         return BLKSRV_ERR_NODEV;
 
@@ -404,16 +421,19 @@ int virtio_blk_open(blk_dev_t *dev, const char *name)
 
     memset(&vb, 0, sizeof(vb));
     vb.regs = (volatile uint32_t *)regs;
+    vb.bounce_fd = -1;
 
     /* Rings + header/status: one contiguous, physically addressable run. */
     ring_fd = dma_create(VB_RING_BYTES);
     if (ring_fd < 0) {
+        device_release(fd);
         close(fd);
         return BLKSRV_ERR_IO;
     }
     ring = map_object_window(ring_fd, window);
     if (!ring) {
         close(ring_fd);
+        device_release(fd);
         close(fd);
         return BLKSRV_ERR_IO;
     }
@@ -421,24 +441,52 @@ int virtio_blk_open(blk_dev_t *dev, const char *name)
     if (ring_pa == 0 || ring_pa == (uint64_t)-1) {
         shm_unmap(ring);
         close(ring_fd);
+        device_release(fd);
         close(fd);
         return BLKSRV_ERR_IO;
     }
 
+    /* Optional DMA bounce buffer so plain SHM clients work seamlessly too. */
+    vb.bounce_fd = dma_create(VB_MAX_SECTORS * VB_SECTOR_SIZE);
+    if (vb.bounce_fd >= 0) {
+        vb.bounce = map_object_window(vb.bounce_fd, window);
+        const uintptr_t bpa = vb.bounce ? dma_phys(vb.bounce_fd) : (uintptr_t)-1;
+        if (bpa != 0 && bpa != (uintptr_t)-1) {
+            vb.bounce_pa = (uint64_t)bpa;
+        } else {
+            if (vb.bounce) {
+                shm_unmap(vb.bounce);
+                vb.bounce = 0;
+            }
+            close(vb.bounce_fd);
+            vb.bounce_fd = -1;
+        }
+    }
+
     rc = vb_setup(&vb, ring_pa, ring);
     if (rc != BLKSRV_OK) {
+        if (vb.bounce)
+            shm_unmap(vb.bounce);
+        if (vb.bounce_fd >= 0)
+            close(vb.bounce_fd);
         shm_unmap(ring);
         close(ring_fd);
+        device_release(fd);
         close(fd);
         return rc;
     }
 
     dev->fd = fd;
-    dev->name = name;
+    dev->name = info->name;
+    dev->dev_id = info->dev_id;
+    dev->dev_gen = info->dev_gen;
+    dev->owner_gen = owner_gen ? owner_gen : 1u;
+    dev->flags = vb.read_only ? BLOCK_V2_FLAG_RO : 0u;
     dev->sector_size = VB_SECTOR_SIZE;
     dev->sector_count = vb.capacity;
     dev->read = vb_read;
     dev->write = vb.read_only ? 0 : vb_write;
+    dev->flush = 0;
     dev->priv = &vb;
     return BLKSRV_OK;
 }

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -25,6 +25,8 @@
 #define KERNEL_VIRT_START (KERNEL_VIRT_BASE + KERNEL_PHYS_BASE)
 
 #define DIRECT_MAP_BASE   0xFFFF880000000000ULL
+/* boot.S maps only this range until paging_init switches CR3. */
+#define BOOT_DIRECT_MAP_LIMIT 0x100000000ULL
 /* Maximum physical RAM managed by the 64 GiB direct map window. */
 #define DIRECT_MAP_LIMIT  0x0000001000000000ULL
 

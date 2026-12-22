@@ -15,19 +15,24 @@
 #include <time.h>
 #include <unistd.h>
 
-/* struct mupix_stat: five uint32_t, in this order, in kernel/fd.h and in
- * libc/include/unistd.h.  4-byte alignment, 20 bytes, on both arches. */
-_Static_assert(sizeof(struct mupix_stat) == 20, "struct mupix_stat size");
+/* struct mupix_stat: eight uint32_t, in this order, in kernel/fd.h and in
+ * libc/include/unistd.h.  4-byte alignment, 32 bytes, on both arches. */
+_Static_assert(sizeof(struct mupix_stat) == 32, "struct mupix_stat size");
 _Static_assert(_Alignof(struct mupix_stat) == 4, "struct mupix_stat align");
 _Static_assert(__builtin_offsetof(struct mupix_stat, ino) == 0, "mupix_stat.ino");
 _Static_assert(__builtin_offsetof(struct mupix_stat, type) == 4, "mupix_stat.type");
 _Static_assert(__builtin_offsetof(struct mupix_stat, size) == 8, "mupix_stat.size");
 _Static_assert(__builtin_offsetof(struct mupix_stat, mode) == 12, "mupix_stat.mode");
 _Static_assert(__builtin_offsetof(struct mupix_stat, nlink) == 16, "mupix_stat.nlink");
+_Static_assert(__builtin_offsetof(struct mupix_stat, uid) == 20, "mupix_stat.uid");
+_Static_assert(__builtin_offsetof(struct mupix_stat, gid) == 24, "mupix_stat.gid");
+_Static_assert(__builtin_offsetof(struct mupix_stat, rdev) == 28, "mupix_stat.rdev");
 
 /* Node type values reported in mupix_stat.type. */
 _Static_assert(MUPIX_S_IFREG == 0, "MUPIX_S_IFREG");
 _Static_assert(MUPIX_S_IFDIR == 1, "MUPIX_S_IFDIR");
+_Static_assert(MUPIX_S_IFCHR == 2, "MUPIX_S_IFCHR");
+_Static_assert(MUPIX_S_IFBLK == 3, "MUPIX_S_IFBLK");
 
 /* open(2) flag values (the kernel's VFS_O_* bits). */
 _Static_assert(O_RDONLY == 0x1, "O_RDONLY");

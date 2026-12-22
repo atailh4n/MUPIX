@@ -13,182 +13,24 @@
  *   - exiting one thread leaves the others running,
  *   - exit_group terminates the whole process,
  *   - the child tid word is cleared at thread exit (join readiness),
- *   - TLS through tp on riscv64,
+ *   - TLS through tp on riscv64 and FS base on amd64,
  *   - fork from a multithreaded process yields a single-threaded child,
  *   - exec from a thread replaces the process (run last).
  *
  * Prints one PASS/FAIL line per check.  Run as `thtest smp` to require
  * threads to be observed on more than one CPU (the i386 -smp 4 run).
  */
+#include <errno.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
-#define MAX_SPAWNS 16
+#define MAX_SPAWNS 32
 #define THREAD_STACK_SIZE 16384
-
-/*
- * Thread launcher.
- *
- * The clone syscall returns twice: in the parent with the child tid, in the
- * child with 0 -- and the child's stack pointer has already been switched
- * to the requested stack.  A C frame cannot survive that, so the syscall is
- * issued from a naked assembly function that, in the child, moves to the
- * new stack and only then calls the C entry point.
- *
- * The spawn descriptor is all machine words so its layout differs only by
- * the word size between the two architectures.
- */
-typedef struct spawn
-{
-    uintptr_t flags;
-    uintptr_t stack;
-    uintptr_t ptid;
-    uintptr_t ctid;
-    uintptr_t tls;
-    uintptr_t fn;
-    uintptr_t arg;
-} spawn_t;
-
-#if defined(__i386__)
-/*
- * int thread_spawn(spawn_t *s)
- *
- * [s+0] flags [s+4] stack [s+8] ptid [s+12] ctid [s+16] tls
- * [s+20] fn  [s+24] arg
- *
- * fn/arg are parked just below the new stack top and the parent's esp is
- * parked below them; after int 0x80 the restored registers still hold the
- * stack pointer (ecx), so the child can find everything and the parent can
- * return on its own stack.
- */
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "pushl %ebx\n"
-        "pushl %esi\n"
-        "pushl %edi\n"
-        "pushl %ebp\n"
-        "movl 20(%esp), %eax\n"  /* s */
-        "movl 4(%eax), %ecx\n"   /* stack */
-        "movl 20(%eax), %edx\n"  /* fn */
-        "movl %edx, -8(%ecx)\n"
-        "movl 24(%eax), %edx\n"  /* arg */
-        "movl %edx, -4(%ecx)\n"
-        "movl %esp, %edx\n"
-        "movl %edx, -12(%ecx)\n" /* parent esp */
-        "movl 0(%eax), %ebx\n"   /* flags */
-        "movl 8(%eax), %edx\n"   /* ptid */
-        "movl 12(%eax), %esi\n"  /* ctid */
-        "movl 16(%eax), %edi\n"  /* tls */
-        "movl $59, %eax\n"
-        "int $0x80\n"
-        "testl %eax, %eax\n"
-        "jz 1f\n"
-        "movl -12(%ecx), %esp\n" /* parent */
-        "popl %ebp\n"
-        "popl %edi\n"
-        "popl %esi\n"
-        "popl %ebx\n"
-        "ret\n"
-        "1:\n"                  /* child: esp is already the new stack */
-        "movl %ecx, %esp\n"
-        "subl $8, %esp\n"
-        "popl %eax\n"           /* fn */
-        "popl %edi\n"           /* arg */
-        "pushl %edi\n"
-        "call *%eax\n"
-        "hlt\n");
-}
-
-#elif defined(__x86_64__)
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "pushq %rbx\n"
-        "pushq %rbp\n"
-        "movq %rsp, %rbp\n"
-        "movq %rdi, %rbx\n"       /* s */
-        "movq 8(%rbx), %rsi\n"    /* stack */
-        "movq 40(%rbx), %rax\n"   /* fn */
-        "movq %rax, -8(%rsi)\n"
-        "movq 48(%rbx), %rax\n"   /* arg */
-        "movq %rax, -16(%rsi)\n"
-        "movq 0(%rbx), %rdi\n"    /* flags */
-        "movq 16(%rbx), %rdx\n"   /* ptid */
-        "movq 24(%rbx), %r10\n"   /* ctid */
-        "movq 32(%rbx), %r8\n"    /* tls */
-        "movq $59, %rax\n"
-        "syscall\n"
-        "testq %rax, %rax\n"
-        "jnz 1f\n"
-        "movq -8(%rsp), %rax\n"   /* child: fn */
-        "movq -16(%rsp), %rdi\n"  /* child: arg */
-        "subq $16, %rsp\n"
-        "call *%rax\n"
-        "ud2\n"
-        "1:\n"
-        "movq %rbp, %rsp\n"
-        "popq %rbp\n"
-        "popq %rbx\n"
-        "ret\n");
-}
-#elif defined(__riscv)
-
-/*
- * int thread_spawn(spawn_t *s)
- *
- * The descriptor's fields are 8 bytes apart.  Callee-saved registers
- * survive the syscall, so the parent stack pointer, the descriptor and the
- * child function/argument stay valid across the ecall.
- */
-__attribute__((naked)) static int thread_spawn(spawn_t *s)
-{
-    __asm__ volatile(
-        "addi sp, sp, -48\n"
-        "sd ra, 40(sp)\n"
-        "sd s0, 32(sp)\n"
-        "sd s1, 24(sp)\n"
-        "sd s2, 16(sp)\n"
-        "sd s3, 8(sp)\n"
-        "mv s0, sp\n"          /* parent sp */
-        "mv s1, a0\n"          /* s */
-        "ld a0, 0(s1)\n"       /* flags */
-        "ld a1, 8(s1)\n"       /* stack */
-        "ld a2, 16(s1)\n"      /* ptid */
-        "ld a3, 24(s1)\n"      /* ctid */
-        "ld a4, 32(s1)\n"      /* tls */
-        /* Park fn/arg below the new stack top: the caller's frame may be
-         * gone by the time the child first runs. */
-        "ld t0, 40(s1)\n"      /* fn */
-        "sd t0, -8(a1)\n"
-        "ld t0, 48(s1)\n"      /* arg */
-        "sd t0, -16(a1)\n"
-        "li a7, 59\n"
-        "ecall\n"
-        "bnez a0, 1f\n"
-        "ld s2, -8(sp)\n"      /* fn */
-        "ld s3, -16(sp)\n"     /* arg */
-        "addi sp, sp, -16\n"
-        "mv a0, s3\n"
-        "jalr s2\n"
-        "1:\n"
-        "mv sp, s0\n"
-        "ld ra, 40(sp)\n"
-        "ld s0, 32(sp)\n"
-        "ld s1, 24(sp)\n"
-        "ld s2, 16(sp)\n"
-        "ld s3, 8(sp)\n"
-        "addi sp, sp, 48\n"
-        "ret\n");
-}
-
-#else
-#error "thtest: unsupported architecture"
-#endif
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -242,35 +84,10 @@ static uintptr_t alloc_stack(void)
     return (uintptr_t)(thread_stacks[next_stack++] + THREAD_STACK_SIZE);
 }
 
-/*
- * Create a thread on an explicit stack top.  @extra adds flags (e.g.
- * CLONE_CHILD_CLEARTID); @ptid/@ctid are the matching user words.
- * Returns the child tid or -1.
- */
-static int spawn_thread_on(void (*fn)(void *), void *arg, uintptr_t stack,
-                           uintptr_t tls, int *ptid, int *ctid,
-                           uintptr_t extra)
-{
-    spawn_t s;
-
-    if (!stack)
-        return -1;
-
-    s.flags = CLONE_THREAD_FLAGS | CLONE_SETTLS | extra;
-    s.stack = stack;
-    s.ptid = (uintptr_t)ptid;
-    s.ctid = (uintptr_t)ctid;
-    s.tls = tls;
-    s.fn = (uintptr_t)fn;
-    s.arg = (uintptr_t)arg;
-
-    return thread_spawn(&s);
-}
-
 static int spawn_thread(void (*fn)(void *), void *arg, uintptr_t tls,
                         int *ptid, int *ctid, uintptr_t extra)
 {
-    return spawn_thread_on(fn, arg, alloc_stack(), tls, ptid, ctid, extra);
+    return mupix_thread_start(fn, arg, alloc_stack(), tls, ptid, ctid, extra);
 }
 
 /* ------------------------------------------------------------------ */
@@ -347,7 +164,7 @@ static void test_separate_stacks(void)
     int tid;
 
     t2_child_done = 0;
-    tid = spawn_thread_on(t2_child, 0, stack_top, 0, 0, 0, 0);
+    tid = mupix_thread_start(t2_child, 0, stack_top, 0, 0, 0, 0);
     if (tid <= 0)
     {
         check("thread create (separate stacks)", 0);
@@ -375,8 +192,8 @@ static volatile int t3_pid;
 static void t3_child(void *arg)
 {
     (void)arg;
-    t3_tid = gettid();
     t3_pid = getpid();
+    __atomic_store_n(&t3_tid, gettid(), __ATOMIC_RELEASE);
     exit(0);
 }
 
@@ -392,11 +209,17 @@ static void test_tids(void)
         check("thread create (tids)", 0);
         return;
     }
-    for (int budget = 0; budget < 200000 && t3_tid == 0; budget++)
+    int tid = 0;
+    for (int budget = 0; budget < 200000; budget++)
+    {
+        tid = __atomic_load_n(&t3_tid, __ATOMIC_ACQUIRE);
+        if (tid)
+            break;
         thread_yield();
+    }
 
-    check("gettid() differs between threads", t3_tid != 0 && t3_tid != parent_tid);
-    check("getpid() is equal between threads", t3_pid == parent_pid);
+    check("gettid() differs between threads", tid != 0 && tid != parent_tid);
+    check("getpid() is equal between threads", tid && t3_pid == parent_pid);
 }
 
 /* ------------------------------------------------------------------ */
@@ -406,18 +229,14 @@ static void test_tids(void)
 #define SPINNERS 3
 
 static volatile int t4_stop;
-static volatile int t4_count[SPINNERS];
 static volatile int t4_cpu[SPINNERS];
 
 static void t4_spinner(void *arg)
 {
     const int i = (int)(uintptr_t)arg;
 
-    while (!t4_stop)
-    {
-        t4_count[i]++;
-        t4_cpu[i] = getcpu();
-    }
+    while (!__atomic_load_n(&t4_stop, __ATOMIC_RELAXED))
+        __atomic_store_n(&t4_cpu[i], getcpu(), __ATOMIC_RELAXED);
     exit(0);
 }
 
@@ -425,18 +244,18 @@ static void test_smp(int require_multiple)
 {
     int seen[SPINNERS + 1];
     int nseen = 0;
-    int distinct;
+    int sampled[SPINNERS];
+    int all = 0;
     const int self = getcpu();
 
     t4_stop = 0;
     for (int i = 0; i < SPINNERS; i++)
     {
-        t4_count[i] = 0;
         t4_cpu[i] = -1;
         if (spawn_thread(t4_spinner, (void *)(uintptr_t)i, 0, 0, 0, 0) <= 0)
         {
             check("thread create (smp)", 0);
-            t4_stop = 1;
+            __atomic_store_n(&t4_stop, 1, __ATOMIC_RELAXED);
             return;
         }
     }
@@ -448,11 +267,14 @@ static void test_smp(int require_multiple)
      */
     for (int budget = 0; budget < 50000; budget++)
     {
-        int all = 1;
+        all = 1;
 
         for (int i = 0; i < SPINNERS; i++)
-            if (t4_count[i] == 0)
+        {
+            sampled[i] = __atomic_load_n(&t4_cpu[i], __ATOMIC_RELAXED);
+            if (sampled[i] < 0)
                 all = 0;
+        }
         if (all)
             break;
         thread_yield();
@@ -464,21 +286,20 @@ static void test_smp(int require_multiple)
         int found = 0;
 
         for (int j = 0; j < nseen; j++)
-            if (seen[j] == t4_cpu[i])
+            if (seen[j] == sampled[i])
                 found = 1;
         if (!found)
-            seen[nseen++] = t4_cpu[i];
+            seen[nseen++] = sampled[i];
     }
-    t4_stop = 1;
-    distinct = nseen;
-
+    /* exit() flushes process-wide stdio. Print before letting workers exit. */
     printf("INFO smp: main cpu=%d spinner cpus=%d %d %d (%d distinct)\n",
-           self, t4_cpu[0], t4_cpu[1], t4_cpu[2], distinct);
+           self, sampled[0], sampled[1], sampled[2], nseen);
+    __atomic_store_n(&t4_stop, 1, __ATOMIC_RELAXED);
 
     if (require_multiple)
-        check("threads observed on more than one CPU", distinct > 1);
+        check("threads observed on more than one CPU", all && nseen > 1);
     else
-        check("threads ran (CPU indices printed)", distinct >= 1);
+        check("threads ran (CPU indices printed)", all);
 }
 
 /* ------------------------------------------------------------------ */
@@ -563,19 +384,24 @@ static void test_exit_group(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* 6. TLS through tp (riscv64 only)                                     */
+/* 6. TLS through tp or FS base                                         */
 /* ------------------------------------------------------------------ */
 
-#if defined(__riscv)
+#if defined(__riscv) || defined(__x86_64__)
 static uintptr_t read_tp(void)
 {
     uintptr_t tp;
 
+#if defined(__x86_64__)
+    /* The first word at FS base points back to the thread's TLS block. */
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(tp) : : "memory");
+#else
     __asm__ volatile("mv %0, tp" : "=r"(tp));
+#endif
     return tp;
 }
 
-static uintptr_t tls_area[2][16];
+static uintptr_t tls_area[2][17];
 static volatile uintptr_t t6_tp[2];
 static volatile int t6_magic[2];
 
@@ -584,9 +410,10 @@ static void t6_child(void *arg)
     const int i = (int)(uintptr_t)arg;
     volatile int *slot = (int *)(read_tp() - sizeof(int));
 
-    t6_tp[i] = read_tp();
     *slot = 0x6000 + i;
-    t6_magic[i] = *slot;
+    thread_yield();
+    t6_magic[i] = *(volatile int *)(read_tp() - sizeof(int));
+    __atomic_store_n(&t6_tp[i], read_tp(), __ATOMIC_RELEASE);
     exit(0);
 }
 
@@ -597,6 +424,7 @@ static void test_tls(void)
     for (int i = 0; i < 2; i++)
     {
         tp[i] = (uintptr_t)(tls_area[i] + 16);
+        tls_area[i][16] = tp[i];
         t6_tp[i] = 0;
         t6_magic[i] = 0;
         if (spawn_thread(t6_child, (void *)(uintptr_t)i, tp[i], 0, 0, 0) <= 0)
@@ -609,7 +437,8 @@ static void test_tls(void)
 
     for (int budget = 0; budget < 200000; budget++)
     {
-        if (t6_tp[0] && t6_tp[1])
+        if (__atomic_load_n(&t6_tp[0], __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&t6_tp[1], __ATOMIC_ACQUIRE))
             break;
         thread_yield();
     }
@@ -682,7 +511,7 @@ static void t8_child(void *arg)
     (void)arg;
     while (!t8_go)
         thread_yield();
-    exit(0);
+    /* Returning through libc must exit this thread and clear its TID. */
 }
 
 static void test_cleartid(void)
@@ -764,6 +593,179 @@ static void test_exec_from_thread(void)
           reaped == pid && status == 0);
 }
 
+/*
+ * Per-thread errno isolation: two threads concurrently provoke distinct
+ * syscall errors (ENOENT vs EBADF) while yielding; neither may observe the
+ * other's errno.
+ */
+static volatile int t_errno_done[2];
+static volatile int t_errno_ok[2];
+
+static void t_errno_worker(void *arg)
+{
+    const int which = (int)(uintptr_t)arg;
+    int ok = 1;
+
+    for (int i = 0; i < 120; i++)
+    {
+        if (which == 0)
+        {
+            if (open("/nonexistent-thtest-path", 0) != -1 || errno != ENOENT)
+            {
+                ok = 0;
+                break;
+            }
+            thread_yield();
+            if (errno != ENOENT)
+            {
+                ok = 0;
+                break;
+            }
+        }
+        else
+        {
+            if (close(999) != -1 || errno != EBADF)
+            {
+                ok = 0;
+                break;
+            }
+            thread_yield();
+            if (errno != EBADF)
+            {
+                ok = 0;
+                break;
+            }
+        }
+    }
+
+    t_errno_ok[which] = ok;
+    __atomic_store_n(&t_errno_done[which], 1, __ATOMIC_RELEASE);
+    exit(0);
+}
+
+static void test_errno_per_thread(void)
+{
+    t_errno_done[0] = t_errno_done[1] = 0;
+    t_errno_ok[0] = t_errno_ok[1] = 0;
+
+    const int a = spawn_thread(t_errno_worker, (void *)0, 0, 0, 0, 0);
+    const int b = spawn_thread(t_errno_worker, (void *)1, 0, 0, 0, 0);
+    check("spawn errno isolation threads", a > 0 && b > 0);
+    if (a <= 0 || b <= 0)
+        return;
+
+    for (int budget = 0; budget < 400000; budget++)
+    {
+        if (__atomic_load_n(&t_errno_done[0], __ATOMIC_ACQUIRE) &&
+            __atomic_load_n(&t_errno_done[1], __ATOMIC_ACQUIRE))
+            break;
+        thread_yield();
+    }
+
+    check("errno is isolated per thread", t_errno_ok[0] && t_errno_ok[1]);
+}
+
+/*
+ * Concurrent mprotect + copy_from_user stress: worker toggles a shared page
+ * between PROT_NONE and PROT_READ|PROT_WRITE while the leader repeatedly
+ * writes from that page into a pipe. Every write must either copy the bytes
+ * or fail cleanly with EFAULT.
+ */
+static char *volatile t_mp_page;
+static volatile int t_mp_stop;
+static volatile int t_mp_done;
+static volatile int t_mp_err;
+
+static void t_mprotect_toggler(void *arg)
+{
+    (void)arg;
+    char *p = t_mp_page;
+
+    while (!__atomic_load_n(&t_mp_stop, __ATOMIC_ACQUIRE))
+    {
+        if (mprotect(p, 4096, PROT_NONE) != 0)
+        {
+            t_mp_err = 1;
+            break;
+        }
+        thread_yield();
+        if (mprotect(p, 4096, PROT_READ | PROT_WRITE) != 0)
+        {
+            t_mp_err = 1;
+            break;
+        }
+        thread_yield();
+    }
+    (void)mprotect(p, 4096, PROT_READ | PROT_WRITE);
+    __atomic_store_n(&t_mp_done, 1, __ATOMIC_RELEASE);
+    exit(0);
+}
+
+static void test_concurrent_mprotect_usercopy(void)
+{
+    int fds[2];
+    char drain[64];
+    if (pipe2(fds, 0) != 0)
+    {
+        check("concurrent mprotect + usercopy setup", 0);
+        return;
+    }
+    char *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED)
+    {
+        close(fds[0]);
+        close(fds[1]);
+        check("concurrent mprotect + usercopy setup", 0);
+        return;
+    }
+    memset(p, 'M', 64);
+
+    t_mp_page = p;
+    t_mp_stop = 0;
+    t_mp_done = 0;
+    t_mp_err = 0;
+
+    const int tid = spawn_thread(t_mprotect_toggler, NULL, 0, 0, 0, 0);
+    int ok = (tid > 0);
+    if (ok)
+    {
+        for (int i = 0; i < 200; i++)
+        {
+            const int rc = write(fds[1], p, 64);
+            if (rc == 64)
+            {
+                if (read(fds[0], drain, 64) != 64)
+                {
+                    ok = 0;
+                    break;
+                }
+            }
+            else if (!(rc == -1 && errno == EFAULT))
+            {
+                ok = 0;
+                break;
+            }
+            if ((i & 7) == 0)
+                thread_yield();
+        }
+        __atomic_store_n(&t_mp_stop, 1, __ATOMIC_RELEASE);
+        for (int budget = 0; budget < 400000; budget++)
+        {
+            if (__atomic_load_n(&t_mp_done, __ATOMIC_ACQUIRE))
+                break;
+            thread_yield();
+        }
+        if (!t_mp_done || t_mp_err)
+            ok = 0;
+    }
+
+    (void)munmap(p, 4096);
+    close(fds[0]);
+    close(fds[1]);
+    check("concurrent mprotect + usercopy stays fault-safe", ok);
+}
+
 /* ------------------------------------------------------------------ */
 
 int main(int argc, char **argv)
@@ -785,13 +787,15 @@ int main(int argc, char **argv)
     test_smp(require_smp);
     test_thread_exit();
     test_exit_group();
-#if defined(__riscv)
+#if defined(__riscv) || defined(__x86_64__)
     test_tls();
 #else
     say("SKIP TLS through tp (i386 uses %gs: see tlstest)\n");
 #endif
     test_fork_from_thread();
     test_cleartid();
+    test_errno_per_thread();
+    test_concurrent_mprotect_usercopy();
     test_exec_from_thread();
 
     printf("thtest: %d passed, %d failed\n", passes, failures);
