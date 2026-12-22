@@ -29,6 +29,7 @@ jobs:
             nasm \
             qemu-system-x86 \
             qemu-system-misc \
+            qemu-system-riscv \
             ovmf \
             grub-common \
             grub-pc-bin \

@@ -215,7 +215,11 @@ echo "  PASS: riscv64 PROFILE=full ($(echo "$R64_FULL" | wc -w) files)"
 
 # Also boot-pack the service-only profile on the remaining architectures.
 for arch in i386 riscv64; do
-    make ARCH="$arch" PROFILE=headless >/dev/null
+    if ! make ARCH="$arch" PROFILE=headless > "$out/headless-$arch.log" 2>&1; then
+        echo "FAIL: make ARCH=$arch PROFILE=headless" >&2
+        tail -40 "$out/headless-$arch.log" >&2
+        exit 1
+    fi
     image="$out/$arch/mupixfs.img"
     if [ "$arch" = riscv64 ]; then image="$out/$arch/initrd/mupixfs.img"; fi
     files=$(list_mupixfs "$image")
@@ -223,6 +227,13 @@ for arch in i386 riscv64; do
     assert_not_has "$files" shell "$arch/headless"
     assert_not_has "$files" drv_null "$arch/headless"
 done
+
+# Every image carries the /dev mount marker (dev/.keep); compare the
+# program payload without it.
+list_payload() {
+    tr ' ' '\n' <<<"$(list_mupixfs "$1")" | grep -v '^dev/\.keep$' |
+        tr '\n' ' ' | sed 's/ $//'
+}
 
 # 5. Switch without cleaning, including an older ELF with a different name.
 for arch in i386 amd64 riscv64; do
@@ -232,14 +243,15 @@ for arch in i386 amd64 riscv64; do
     make ARCH="$arch" PROFILE=bare initrd >/dev/null
     files=$(list_mupixfs "$image")
     for name in init ls ps shell; do assert_has "$files" "$name" "$arch/bare"; done
-    test "$(wc -w <<<"$files")" -eq 4
+    assert_has "$files" "dev/.keep" "$arch/bare"
+    test "$(wc -w <<<"$(list_payload "$image")")" -eq 4
     cmp "$dir/user/rescue/rescue" "$dir/boot/init"
     make ARCH="$arch" PROFILE=bare INIT_ELF="$dir/user/init/init" initrd >/dev/null
-    test "$(list_mupixfs "$image")" = init
+    test "$(list_payload "$image")" = init
     cmp "$dir/user/init/init" "$dir/boot/init"
     make ARCH="$arch" PROFILE=bare INIT_ELF="$dir/user/rescue/rescue" \
         INITRD_EXTRA="$dir/user/shell/shell" initrd >/dev/null
-    test "$(list_mupixfs "$image")" = "init shell"
+    test "$(list_payload "$image")" = "init shell"
     cmp "$dir/user/rescue/rescue" "$dir/boot/init"
     echo "  PASS: $arch bare and custom init images"
 done
