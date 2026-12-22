@@ -6,9 +6,11 @@
 #include <arch/fpu.h>
 #include <arch/io.h>
 #include <arch/apic.h>
+#include <arch/ioapic.h>
 #include <arch/lapic.h>
 #include <arch/task.h>
-#include <kernel/kmsg.h>
+#include <kernel/device.h>
+#include <kernel/klog.h>
 #include <arch/vga.h>
 #include <arch/keyboard.h>
 #include <stdint.h>
@@ -239,7 +241,8 @@ void interrupt_handler(struct regs *r)
             keyboard_handler(r);
             break;
         default:
-                break;
+            device_irq_dispatch(r->int_no - 32u);
+            break;
         }
 
         /*
@@ -258,5 +261,55 @@ void interrupt_handler(struct regs *r)
 
             outb(PIC1_CMD, PIC_EOI);
         }
+    }
+}
+
+void arch_device_irq_enable(uint32_t irq)
+{
+    /* Never alter timer (IRQ0), keyboard (IRQ1) or 8259 cascade (IRQ2). */
+    if (irq < 3 || irq >= 16)
+        return;
+
+    if (apic_enabled())
+    {
+        ioapic_route_irq((uint8_t)irq, false);
+        return;
+    }
+
+    if (irq < 8)
+    {
+        uint8_t mask = inb(0x21);
+        outb(0x21, (uint8_t)(mask & ~(1u << irq)));
+    }
+    else
+    {
+        /* Ensure cascade line IRQ2 is unmasked on master PIC as well. */
+        uint8_t m = inb(0x21);
+        outb(0x21, (uint8_t)(m & ~(1u << 2)));
+        uint8_t s = inb(0xA1);
+        outb(0xA1, (uint8_t)(s & ~(1u << (irq - 8))));
+    }
+}
+
+void arch_device_irq_disable(uint32_t irq)
+{
+    if (irq < 3 || irq >= 16)
+        return;
+
+    if (apic_enabled())
+    {
+        ioapic_route_irq((uint8_t)irq, true);
+        return;
+    }
+
+    if (irq < 8)
+    {
+        uint8_t mask = inb(0x21);
+        outb(0x21, (uint8_t)(mask | (1u << irq)));
+    }
+    else
+    {
+        uint8_t s = inb(0xA1);
+        outb(0xA1, (uint8_t)(s | (1u << (irq - 8))));
     }
 }

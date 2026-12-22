@@ -334,7 +334,7 @@ int vma_clone(vma_t *src, vma_t **dst)
          * device node always carries its object, but check the kind too so
          * a future object-less device node still stays out of the child.
          */
-        if (n->object || n->kind == VMA_KIND_DEVICE)
+        if (vma_skip_fork(n))
             continue;
 
         copy = (vma_t *)kmalloc(sizeof(*copy));

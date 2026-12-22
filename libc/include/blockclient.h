@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -7,62 +7,77 @@
 #define BLOCKCLIENT_H
 
 #include <stdint.h>
+#include <block_ipc.h>
 
 /*
- * Client side of the block-server protocol (libc/include/block_ipc.h).
+ * Client side of the block.v2 IPC v2 protocol (libc/include/block_ipc.h).
  *
- * A block_client_t owns one DMA buffer and talks to blksrv over an
- * endpoint descriptor.  It is the user-space counterpart of the kernel's
- * block_remote_t: FAT32 (or any other in-process filesystem) can sit on
- * top of it through an ordinary block_device_t.
+ * A block_client_t owns one DMA (or plain SHM) transfer buffer and speaks
+ * BLOCK_V2_IPC_PROTO over ipc_call_v2() with bounded timeouts, server-death
+ * wakeup (-EPIPE), and (dev_id, dev_gen, owner_gen) identity enforcement.
  *
- * The endpoint is either supplied by the caller or discovered by name with
- * block_client_init_service() (/services/block).  Nothing is inherited
- * from the shell any more.
- *
- * One client per endpoint: the protocol has no request tag, so two
- * processes sharing the endpoint at the same time could steal each
- * other's replies.  The convention is one active client at a time (the
- * shell runs programs sequentially).
- *
- * Not thread-safe.
+ * Both /services/block (blksrv) and standalone modular drivers
+ * (/services/block.<dev>) speak the same block.v2 protocol.
  */
 typedef struct block_client {
     int ep;                 /* block-server endpoint descriptor */
     int owns_ep;            /* 1 when ep came from service_open() */
-    int buf_fd;             /* DMA buffer handle sent with each request */
+    int is_v2;              /* 1 when using BLOCK_V2_IPC_PROTO (IPC v2) */
+    int buf_fd;             /* DMA or SHM buffer handle sent with each request */
     uint8_t *buf;           /* the same buffer, mapped */
-    uint32_t buf_size;      /* DMA buffer size (BLOCK_IPC_MAX_BYTES) */
+    uint32_t buf_size;      /* buffer size (BLOCK_IPC_MAX_BYTES) */
     uint32_t sector_size;   /* from QUERY */
     uint64_t sector_count;  /* from QUERY */
+    uint32_t dev_id;        /* v2 device id */
+    uint32_t dev_gen;       /* v2 device generation (low 16 bits) */
+    uint32_t owner_gen;     /* v2 ownership generation */
+    uint32_t flags;         /* BLOCK_V2_FLAG_* */
 } block_client_t;
 
 /*
- * Connect to the server on @ep and query the geometry.  Allocates and maps
- * the DMA buffer (root only, like every DMA capability).  The caller keeps
- * ownership of @ep (block_client_close never closes it).  Returns 0 or -1
- * with errno set.
+ * Connect to a block.v2 server on caller-owned endpoint @ep and query its
+ * geometry and device identity.  block_client_close() does not close @ep.
  */
 int block_client_init(block_client_t *client, int ep);
 
 /*
- * Same, but discover the server by name: opens /services/block once with
- * service_open() and keeps the descriptor for the client's lifetime.
- * block_client_close() closes it.  Returns 0 or -1 with errno set
- * (ENOENT when no block server is running).
+ * Discover the default block service (/services/block) using block.v2.
+ * block_client_close() closes the endpoint.
  */
 int block_client_init_service(block_client_t *client);
+
+/*
+ * Connect to a named block.v2 service (e.g. "block", "block.vda",
+ * "block.pci-00.04.0") speaking BLOCK_V2_IPC_PROTO.
+ * Prefers a zero-copy DMA buffer when privileged, falling back to plain SHM.
+ */
+int block_client_init_v2(block_client_t *client, const char *service_name);
 
 /* Read @count sectors at @lba into @dst (0 or -1 with errno). */
 int block_client_read(block_client_t *client, uint64_t lba, uint32_t count,
                       void *dst);
 
-/* Write @count sectors at @lba from @src (0 or -1 with errno). */
+/* Write @count sectors at @lba from @src (0 or -1 with errno). Never retried. */
 int block_client_write(block_client_t *client, uint64_t lba, uint32_t count,
                        const void *src);
 
-/* Unmap and release the DMA buffer, and the endpoint when it was opened by
- * block_client_init_service(). */
+/* Flush write cache (BLOCK_V2_OP_FLUSH). */
+int block_client_flush(block_client_t *client);
+
+/*
+ * Enumerate the server's devices and partitions (BLOCK_V2_OP_LIST) into
+ * @out.  Returns the entry count or -1 with errno.
+ */
+int block_client_list(block_client_t *client, blk_list_t *out);
+
+/*
+ * Verify an IPC v2 block connection is still bound to the same live driver
+ * generation (issues BLOCK_V2_OP_QUERY).  Returns 0 if healthy, -1 on error
+ * (EPIPE/ENODEV when the driver exited or was rebound).
+ */
+int block_client_probe_v2(block_client_t *client);
+
+/* Unmap and release the buffer, and the endpoint when owned. */
 void block_client_close(block_client_t *client);
 
 #endif /* BLOCKCLIENT_H */

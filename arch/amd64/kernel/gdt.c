@@ -55,7 +55,9 @@ void gdt_init_cpu(struct cpu *c)
     set_gdt_entry(&c->gdt[4], 0xFAu, 0xA0u); /* user CS64 */
 
     c->tss.rsp0 = c->kernel_stack_top;
-    c->tss.ist1 = (uint64_t)(uintptr_t)(c->ist1_stack + sizeof(c->ist1_stack));
+    c->tss.ist1 = (uintptr_t)(c->df_stack + sizeof(c->df_stack));
+    c->tss.ist2 = (uintptr_t)(c->nmi_stack + sizeof(c->nmi_stack));
+    c->tss.ist3 = (uintptr_t)(c->mc_stack + sizeof(c->mc_stack));
     /* No I/O permission bitmap: Ring 3 port I/O always traps with #GP. */
     c->tss.iomap_base = sizeof(struct tss_entry);
 

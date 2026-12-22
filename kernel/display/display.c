@@ -114,8 +114,8 @@ int display_init(void)
         return -1;
     }
 
-    security.owner_id = 0; /* the kernel identity */
-    security.mode = OBJECT_ACCESS_ALL;
+    /* Owned by the kernel identity; the handle is the capability. */
+    object_security_init(&security, 0, 0, 0600);
 
     object = object_create(&display_object_type, sizeof(display_body_t),
                            &security);
@@ -163,7 +163,8 @@ int display_install_fd_current(void)
      * reference until then so a failure can still clean up.
      */
     object_reference(object);
-    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE |
+                                       OBJECT_ACCESS_TRANSFER);
     if (fd < 0)
         object_dereference(object);
 

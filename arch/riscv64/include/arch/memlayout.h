@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -17,10 +17,7 @@
  * Every dereference of a physical address goes through the direct map.
  * The direct map covers all of RAM with one 1 GiB leaf per gigabyte, so
  * DIRECT_MAP_LIMIT is the whole usable direct-map window (Sv39 leaves the
- * kernel 256 GiB starting at DIRECT_MAP_BASE).  What actually limits the
- * PMM on riscv64 in this task is the static bitmap: it can describe 1 GiB
- * of managed span, and kernel/mm/pmm.c reports anything above that as
- * unmanaged.
+ * kernel 256 GiB starting at DIRECT_MAP_BASE).
  */
 
 #define DIRECT_MAP_LIMIT 0x4000000000ULL   /* 256 GiB */

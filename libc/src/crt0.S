@@ -10,20 +10,10 @@
 .globl _start
 .type _start, @function
 _start:
-    /*
-     * The i386 ABI requires %esp to be 16-byte aligned at every call
-     * instruction.  The initial stack pointer comes from the kernel and is
-     * not guaranteed to be aligned, and clang emits aligned SSE moves
-     * (movdqa) for struct copies - a misaligned stack is a #GP.
-     *
-     * ebx keeps the original stack pointer (argc/argv/envp live there);
-     * it is callee-saved, so the calls below preserve it.
-     */
-    movl %esp, %ebx
-
     /* Seed the stack-protector canary before any protected C function. */
-    andl $-16, %esp
-    subl $8, %esp                 /* call site ends 16-byte aligned */
+    /* The entry stack is aligned. Pad each argument list so esp is
+     * still 16-byte aligned immediately before each C call. */
+    subl $8, %esp
     pushl $4
     pushl $__stack_chk_guard
     call getrandom
@@ -33,22 +23,24 @@ _start:
     jne .Lguard_ok
     movl $0x9e3779b9, __stack_chk_guard
 .Lguard_ok:
-    movl %ebx, %esp               /* back to argc/argv/envp */
-    movl (%esp), %eax             /* argc */
-    leal 4(%esp), %ecx            /* argv */
+    movl (%esp), %eax              /* argc */
+    leal 4(%esp), %ecx             /* argv */
     leal 4(%ecx,%eax,4), %edx      /* envp = argv + (argc + 1) * 4 */
+    subl $12, %esp
+    pushl %edx
+    call __libc_init
+    addl $16, %esp
 
-    /*
-     * Align, then leave 4 bytes so that the three argument pushes end on a
-     * 16-byte boundary: main then sees %esp == 12 (mod 16), the state the
-     * ABI promises at function entry.
-     */
-    andl $-16, %esp
+    movl (%esp), %eax              /* argc */
+    leal 4(%esp), %ecx             /* argv */
+    leal 4(%ecx,%eax,4), %edx      /* envp */
     subl $4, %esp
     pushl %edx
     pushl %ecx
     pushl %eax
     call main
+    addl $16, %esp
+    subl $12, %esp
     pushl %eax
     call exit
     hlt

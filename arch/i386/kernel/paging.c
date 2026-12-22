@@ -42,9 +42,13 @@
 /* Physical address of the directory paging_init() built (shared). */
 static phys_addr_t kernel_dir_phys = 0;
 
-/* SMP TLB shootdown synchronization. */
-static spinlock_t tlb_shootdown_lock;
-static volatile uint32_t tlb_shootdown_pending;
+/*
+ * Lockless per-CPU generation-ACK SMP TLB shootdown (mirrors amd64).
+ * Uses 32-bit generations with signed wrap comparison to avoid 64-bit
+ * atomic builtins on i386.
+ */
+static uint32_t tlb_generation;
+static uint32_t tlb_seen[MAX_CPUS];
 
 static inline void tlb_flush_local_all(void)
 {
@@ -58,61 +62,54 @@ static inline void tlb_flush_local_all(void)
 
 void paging_tlb_shootdown_ipi(void)
 {
+    const uint32_t generation = __atomic_load_n(&tlb_generation, __ATOMIC_ACQUIRE);
     tlb_flush_local_all();
-    __atomic_sub_fetch(&tlb_shootdown_pending, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&tlb_seen[this_cpu()->index], generation, __ATOMIC_RELEASE);
 }
 
 void paging_tlb_shootdown_all(void)
 {
-    tlb_flush_local_all();
-
     if (!apic_enabled() || cpu_count() <= 1)
+    {
+        tlb_flush_local_all();
         return;
+    }
 
-    uint32_t others = 0;
-    const uint32_t self_idx = this_cpu()->index;
+    const uint32_t irq = irq_disable_save();
+    const uint32_t self = this_cpu()->index;
+    const uint32_t target = __atomic_add_fetch(&tlb_generation, 1, __ATOMIC_ACQ_REL);
+    paging_tlb_shootdown_ipi();
+    if (lapic_send_ipi_all_others(LAPIC_TLB_SHOOTDOWN_VECTOR) != 0)
+        panic("TLB: failed to send shootdown IPI");
+
     for (uint32_t i = 0; i < cpu_count(); i++)
     {
-        if (i != self_idx && cpus[i].online)
-            others++;
-    }
-    if (others == 0)
-        return;
+        if (i == self || !__atomic_load_n(&cpus[i].online, __ATOMIC_ACQUIRE))
+            continue;
 
-    /*
-     * Serialize remote shootdowns.  While spinning for acks, spin with
-     * interrupts disabled only around the IPI dispatch? Wait: if two CPUs
-     * call shootdown simultaneously with IRQs off, they could deadlock if
-     * one holds the lock while the other cannot handle IPI!  So use trylock
-     * with pause, and if caller entered with IF=1 we stay interruptible
-     * while waiting for the lock.
-     */
-    while (!spin_trylock(&tlb_shootdown_lock))
-        asm volatile("pause" ::: "memory");
-
-    __atomic_store_n(&tlb_shootdown_pending, others, __ATOMIC_RELEASE);
-    if (lapic_send_ipi_all_others(LAPIC_TLB_SHOOTDOWN_VECTOR) == 0)
-    {
-        for (uint32_t spin = 0; spin < 10000000u; spin++)
+        for (uint32_t spin = 0;
+             (int32_t)(__atomic_load_n(&tlb_seen[i], __ATOMIC_ACQUIRE) - target) < 0;
+             spin++)
         {
-            if (__atomic_load_n(&tlb_shootdown_pending, __ATOMIC_ACQUIRE) == 0)
-                break;
-            asm volatile("pause" ::: "memory");
+            if (__atomic_load_n(&tlb_generation, __ATOMIC_ACQUIRE) !=
+                __atomic_load_n(&tlb_seen[self], __ATOMIC_RELAXED))
+                paging_tlb_shootdown_ipi();
+            if (spin == 50000000u)
+                panic("TLB: missing shootdown acknowledgement");
+            cpu_relax();
         }
     }
-    else
-    {
-        __atomic_store_n(&tlb_shootdown_pending, 0, __ATOMIC_RELEASE);
-    }
 
-    spin_unlock(&tlb_shootdown_lock);
+    irq_restore(irq);
 }
+
+#define PTE_OCCUPIED (PAGING_PAGE_PRESENT | PAGING_PAGE_PROT_NONE)
 
 static bool pt_is_empty(const uint32_t *pt)
 {
     for (uint32_t i = 0; i < 1024; i++)
     {
-        if (pt[i] & PAGING_PAGE_PRESENT)
+        if (pt[i] & PTE_OCCUPIED)
             return false;
     }
     return true;
@@ -235,6 +232,33 @@ bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr)
     return true;
 }
 
+uint64_t paging_user_rss(phys_addr_t dir_phys)
+{
+    uint64_t pages = 0;
+
+    if (!dir_phys)
+        return 0;
+
+    const uint32_t *dir = (const uint32_t *)phys_to_virt(dir_phys);
+    for (uint32_t pd = 0; pd < 1024; pd++)
+    {
+        const uint32_t pde = dir[pd];
+
+        if (!(pde & PAGING_PAGE_PRESENT) || !(pde & PAGING_PAGE_USER))
+            continue;
+        if (pde & 0x80u) /* 4 MiB page */
+        {
+            pages += 1024;
+            continue;
+        }
+        const uint32_t *pt = (const uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        for (uint32_t i = 0; i < 1024; i++)
+            if ((pt[i] & PAGING_PAGE_PRESENT) && (pt[i] & PAGING_PAGE_USER))
+                pages++;
+    }
+    return pages * 0x1000u;
+}
+
 bool paging_user_range_free(uint32_t addr, size_t len)
 {
     if (len == 0)
@@ -258,7 +282,7 @@ bool paging_user_range_free(uint32_t addr, size_t len)
             const uint32_t *pt =
                 (const uint32_t *)phys_to_virt(pde & ~0xFFFu);
 
-            if (pt[(page >> 12) & 0x3FF] & PAGING_PAGE_PRESENT)
+            if (pt[(page >> 12) & 0x3FF] & PTE_OCCUPIED)
                 return false;
         }
 
@@ -305,7 +329,7 @@ void paging_user_unmap_range(phys_addr_t dir_phys, uint32_t vaddr, size_t len)
         uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
         const uint32_t index = (page >> 12) & 0x3FF;
 
-        if (!(pt[index] & PAGING_PAGE_PRESENT))
+        if (!(pt[index] & PTE_OCCUPIED))
             continue;
 
         pt[index] = 0;
@@ -359,7 +383,7 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uint32_t vaddr,
         uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
         const uint32_t index = (page >> 12) & 0x3FF;
 
-        if (!(pt[index] & PAGING_PAGE_PRESENT))
+        if (!(pt[index] & PTE_OCCUPIED))
             continue;
 
         const phys_addr_t pa = pt[index] & ~0xFFFu;
@@ -430,17 +454,19 @@ void paging_user_protect(phys_addr_t dir_phys, uint32_t vaddr, size_t len,
         uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
         const uint32_t index = (page >> 12) & 0x3FF;
 
-        if (!(pt[index] & PAGING_PAGE_PRESENT))
+        if (!(pt[index] & PTE_OCCUPIED))
             continue;
 
         const uint32_t cache_bits = pt[index] & (PAGING_PAGE_PCD | PAGING_PAGE_PWT);
-        uint32_t flags = PAGING_PAGE_PRESENT | cache_bits;
+        uint32_t flags = cache_bits;
         if (prot != 0)
         {
-            flags |= PAGING_PAGE_USER;
+            flags |= PAGING_PAGE_PRESENT | PAGING_PAGE_USER;
             if (prot & 0x2)
                 flags |= PAGING_PAGE_RW;
         }
+        else
+            flags |= PAGING_PAGE_PROT_NONE;
 
         pt[index] = (pt[index] & ~0xFFFu) | flags;
         changed = true;
@@ -614,7 +640,7 @@ int map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
      * or above KERNEL_VIRT_BASE would alias the direct map or the kernel
      * image into ring 3.
      */
-    if ((flags & PAGING_PAGE_USER) && vaddr >= KERNEL_VIRT_BASE)
+    if ((flags & (PAGING_PAGE_USER | PAGING_PAGE_PROT_NONE)) && vaddr >= KERNEL_VIRT_BASE)
         return -1;
 
     if (!(page_dir[pd_idx] & PAGING_PAGE_PRESENT))
@@ -629,6 +655,9 @@ int map_page(uint32_t vaddr, uint32_t paddr, uint32_t flags)
     }
 
     uint32_t *pt = (uint32_t *)phys_to_virt(page_dir[pd_idx] & ~0xFFFu);
+
+    if (pt[pt_idx] & PAGING_PAGE_PROT_NONE)
+        return -1;
 
     /* A user page requires the directory entry to allow user access too. */
     page_dir[pd_idx] |= (flags & (PAGING_PAGE_USER | PAGING_PAGE_RW));
@@ -687,7 +716,7 @@ void paging_destroy_dir(phys_addr_t dir_phys)
         uint32_t *pt = (uint32_t *)phys_to_virt(dir[i] & ~0xFFFu);
         for (uint32_t j = 0; j < 1024; j++)
         {
-            if (pt[j] & PAGING_PAGE_PRESENT)
+            if (pt[j] & PTE_OCCUPIED)
                 pmm_free(pt[j] & ~0xFFFu);
         }
 
@@ -721,7 +750,7 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas)
 
         for (uint32_t j = 0; j < 1024; j++)
         {
-            if (!(src_pt[j] & PAGING_PAGE_PRESENT))
+            if (!(src_pt[j] & PTE_OCCUPIED))
                 continue;
 
             const uint32_t vaddr = (i << 22) | (j << 12);

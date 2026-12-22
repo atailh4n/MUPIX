@@ -35,7 +35,9 @@
 
 static uint64_t monotonic_anchor_ns;
 static int64_t realtime_anchor_ns;
+static uint64_t boot_realtime_ns;
 static int realtime_from_rtc;
+static int monotonic_ready;
 
 /*
  * Seqlock-protected tick/counter pair plus a monotonic high-water mark so
@@ -126,6 +128,11 @@ int64_t time_realtime_ns(void)
     return realtime_anchor_ns + delta;
 }
 
+uint64_t time_boot_realtime_ns(void)
+{
+    return boot_realtime_ns;
+}
+
 int64_t time_clock_ns(int clockid)
 {
     if (time_clock_class(clockid) == TIME_CLOCK_REALTIME)
@@ -149,12 +156,18 @@ int time_realtime_is_wall_clock(void)
     return realtime_from_rtc;
 }
 
+int time_monotonic_ready(void)
+{
+    return monotonic_ready;
+}
+
 void time_init(void)
 {
     const int64_t rtc = arch_time_rtc_epoch();
 
     time_tick_advance(sched_get_ticks());
     monotonic_anchor_ns = time_monotonic_ns();
+    monotonic_ready = 1;
 
     if (rtc > 0 && rtc <= RTC_MAX_EPOCH)
     {
@@ -167,6 +180,11 @@ void time_init(void)
         realtime_anchor_ns = 0;
         realtime_from_rtc = 0;
     }
+    /* Realtime at monotonic zero: the wall clock captured at boot. */
+    boot_realtime_ns =
+        realtime_anchor_ns > (int64_t)monotonic_anchor_ns
+            ? (uint64_t)(realtime_anchor_ns - (int64_t)monotonic_anchor_ns)
+            : 0;
 
     console_puts("[time] monotonic 100 Hz");
     if (arch_time_counter_hz())

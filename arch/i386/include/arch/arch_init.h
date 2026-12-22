@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -7,8 +7,6 @@
 
 #include <arch/multiboot.h>
 #include <stdint.h>
-
-extern void mupixfs_init(void *mmap_addr);
 
 
 /**

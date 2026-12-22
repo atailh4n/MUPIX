@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #include <kernel/pci.h>
-#include <kernel/virtio.h>
+#include <virtio/virtio.h>
 
 /*
  * Modern virtio-pci transport (virtio 1.x), shared by i386 and riscv64.

@@ -239,14 +239,13 @@ static int parse_addr(const char **p)
 static void help(void)
 {
     printf("ed commands: [addr][,addr]a i c d p n | w [file] | r file | "
-           "e file | = | q[!] | h\n"
+           "e file | = | q[!] | Q | h\n"
            "addresses: number, '.', '$';  text ends with '.'\n");
 }
 
 int main(int argc, char **argv)
 {
     char cmd[MAX_LEN];
-    char line[MAX_LEN];
 
     if (argc > 1)
     {
@@ -414,6 +413,8 @@ int main(int argc, char **argv)
                 printf("? buffer modified (q! to discard)\n");
                 break;
             }
+            return 0;
+        case 'Q':
             return 0;
         case 'h':
             help();

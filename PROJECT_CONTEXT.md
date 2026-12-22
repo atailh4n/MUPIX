@@ -1,7 +1,7 @@
 # MUPIX Project Knowledge Base & Architecture Reference
 
-> **Document Status**: Authoritative technical reference for AI coding agents and developers.  
-> **Source of Truth**: Verified directly against repository source code, build manifests, project metadata, and upstream MDX documentation as of October 2026.
+> Historical notes from October 2026. For MUPIX 0.8.0, see
+> [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md) and [Makefile](Makefile).
 
 ---
 

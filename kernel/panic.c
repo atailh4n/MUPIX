@@ -4,6 +4,7 @@
  */
 #include "kernel/panic.h"
 #include <kernel/console.h>
+#include <kernel/klog.h>
 #include <stdint.h>
 
 /*
@@ -36,6 +37,14 @@ void __stack_chk_fail(void)
 void panic(const char *msg)
 {
     arch_panic_prepare();
+
+    /*
+     * Record the panic if the ring lock is free, and in every case stop
+     * console capture before printing: the console path feeds the ring,
+     * and a wedged CPU may still own its lock.
+     */
+    klog_emit_panic(LOG_SEV_FATAL, 0, 0, "kernel", "KERNEL PANIC: %s",
+                    msg ? msg : "halt");
 
     console_puts("\n*** KERNEL PANIC: ");
     console_puts(msg);

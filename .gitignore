@@ -47,6 +47,10 @@ qemu_final.log
 # Editor / IDE
 .idea/
 
+# Python
+__pycache__/
+*.pyc
+
 # Debug files
 *.dSYM/
 *.su

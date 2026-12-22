@@ -4,6 +4,7 @@
  */
 #include <kernel/fd.h>
 
+#include <cred.h>
 #include <kernel/console.h>
 #include <kernel/errno_map.h>
 #include <kernel/ipc.h>
@@ -60,6 +61,19 @@ static object_type_t vfs_file_object_type = {
     .parse = NULL,          /* a file cannot contain a path */
     .destroy = vfs_file_destroy,
 };
+
+/* Map the VFS node type to the user-visible mupix_stat type. */
+static uint32_t stat_type_from_vfs(vfs_node_type_t type)
+{
+    switch (type)
+    {
+    case VFS_DIR: return MUPIX_S_IFDIR;
+    case VFS_CHR: return MUPIX_S_IFCHR;
+    case VFS_BLK: return MUPIX_S_IFBLK;
+    case VFS_FILE:
+    default:      return MUPIX_S_IFREG;
+    }
+}
 
 /* ------------------------------------------------------------------ */
 /* fd table helpers                                                    */
@@ -153,23 +167,53 @@ static int fd_slot_alloc_locked(const process_t *proc)
 
 object_header_t *fd_get_object(int fd, uint32_t access)
 {
+    object_header_t *obj = NULL;
+
+    if (fd_get_object_err(fd, access, &obj) < 0)
+        return NULL;
+    return obj;
+}
+
+int fd_get_object_err(int fd, uint32_t access, object_header_t **out)
+{
     task_t *task = task_get_current();
     object_header_t *obj = NULL;
+    uint32_t granted = 0;
     uint32_t irq;
+    int rc;
+
+    if (!out)
+        return -EINVAL;
+    *out = NULL;
 
     if (!task || !task->proc || !fd_in_range(fd))
-        return NULL;
+        return -EBADF;
 
     spin_lock_irqsave(&task->proc->fd_lock, &irq);
-    if (task->proc->objects && task->proc->fd_map[fd] != OBJECT_HANDLE_INVALID)
+    if (!task->proc->objects || task->proc->fd_map[fd] == OBJECT_HANDLE_INVALID)
     {
-        obj = object_from_handle(task->proc->objects, task->proc->fd_map[fd],
-                                 access);
-        if (obj)
-            object_reference(obj);
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EBADF;
     }
+
+    rc = object_handle_lookup(task->proc->objects, task->proc->fd_map[fd],
+                              &obj, &granted);
+    if (rc != OBJ_OK || !obj)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EBADF;
+    }
+
+    if ((access & ~granted) != 0)
+    {
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        return -EACCES;
+    }
+
+    object_reference(obj);
     spin_unlock_irqrestore(&task->proc->fd_lock, irq);
-    return obj;
+    *out = obj;
+    return 0;
 }
 
 /*
@@ -201,41 +245,51 @@ static vfs_file_body_t *fd_body_ref(int fd, uint32_t access,
     return body;
 }
 
-int fd_install_object(object_header_t *object, uint32_t granted_access)
+int fd_install_object_for_task(struct sched_task *target,
+                               object_header_t *object,
+                               uint32_t granted_access)
 {
-    task_t *task = task_get_current();
     object_handle_table_t *table;
     handle_t handle;
     uint32_t irq;
     int fd;
     int rc;
 
-    if (!task || !task->proc || !object)
+    if (!target || !target->proc || !object)
         return -EINVAL;
 
-    table = task_handle_table();
+    spin_lock_irqsave(&target->proc->fd_lock, &irq);
+    table = target->proc->objects;
     if (!table)
+    {
+        spin_unlock_irqrestore(&target->proc->fd_lock, irq);
         return -EBADF;
+    }
 
-    spin_lock_irqsave(&task->proc->fd_lock, &irq);
-    fd = fd_slot_alloc_locked(task->proc);
+    fd = fd_slot_alloc_locked(target->proc);
     if (fd < 0)
     {
-        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        spin_unlock_irqrestore(&target->proc->fd_lock, irq);
         return -EMFILE;
     }
 
     rc = object_handle_insert_granted(table, object, granted_access, &handle);
     if (rc != OBJ_OK)
     {
-        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
-        return errno_from_object(rc);
+        spin_unlock_irqrestore(&target->proc->fd_lock, irq);
+        return (rc == OBJ_ERR_NO_MEMORY) ? -EMFILE : errno_from_object(rc);
     }
 
-    task->proc->fd_map[fd] = handle;
-    fd_flags_clear_locked(task->proc, fd);
-    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    target->proc->fd_map[fd] = handle;
+    fd_flags_clear_locked(target->proc, fd);
+    spin_unlock_irqrestore(&target->proc->fd_lock, irq);
     return fd;
+}
+
+int fd_install_object(object_header_t *object, uint32_t granted_access)
+{
+    return fd_install_object_for_task(task_get_current(), object,
+                                      granted_access);
 }
 
 int fd_install_handle(handle_t handle)
@@ -265,6 +319,7 @@ int fd_open_object_at(object_header_t *dir, const char *name, uint32_t access)
 {
     task_t *task = task_get_current();
     object_handle_table_t *table;
+    cred_t *cred;
     handle_t handle = OBJECT_HANDLE_INVALID;
     uint32_t granted = 0;
     uint32_t irq;
@@ -280,16 +335,21 @@ int fd_open_object_at(object_header_t *dir, const char *name, uint32_t access)
     if (!table)
         return -EBADF;
 
+    cred = cred_current_get();
+    if (!cred)
+        return -ESRCH;
+
     spin_lock_irqsave(&task->proc->fd_lock, &irq);
     fd = fd_slot_alloc_locked(task->proc);
     if (fd < 0)
     {
         spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        cred_put(cred);
         return -EMFILE;
     }
 
-    rc = object_open(dir, name, access, task->proc->uid, table,
-                     &handle, &granted);
+    rc = object_open(dir, name, access, cred, table, &handle, &granted);
+    cred_put(cred);
     if (rc != OBJ_OK)
     {
         spin_unlock_irqrestore(&task->proc->fd_lock, irq);
@@ -341,25 +401,36 @@ void fd_install_console_std(void)
 {
     task_t *task = task_get_current();
     object_security_t security;
+    cred_t *cred;
     object_header_t *object;
 
-    if (!task)
+    if (!task || !task->proc)
         return;
-    if (task->proc->fd_map[0] != OBJECT_HANDLE_INVALID &&
-        task->proc->fd_map[1] != OBJECT_HANDLE_INVALID &&
-        task->proc->fd_map[2] != OBJECT_HANDLE_INVALID)
-        return;
+    {
+        uint32_t irq;
+        spin_lock_irqsave(&task->proc->fd_lock, &irq);
+        const int all_set =
+            task->proc->fd_map[0] != OBJECT_HANDLE_INVALID &&
+            task->proc->fd_map[1] != OBJECT_HANDLE_INVALID &&
+            task->proc->fd_map[2] != OBJECT_HANDLE_INVALID;
+        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        if (all_set)
+            return;
+    }
 
-    security.owner_id = task->proc->uid;
-    security.mode = OBJECT_ACCESS_ALL;
+    cred = cred_current_get();
+    if (!cred)
+        return;
+    object_security_init(&security, cred->euid, cred->egid, 0600);
+    cred_put(cred);
 
     object = object_create(console_object_type(), 0, &security);
     if (!object)
         return;
 
-    fd_install_at(task, 0, object, OBJECT_ACCESS_READ);
-    fd_install_at(task, 1, object, OBJECT_ACCESS_WRITE);
-    fd_install_at(task, 2, object, OBJECT_ACCESS_WRITE);
+    fd_install_at(task, 0, object, OBJECT_ACCESS_READ | OBJECT_ACCESS_TRANSFER);
+    fd_install_at(task, 1, object, OBJECT_ACCESS_WRITE | OBJECT_ACCESS_TRANSFER);
+    fd_install_at(task, 2, object, OBJECT_ACCESS_WRITE | OBJECT_ACCESS_TRANSFER);
 
     /* The creation reference; installed handles hold their own. */
     object_dereference(object);
@@ -384,11 +455,11 @@ static int fd_resolve_path(const char *path, char *out, size_t cap)
 
 int fd_open(const char *path, uint32_t flags)
 {
-    task_t *current;
     vfs_file_t *file = NULL;
     object_header_t *object;
     vfs_file_body_t *body;
     object_security_t security;
+    cred_t *cred;
     char resolved[VFS_PATH_MAX];
     uint32_t access = 0;
     int fd;
@@ -407,13 +478,17 @@ int fd_open(const char *path, uint32_t flags)
 
     /*
      * The handle is private to the opener: it is owned by the current
-     * uid and grants OBJECT_ACCESS_ALL, while the actual I/O access is
-     * bounded by the fd access mask computed below.  The object manager
-     * still computes the grant once, at insert time.
+     * credential, while the actual I/O access is bounded by the fd access
+     * mask computed below.
      */
-    current = task_get_current();
-    security.owner_id = current && current->proc ? current->proc->uid : 0;
-    security.mode = OBJECT_ACCESS_ALL;
+    cred = cred_current_get();
+    if (!cred)
+    {
+        vfs_close(file);
+        return -ESRCH;
+    }
+    object_security_init(&security, cred->euid, cred->egid, 0600);
+    cred_put(cred);
 
     object = object_create(&vfs_file_object_type, sizeof(vfs_file_body_t),
                            &security);
@@ -434,6 +509,7 @@ int fd_open(const char *path, uint32_t flags)
         access |= OBJECT_ACCESS_READ;
     if (file->flags & VFS_O_WRONLY)
         access |= OBJECT_ACCESS_WRITE;
+    access |= OBJECT_ACCESS_TRANSFER;
 
     fd = fd_install_object(object, access);
     if (fd < 0)
@@ -486,8 +562,9 @@ int fd_read(int fd, void *buf, size_t len, size_t *done)
 
     if (object->type == endpoint_object_type())
     {
+        rc = ipc_endpoint_read_obj(object, buf, len, done);
         object_dereference(object);
-        return ipc_endpoint_read(fd, buf, len, done);
+        return rc;
     }
 
     if (object->type != &vfs_file_object_type)
@@ -539,8 +616,9 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
 
     if (object->type == endpoint_object_type())
     {
+        rc = ipc_endpoint_write_obj(object, buf, len, done);
         object_dereference(object);
-        return ipc_endpoint_write(fd, buf, len, done);
+        return rc;
     }
 
     if (object->type != &vfs_file_object_type)
@@ -561,23 +639,22 @@ int fd_write(int fd, const void *buf, size_t len, size_t *done)
     return rc == VFS_OK ? 0 : errno_from_vfs(rc);
 }
 
-int fd_close(int fd)
+int fd_close_for_task(struct sched_task *target, int fd)
 {
-    task_t *task = task_get_current();
     object_header_t *object = NULL;
     uint32_t granted = 0;
     handle_t handle;
     uint32_t irq;
     int rc;
 
-    if (!task || !task->proc || !fd_in_range(fd))
+    if (!target || !target->proc || !fd_in_range(fd))
         return -EBADF;
 
-    spin_lock_irqsave(&task->proc->fd_lock, &irq);
-    handle = task->proc->fd_map[fd];
-    if (handle == OBJECT_HANDLE_INVALID || !task->proc->objects)
+    spin_lock_irqsave(&target->proc->fd_lock, &irq);
+    handle = target->proc->fd_map[fd];
+    if (handle == OBJECT_HANDLE_INVALID || !target->proc->objects)
     {
-        spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+        spin_unlock_irqrestore(&target->proc->fd_lock, irq);
         return -EBADF;
     }
 
@@ -585,18 +662,62 @@ int fd_close(int fd)
      * Detach the handle under fd_lock, then run type->handle_remove and
      * object_dereference OUTSIDE fd_lock so fd_lock remains a leaf lock.
      */
-    rc = object_close_detach(task->proc->objects, handle, &object, &granted);
+    rc = object_close_detach(target->proc->objects, handle, &object, &granted);
     if (rc == OBJ_OK)
     {
-        task->proc->fd_map[fd] = OBJECT_HANDLE_INVALID;
-        fd_flags_clear_locked(task->proc, fd);
+        target->proc->fd_map[fd] = OBJECT_HANDLE_INVALID;
+        fd_flags_clear_locked(target->proc, fd);
     }
-    spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+    spin_unlock_irqrestore(&target->proc->fd_lock, irq);
 
     if (rc == OBJ_OK)
         object_close_finish(object, granted);
 
     return errno_from_object(rc);
+}
+
+int fd_close(int fd)
+{
+    return fd_close_for_task(task_get_current(), fd);
+}
+
+int fd_dir_tell(int fd, uint32_t *pos_out)
+{
+    object_header_t *object = NULL;
+    vfs_file_body_t *body;
+
+    if (!pos_out)
+        return -EINVAL;
+    body = fd_body_ref(fd, OBJECT_ACCESS_READ, &object);
+    if (!body)
+        return -EBADF;
+    if (body->file->inode->type != VFS_DIR)
+    {
+        object_dereference(object);
+        return -ENOTDIR;
+    }
+    spin_lock(&body->file->lock);
+    *pos_out = body->file->pos;
+    spin_unlock(&body->file->lock);
+    object_dereference(object);
+    return 0;
+}
+
+void fd_dir_restore_pos(int fd, uint32_t expected_after, uint32_t old_pos)
+{
+    object_header_t *object = NULL;
+    vfs_file_body_t *body = fd_body_ref(fd, OBJECT_ACCESS_READ, &object);
+
+    if (!body)
+        return;
+    if (body->file->inode->type == VFS_DIR)
+    {
+        spin_lock(&body->file->lock);
+        if (body->file->pos == expected_after)
+            body->file->pos = old_pos;
+        spin_unlock(&body->file->lock);
+    }
+    object_dereference(object);
 }
 
 int fd_readdir(int fd, char *name, size_t cap)
@@ -643,10 +764,13 @@ int fd_stat_path(const char *path, struct mupix_stat *out)
         return errno_from_vfs(rc);
 
     out->ino = st.ino;
-    out->type = (st.type == VFS_DIR) ? MUPIX_S_IFDIR : MUPIX_S_IFREG;
+    out->type = stat_type_from_vfs(st.type);
     out->size = st.size;
     out->mode = st.mode;
     out->nlink = st.nlink;
+    out->uid = st.uid;
+    out->gid = st.gid;
+    out->rdev = st.rdev;
     return 0;
 }
 
@@ -694,7 +818,6 @@ int fd_lseek(int fd, int offset, int whence)
     object_header_t *object = fd_get_object(fd, 0);
     vfs_file_body_t *body;
     vfs_file_t *file;
-    uint32_t irq;
     int64_t base;
     int64_t newpos;
 
@@ -721,7 +844,7 @@ int fd_lseek(int fd, int offset, int whence)
      * the offset update is atomic against every other handle sharing this
      * open file, and take the inode lock only to read the size.
      */
-    spin_lock_irqsave(&file->lock, &irq);
+    spin_lock(&file->lock);
 
     switch (whence)
     {
@@ -733,15 +856,13 @@ int fd_lseek(int fd, int offset, int whence)
         break;
     case FD_SEEK_END:
     {
-        uint32_t inode_irq;
-
-        spin_lock_irqsave(&file->inode->lock, &inode_irq);
+        spin_lock(&file->inode->lock);
         base = (int64_t)file->inode->size;
-        spin_unlock_irqrestore(&file->inode->lock, inode_irq);
+        spin_unlock(&file->inode->lock);
         break;
     }
     default:
-        spin_unlock_irqrestore(&file->lock, irq);
+        spin_unlock(&file->lock);
         object_dereference(object);
         return -EINVAL;
     }
@@ -749,23 +870,28 @@ int fd_lseek(int fd, int offset, int whence)
     newpos = base + (int64_t)offset;
 
     {
-        uint32_t inode_irq;
         int64_t cur_size;
 
-        spin_lock_irqsave(&file->inode->lock, &inode_irq);
+        spin_lock(&file->inode->lock);
         cur_size = (int64_t)file->inode->size;
-        spin_unlock_irqrestore(&file->inode->lock, inode_irq);
+        spin_unlock(&file->inode->lock);
 
-        if (newpos < 0 || newpos > cur_size)
+        /*
+         * A device node has no data size: every non-negative offset is
+         * valid for it.  Regular files stay bounded by their size.
+         */
+        if (newpos < 0 ||
+            (file->inode->type != VFS_CHR && file->inode->type != VFS_BLK &&
+             newpos > cur_size))
         {
-            spin_unlock_irqrestore(&file->lock, irq);
+            spin_unlock(&file->lock);
             object_dereference(object);
             return -EINVAL;
         }
     }
 
     file->pos = (uint32_t)newpos;
-    spin_unlock_irqrestore(&file->lock, irq);
+    spin_unlock(&file->lock);
     object_dereference(object);
     return (int)newpos;
 }
@@ -800,10 +926,13 @@ int fd_fstat(int fd, struct mupix_stat *out)
         return errno_from_vfs(rc);
 
     out->ino = st.ino;
-    out->type = (st.type == VFS_DIR) ? MUPIX_S_IFDIR : MUPIX_S_IFREG;
+    out->type = stat_type_from_vfs(st.type);
     out->size = st.size;
     out->mode = st.mode;
     out->nlink = st.nlink;
+    out->uid = st.uid;
+    out->gid = st.gid;
+    out->rdev = st.rdev;
     return 0;
 }
 
@@ -878,8 +1007,17 @@ int fd_dup2(int oldfd, int newfd)
         return newfd;
     }
 
-    /* Detach any occupant of newfd atomically before duplicating. */
-    if (task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    /*
+     * Duplicate oldfd BEFORE detaching newfd so any failure leaves newfd
+     * untouched (POSIX atomicity).  If the handle table is completely full
+     * AND newfd already holds a handle, verify oldfd first, then detach newfd
+     * to free the one guaranteed slot needed for the replacement.
+     */
+    const handle_t old_h = task->proc->fd_map[oldfd];
+    rc = object_handle_dup(table, old_h, &new_handle);
+    if (rc == OBJ_ERR_NO_MEMORY &&
+        task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID &&
+        object_handle_lookup(table, old_h, NULL, NULL) == OBJ_OK)
     {
         rc = object_close_detach(table, task->proc->fd_map[newfd],
                                  &old_obj, &old_granted);
@@ -890,15 +1028,30 @@ int fd_dup2(int oldfd, int newfd)
         }
         task->proc->fd_map[newfd] = OBJECT_HANDLE_INVALID;
         fd_flags_clear_locked(task->proc, newfd);
+        rc = object_handle_dup(table, old_h, &new_handle);
     }
-
-    rc = object_handle_dup(table, task->proc->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
     {
         spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         if (old_obj)
             object_close_finish(old_obj, old_granted);
         return errno_from_object(rc);
+    }
+
+    if (!old_obj && task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    {
+        rc = object_close_detach(table, task->proc->fd_map[newfd],
+                                 &old_obj, &old_granted);
+        if (rc != OBJ_OK)
+        {
+            object_header_t *dup_obj = NULL;
+            uint32_t dup_granted = 0;
+            (void)object_close_detach(table, new_handle, &dup_obj, &dup_granted);
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+            if (dup_obj)
+                object_close_finish(dup_obj, dup_granted);
+            return errno_from_object(rc);
+        }
     }
 
     task->proc->fd_map[newfd] = new_handle;
@@ -937,7 +1090,11 @@ int fd_dup3(int oldfd, int newfd, int flags)
         return -EBADF;
     }
 
-    if (task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    const handle_t old_h = task->proc->fd_map[oldfd];
+    rc = object_handle_dup(table, old_h, &new_handle);
+    if (rc == OBJ_ERR_NO_MEMORY &&
+        task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID &&
+        object_handle_lookup(table, old_h, NULL, NULL) == OBJ_OK)
     {
         rc = object_close_detach(table, task->proc->fd_map[newfd],
                                  &old_obj, &old_granted);
@@ -948,15 +1105,30 @@ int fd_dup3(int oldfd, int newfd, int flags)
         }
         task->proc->fd_map[newfd] = OBJECT_HANDLE_INVALID;
         fd_flags_clear_locked(task->proc, newfd);
+        rc = object_handle_dup(table, old_h, &new_handle);
     }
-
-    rc = object_handle_dup(table, task->proc->fd_map[oldfd], &new_handle);
     if (rc != OBJ_OK)
     {
         spin_unlock_irqrestore(&task->proc->fd_lock, irq);
         if (old_obj)
             object_close_finish(old_obj, old_granted);
         return errno_from_object(rc);
+    }
+
+    if (!old_obj && task->proc->fd_map[newfd] != OBJECT_HANDLE_INVALID)
+    {
+        rc = object_close_detach(table, task->proc->fd_map[newfd],
+                                 &old_obj, &old_granted);
+        if (rc != OBJ_OK)
+        {
+            object_header_t *dup_obj = NULL;
+            uint32_t dup_granted = 0;
+            (void)object_close_detach(table, new_handle, &dup_obj, &dup_granted);
+            spin_unlock_irqrestore(&task->proc->fd_lock, irq);
+            if (dup_obj)
+                object_close_finish(dup_obj, dup_granted);
+            return errno_from_object(rc);
+        }
     }
 
     task->proc->fd_map[newfd] = new_handle;
@@ -1055,7 +1227,6 @@ int fd_getdents64(int fd, void *buf, size_t len)
         uint32_t next_off;
         size_t name_len;
         uint16_t reclen;
-        uint32_t irq;
         int rc = vfs_readdir(file, name, sizeof(name), &ino);
 
         if (rc == VFS_ERR_NOT_FOUND)
@@ -1067,9 +1238,9 @@ int fd_getdents64(int fd, void *buf, size_t len)
         }
 
         /* file->pos advanced past this entry; it is the d_off cookie. */
-        spin_lock_irqsave(&file->lock, &irq);
+        spin_lock(&file->lock);
         next_off = file->pos;
-        spin_unlock_irqrestore(&file->lock, irq);
+        spin_unlock(&file->lock);
 
         name_len = strlen(name) + 1;
         reclen = (uint16_t)((DIRENT64_NAME_OFFSET + name_len + 7u) & ~7u);
@@ -1081,10 +1252,10 @@ int fd_getdents64(int fd, void *buf, size_t len)
              * call returns it again (getdents only consumes what it
              * delivers), then stop.
              */
-            spin_lock_irqsave(&file->lock, &irq);
+            spin_lock(&file->lock);
             if (file->pos > 0)
                 file->pos--;
-            spin_unlock_irqrestore(&file->lock, irq);
+            spin_unlock(&file->lock);
 
             if (written == 0)
             {
@@ -1123,6 +1294,16 @@ int fd_fcntl(int fd, int cmd, int arg)
 
     switch (cmd)
     {
+    case FD_F_ENDPOINT_STATUS:
+    {
+        object_header_t *obj;
+        rc = fd_get_object_err(fd, 0, &obj);
+        if (rc < 0)
+            return rc;
+        rc = ipc_endpoint_status(obj);
+        object_dereference(obj);
+        return rc;
+    }
     case FD_F_DUPFD:
     case FD_F_DUPFD_CLOEXEC:
     {
@@ -1416,4 +1597,182 @@ int fd_capability_transfer(struct sched_task *sender, int cap_fd,
 
     *out_fd = newfd;
     return 0;
+}
+
+int fd_resolve_for_transfer(struct sched_task *sender, int cap_fd,
+                            uint32_t req_rights,
+                            object_header_t **out_obj,
+                            uint32_t *out_rights)
+{
+    object_header_t *obj = NULL;
+    uint32_t granted = 0;
+    uint32_t effective;
+    uint32_t irq;
+    int rc;
+
+    if (!out_obj || !out_rights)
+        return -EINVAL;
+    *out_obj = NULL;
+    *out_rights = 0;
+
+    if (cap_fd == -1)
+        return 0;
+
+    if (!sender || !sender->proc || !fd_in_range(cap_fd))
+        return -EBADF;
+
+    spin_lock_irqsave(&sender->proc->fd_lock, &irq);
+    if (!sender->proc->objects ||
+        sender->proc->fd_map[cap_fd] == OBJECT_HANDLE_INVALID)
+    {
+        spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+        return -EBADF;
+    }
+
+    rc = object_handle_lookup(sender->proc->objects,
+                              sender->proc->fd_map[cap_fd],
+                              &obj, &granted);
+    if (rc != OBJ_OK || !obj)
+    {
+        spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+        return -EBADF;
+    }
+
+    /* Delegating a handle over IPC v2 requires OBJECT_ACCESS_TRANSFER. */
+    if ((granted & OBJECT_ACCESS_TRANSFER) == 0)
+    {
+        spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+        return -EACCES;
+    }
+
+    if (req_rights == FD_TRANSFER_RIGHTS_SAME)
+    {
+        effective = granted;
+    }
+    else
+    {
+        /* Refuse rights amplification: requested bits must be a subset. */
+        if ((req_rights & ~granted) != 0)
+        {
+            spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+            return -EACCES;
+        }
+        effective = req_rights;
+    }
+
+    object_reference(obj);
+    spin_unlock_irqrestore(&sender->proc->fd_lock, irq);
+
+    *out_obj = obj;
+    *out_rights = effective;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* Descriptor metadata operations (Auth-A A8)                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Resolve @fd to a REFERENCED inode, requiring @access on the handle.
+ *
+ * This is the §3.5 order for descriptor-based calls: the handle grant is
+ * checked first (-EACCES when the descriptor was attenuated below
+ * @access), then the object security check runs inside the VFS helper.
+ * A non-file descriptor is -EBADF: chmod on a pipe has no inode.
+ */
+static int fd_inode_ref(int fd, uint32_t access, vfs_inode_t **out)
+{
+    object_header_t *object = NULL;
+    vfs_file_body_t *body;
+    int rc;
+
+    if (!out)
+        return -EINVAL;
+    *out = NULL;
+
+    rc = fd_get_object_err(fd, access, &object);
+    if (rc < 0)
+        return rc;
+    if (object->type != &vfs_file_object_type)
+    {
+        object_dereference(object);
+        return -EBADF;
+    }
+
+    body = object_body(object);
+    if (!body || !body->file || !body->file->inode)
+    {
+        object_dereference(object);
+        return -EBADF;
+    }
+
+    *out = body->file->inode;
+    vfs_inode_reference(*out);
+    object_dereference(object);
+    return 0;
+}
+
+/* fchmod(2): WRITE handle right, then R_SETATTR on the inode. */
+int fd_chmod(int fd, uint16_t mode)
+{
+    vfs_inode_t *inode;
+    int rc = fd_inode_ref(fd, OBJECT_ACCESS_WRITE, &inode);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_chmod(inode, mode);
+    vfs_inode_dereference(inode);
+    return rc;
+}
+
+/* fchown(2): WRITE handle right, then the chown rules. */
+int fd_chown(int fd, uid_t uid, gid_t gid)
+{
+    vfs_inode_t *inode;
+    int rc = fd_inode_ref(fd, OBJECT_ACCESS_WRITE, &inode);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_chown(inode, uid, gid);
+    vfs_inode_dereference(inode);
+    return rc;
+}
+
+/* Read the ACL behind @fd (READ handle right). */
+int fd_acl_get(int fd, acl_t **out)
+{
+    vfs_inode_t *inode;
+    int rc = fd_inode_ref(fd, OBJECT_ACCESS_READ, &inode);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_acl_get(inode, out);
+    vfs_inode_dereference(inode);
+    return rc;
+}
+
+/* Replace the ACL behind @fd (WRITE handle right). */
+int fd_acl_set(int fd, const acl_t *acl)
+{
+    vfs_inode_t *inode;
+    int rc = fd_inode_ref(fd, OBJECT_ACCESS_WRITE, &inode);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_acl_set(inode, acl);
+    vfs_inode_dereference(inode);
+    return rc;
+}
+
+/* Drop the ACL behind @fd (WRITE handle right). */
+int fd_acl_delete(int fd)
+{
+    vfs_inode_t *inode;
+    int rc = fd_inode_ref(fd, OBJECT_ACCESS_WRITE, &inode);
+
+    if (rc < 0)
+        return rc;
+    rc = vfs_acl_delete(inode);
+    vfs_inode_dereference(inode);
+    return rc;
 }

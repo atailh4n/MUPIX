@@ -391,6 +391,78 @@ static void test_offset_base(void)
 /* Clamping above the direct-map window                                */
 /* ------------------------------------------------------------------ */
 
+#ifdef TEST_WIDE_PMM
+static phys_addr_t bitmap_start;
+
+void *test_phys_to_virt(phys_addr_t p)
+{
+    /* Only the bitmap and the self-check copy need actual backing. */
+    static _Alignas(4096) unsigned char backing[2 << 20];
+    bitmap_start = p;
+    return backing;
+}
+
+static void test_wide_map(void)
+{
+    printf("test: sparse RAM, bitmap growth, high reservations and fallback\n");
+    const phys_addr_t end = 24ULL << 30;
+    boot_mem_region_t regions[] = {
+        { 0, 4 << 20, true },
+        { end - 8 * PAGE, end, true },
+    };
+    const pmm_reserved_region_t reserved[] = {
+        { 0, 1 << 20 },
+        { end - 2 * PAGE, end - PAGE },
+    };
+    const boot_memmap_t map = { regions, 2, reserved, 2 };
+    fake_kernel_start = 1 << 20;
+    fake_kernel_end = 2 << 20;
+    pmm_init(&map);
+    CHECK_EQ(pmm_max_phys(), end);
+    CHECK_EQ(bitmap_start, 2 << 20);
+    CHECK_EQ(pmm_get_stats().unmanaged_bytes, 0);
+    /* 192 pages per bitmap for 24 GiB, plus 192 for the self-check copy. */
+    CHECK_EQ(pmm_free_frames(), 512 - 2 * 192 + 7);
+    CHECK(!pmm_free(bitmap_start));
+    CHECK(!pmm_free(bitmap_start + 383 * PAGE));
+    unsigned low = 0, high = 0;
+    for (phys_addr_t f; (f = pmm_alloc()) != 0; )
+    {
+        if (in_range(f, bitmap_start + 384 * PAGE, 4 << 20))
+            low++;
+        else if (in_range(f, end - 8 * PAGE, end) && f != end - 2 * PAGE)
+            high++;
+        else
+            CHECK(false);
+    }
+    CHECK_EQ(low, 128);
+    CHECK_EQ(high, 7);
+
+    regions[0].end = fake_kernel_end + 4 * PAGE;
+    bitmap_start = 0;
+    pmm_init(&map);
+    CHECK_EQ(bitmap_start, 0);
+    CHECK_EQ(pmm_free_frames(), 4);
+    CHECK_EQ(pmm_max_phys(), 1ULL << 30);
+    CHECK_EQ(pmm_get_stats().unmanaged_bytes, end - (1ULL << 30));
+
+    /* Multi-region fallback: first region (<1 GiB) has only 4 free pages,
+     * second region at 2 GiB has 512 free pages -> dynamic bitmap lands at
+     * 2 GiB and all 24 GiB stay managed with zero unmanaged RAM. */
+    boot_mem_region_t multi_regions[] = {
+        { 0, fake_kernel_end + 4 * PAGE, true },
+        { 2ULL << 30, (2ULL << 30) + (2ULL << 20), true },
+        { end - 8 * PAGE, end, true },
+    };
+    const boot_memmap_t multi_map = { multi_regions, 3, reserved, 2 };
+    bitmap_start = 0;
+    pmm_init(&multi_map);
+    CHECK_EQ(pmm_max_phys(), end);
+    CHECK_EQ(bitmap_start, 2ULL << 30);
+    CHECK_EQ(pmm_get_stats().unmanaged_bytes, 0);
+    CHECK_EQ(pmm_free_frames(), 4 + (512 - 2 * 192) + 7);
+}
+#else
 static void test_direct_map_clamp(void)
 {
     printf("test: RAM above the direct-map window is unmanaged\n");
@@ -419,6 +491,8 @@ static void test_direct_map_clamp(void)
     CHECK(frame != 0 && frame < direct_limit);
     CHECK(pmm_free(frame));
 }
+
+#endif
 
 static void test_invalid_init_panics(void)
 {
@@ -508,7 +582,11 @@ int main(void)
     test_contiguous();
     test_mark_used();
     test_offset_base();
+#ifdef TEST_WIDE_PMM
+    test_wide_map();
+#else
     test_direct_map_clamp();
+#endif
     test_invalid_init_panics();
     bench_alloc_free();
 

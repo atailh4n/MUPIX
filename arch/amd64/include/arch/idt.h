@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -10,9 +10,8 @@
 /**
  * 64-bit IDT and uniform interrupt/syscall register frame (amd64).
  *
- * Every trap, IRQ, exception, int 0x80 and native SYSCALL constructs this
- * exact frame on the Ring 0 kernel stack so fork/clone/execve share one
- * representation and return cleanly via iretq.
+ * Ordinary traps, IRQs, int 0x80 and SYSCALL share this frame.
+ * NMI, #DF and #MC have dedicated IST entries in vectors.S.
  */
 
 struct regs

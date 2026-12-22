@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -61,6 +61,14 @@ typedef struct mb2_parsed
     bool has_acpi_rsdp;
     uint32_t acpi_rsdp_len;
     uint8_t acpi_rsdp[64];
+
+    /*
+     * Command line (tag type 1), as a pointer + length into the reserved
+     * Multiboot2 info block.  Not NUL-terminated by contract.
+     */
+    bool has_cmdline;
+    const char *cmdline;
+    uint32_t cmdline_len;
 } mb2_parsed_t;
 
 bool mb2_parse(uint64_t info_phys, mb2_parsed_t *out,

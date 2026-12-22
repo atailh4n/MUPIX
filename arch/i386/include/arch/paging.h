@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -24,6 +24,8 @@ typedef struct multiboot_info multiboot_info_t;
 #define PAGING_PAGE_USER    0x4
 #define PAGING_PAGE_PWT     0x8
 #define PAGING_PAGE_PCD     0x10
+/* Software bit on a non-present leaf that still owns a frame. */
+#define PAGING_PAGE_PROT_NONE (1u << 9)
 
 /*
  * The page directory currently loaded in THIS CPU's CR3 (virtual address).
@@ -129,13 +131,23 @@ bool paging_user_range_ok(uint32_t addr, size_t len, bool write);
 bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr);
 
 /**
+ * paging_user_rss - Resident user bytes of an address space
+ * @dir_phys: physical address of a page directory, or 0 for the kernel one
+ *
+ * Walks @dir_phys (not necessarily the active CR3) and sums every present,
+ * user-accessible leaf mapping.  Used by PROC_VM.rss_bytes on a target
+ * process that is not the caller, so it must never touch the caller's CR3.
+ * Returns 0 for the kernel directory or a NULL one.
+ */
+uint64_t paging_user_rss(phys_addr_t dir_phys);
+
+/**
  * paging_user_range_free - Check that a user range is entirely unmapped
  * @addr: user virtual address (page aligned by the caller)
  * @len: number of bytes
  *
- * Like paging_user_range_ok() but requires the opposite: the whole range
- * must stay below KERNEL_VIRT_BASE and every page must have no present
- * PTE.  Used by shm_map() before installing shared pages.
+ * Requires a range below KERNEL_VIRT_BASE with no mapped or protected
+ * leaves. Used by shm_map() before installing shared pages.
  */
 bool paging_user_range_free(uint32_t addr, size_t len);
 
@@ -156,7 +168,7 @@ bool paging_user_range_in_bounds(uintptr_t addr, size_t len);
  * @vaddr: page-aligned start
  * @len: number of bytes
  *
- * Like paging_user_unmap_range() but every present leaf frame is returned
+ * Like paging_user_unmap_range() but every retained leaf frame is returned
  * to the PMM.  Used for anonymous mappings (munmap, brk shrink).  Never use
  * it on shm-backed pages: those frames belong to the shared object.
  */
@@ -170,11 +182,8 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
  * @len: number of bytes
  * @prot: bit 0 read, bit 1 write, bit 2 exec (the user PROT_* values)
  *
- * Only present leaf PTEs are changed; their frame address is preserved.
- * i386 has no NX bit, so execute permission is implicit.  PROT_NONE is
- * expressed by clearing the PTE's user bit (the page stays present so the
- * frame is still reachable at teardown): ring 3 faults, the kernel does
- * not.  The TLB is invalidated for the pages when @dir_phys is active.
+ * PROT_NONE clears PRESENT while preserving the frame and cache bits.
+ * Both user access and kernel usercopy then fault. i386 lacks NX.
  */
 void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
                          uint32_t prot);
@@ -185,7 +194,7 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
  * @vaddr: page-aligned start
  * @len: number of bytes
  *
- * Clears present leaf PTEs (never the page-table frames) and invalidates
+ * Clears leaves including PROT_NONE, keeps their data frames, and invalidates
  * the TLB for the pages when @dir_phys is the active directory.  Used by
  * shm_unmap() and by process_release_mappings() before a directory is freed.
  */

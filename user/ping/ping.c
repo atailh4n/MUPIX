@@ -84,6 +84,8 @@ int main(int argc, char *argv[])
             say(2, host);
             if (e == ENODEV)
                 say(2, ": no network device\n");
+            else if (e == EPIPE)
+                say(2, ": network service disconnected\n");
             else if (e == ENOENT)
                 say(2, ": name does not exist\n");
             else if (e == ETIMEDOUT)
@@ -120,6 +122,9 @@ int main(int argc, char *argv[])
             }
         } else if (errno == ENODEV) {
             say(2, "ping: no network device\n");
+            return 1;
+        } else if (errno == EPIPE) {
+            say(2, "ping: network service disconnected\n");
             return 1;
         } else {
             printf("request timeout for seq=%d\n", seq);

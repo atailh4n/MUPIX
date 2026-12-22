@@ -63,6 +63,10 @@ SECTIONS
 
     .rodata : AT(ADDR(.rodata) - KERNEL_VIRT_BASE + __boot_end) ALIGN(4096) {
         __rodata_start = .;
+        /* A split kernel has an empty interval, a bundled ELF has MUPIXFS. */
+        __initrd_start = .;
+        KEEP(*(.rodata.embedded_initrd))
+        __initrd_end = .;
         *(.rodata*)
         . = ALIGN(8);
         __ex_table_start = .;

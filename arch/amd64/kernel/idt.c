@@ -7,13 +7,16 @@
 #include <arch/fpu.h>
 #include <arch/gdt.h>
 #include <arch/io.h>
+#include <arch/ioapic.h>
 #include <arch/keyboard.h>
 #include <arch/lapic.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/ex_table.h>
 #include <kernel/panic.h>
+#include <kernel/pci.h>
 #include <kernel/sched.h>
 #include <string.h>
 
@@ -64,7 +67,16 @@ extern void isr32(void); extern void isr33(void); extern void isr34(void); exter
 extern void isr36(void); extern void isr37(void); extern void isr38(void); extern void isr39(void);
 extern void isr40(void); extern void isr41(void); extern void isr42(void); extern void isr43(void);
 extern void isr44(void); extern void isr45(void); extern void isr46(void); extern void isr47(void);
-extern void isr48(void); extern void isr128(void); extern void isr254(void); extern void isr255(void);
+extern void isr48(void);
+extern void isr64(void); extern void isr65(void); extern void isr66(void); extern void isr67(void);
+extern void isr68(void); extern void isr69(void); extern void isr70(void); extern void isr71(void);
+extern void isr72(void); extern void isr73(void); extern void isr74(void); extern void isr75(void);
+extern void isr76(void); extern void isr77(void); extern void isr78(void); extern void isr79(void);
+extern void isr80(void); extern void isr81(void); extern void isr82(void); extern void isr83(void);
+extern void isr84(void); extern void isr85(void); extern void isr86(void); extern void isr87(void);
+extern void isr88(void); extern void isr89(void); extern void isr90(void); extern void isr91(void);
+extern void isr92(void); extern void isr93(void); extern void isr94(void); extern void isr95(void);
+extern void isr128(void); extern void isr254(void); extern void isr255(void);
 
 static void idt_set_gate(uint8_t num, void (*fn)(void), uint8_t ist,
                          uint8_t flags)
@@ -243,11 +255,105 @@ void idt_dispatch(struct regs *r)
         return;
     }
 
+    if (vec >= LAPIC_MSI_VECTOR_BASE &&
+        vec < LAPIC_MSI_VECTOR_BASE + LAPIC_MSI_VECTOR_COUNT)
+    {
+        const uint32_t msi_irq = LAPIC_MSI_IRQ_BASE +
+                                 (uint32_t)(vec - LAPIC_MSI_VECTOR_BASE);
+        if (handlers[vec])
+            handlers[vec](r);
+        else
+            device_irq_dispatch(msi_irq);
+        lapic_eoi();
+        return;
+    }
+
     if (handlers[vec])
         handlers[vec](r);
+    else if (vec >= 34 && vec < 48)
+        device_irq_dispatch((uint32_t)(vec - 32u));
 
     if (vec >= 32 && vec < 48)
         send_eoi(vec);
+}
+
+void arch_device_irq_enable(uint32_t irq)
+{
+    /* Never alter timer (IRQ0), keyboard (IRQ1) or 8259 cascade (IRQ2). */
+    if (irq < 3 || irq >= 16)
+        return;
+
+    if (apic_enabled())
+    {
+        ioapic_route_irq((uint8_t)irq, false);
+        return;
+    }
+
+    if (irq < 8)
+    {
+        uint8_t mask = inb(0x21);
+        outb(0x21, (uint8_t)(mask & ~(1u << irq)));
+    }
+    else
+    {
+        uint8_t m = inb(0x21);
+        outb(0x21, (uint8_t)(m & ~(1u << 2)));
+        uint8_t s = inb(0xA1);
+        outb(0xA1, (uint8_t)(s & ~(1u << (irq - 8))));
+    }
+}
+
+void arch_device_irq_disable(uint32_t irq)
+{
+    if (irq < 3 || irq >= 16)
+        return;
+
+    if (apic_enabled())
+    {
+        ioapic_route_irq((uint8_t)irq, true);
+        return;
+    }
+
+    if (irq < 8)
+    {
+        uint8_t mask = inb(0x21);
+        outb(0x21, (uint8_t)(mask | (1u << irq)));
+    }
+    else
+    {
+        uint8_t s = inb(0xA1);
+        outb(0xA1, (uint8_t)(s | (1u << (irq - 8))));
+    }
+}
+
+static uint32_t msi_next_slot;
+
+int arch_pci_alloc_msi(uint32_t *out_irq, uint64_t *out_addr,
+                       uint32_t *out_data)
+{
+    if (!out_irq || !out_addr || !out_data)
+        return -1;
+    if (!apic_enabled())
+        return -1;
+
+    const uint32_t apic_id = lapic_id();
+    if (apic_id > 0xFFu)
+        return -1;
+
+    const uint32_t slot =
+        __atomic_fetch_add(&msi_next_slot, 1u, __ATOMIC_ACQ_REL);
+    if (slot >= LAPIC_MSI_VECTOR_COUNT)
+    {
+        __atomic_sub_fetch(&msi_next_slot, 1u, __ATOMIC_RELAXED);
+        return -1;
+    }
+
+    const uint8_t vec = (uint8_t)(LAPIC_MSI_VECTOR_BASE + slot);
+    if (pci_msi_format_x86(apic_id, vec, out_addr, out_data) != 0)
+        return -1;
+
+    *out_irq = LAPIC_MSI_IRQ_BASE + slot;
+    return 0;
 }
 
 void idt_register_handler(uint8_t vector, isr_t handler)
@@ -272,8 +378,11 @@ void idt_init(void)
         isr24, isr25, isr26, isr27, isr28, isr29, isr30, isr31,
     };
 
+    /* Match the per-CPU TSS in gdt_init_cpu(). These vectors can arrive
+     * with a kernel CS, user GS and an untrusted or unusable RSP. */
+    static const uint8_t ist[32] = { [8] = 1, [2] = 2, [18] = 3 };
     for (uint8_t i = 0; i < 32; i++)
-        idt_set_gate(i, stubs[i], (i == 8) ? 1 : 0, 0x8Eu);
+        idt_set_gate(i, stubs[i], ist[i], 0x8Eu);
 
     void (*const irqs[16])(void) = {
         isr32, isr33, isr34, isr35, isr36, isr37, isr38, isr39,
@@ -283,6 +392,16 @@ void idt_init(void)
         idt_set_gate((uint8_t)(32 + i), irqs[i], 0, 0x8Eu);
 
     idt_set_gate(LAPIC_TIMER_VECTOR, isr48, 0, 0x8Eu);
+
+    void (*const msis[LAPIC_MSI_VECTOR_COUNT])(void) = {
+        isr64, isr65, isr66, isr67, isr68, isr69, isr70, isr71,
+        isr72, isr73, isr74, isr75, isr76, isr77, isr78, isr79,
+        isr80, isr81, isr82, isr83, isr84, isr85, isr86, isr87,
+        isr88, isr89, isr90, isr91, isr92, isr93, isr94, isr95,
+    };
+    for (uint8_t i = 0; i < LAPIC_MSI_VECTOR_COUNT; i++)
+        idt_set_gate((uint8_t)(LAPIC_MSI_VECTOR_BASE + i), msis[i], 0, 0x8Eu);
+
     idt_set_gate(128, isr128, 0, 0xEEu); /* Ring-3 int 0x80 fallback */
     idt_set_gate(LAPIC_TLB_IPI_VECTOR, isr254, 0, 0x8Eu);
     idt_set_gate(LAPIC_SPURIOUS_VECTOR, isr255, 0, 0x8Eu);

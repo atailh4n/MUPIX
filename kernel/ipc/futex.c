@@ -25,9 +25,13 @@
  *
  *   bucket lock -> sched_state_lock
  *
- * The futex path takes the bucket lock, checks the word, and blocks the
- * caller on the bucket's wait queue (the scheduler takes its own lock
- * inside).  The timer tick never takes a bucket lock: it removes timed-out
+ * The futex path reads the word first (usercopy is never done under a
+ * spinlock), takes the bucket lock, enqueues the caller on the bucket's
+ * wait queue (the scheduler takes its own lock inside), releases the
+ * bucket lock, and re-checks the word.  The re-check closes the
+ * check-then-enqueue race: a waker that ran in between could not have
+ * found us, so a changed word retracts the wait instead of sleeping
+ * through the wake.  The timer tick never takes a bucket lock: it removes timed-out
  * tasks from the wait queue under sched_state_lock only.  A futex waker
  * takes the bucket lock and then the scheduler lock to pop and wake
  * waiters.  No path takes them in the other order.
@@ -142,24 +146,18 @@ static int futex_wait(uintptr_t uaddr, uint32_t val, uintptr_t timeout_uaddr,
     bucket = &futex_table[futex_hash(key)];
 
     /*
-     * The word check and the enqueue are one critical section against
-     * every other futex operation on this word: a waker either runs
-     * before (we see its new value and return -EAGAIN) or after (it finds
-     * us queued).
+     * Read the word before taking the bucket lock: copy_from_user() must
+     * never run under a spinlock (kernel/lockdep.h).  The fast-path
+     * mismatch is still decided here; the post-enqueue re-check below
+     * restores the check-then-enqueue atomicity.
      */
-    spin_lock_irqsave(&bucket->lock, &flags);
-
     if (copy_from_user(&word, (const void *)uaddr, sizeof(word)) < 0)
-    {
-        spin_unlock_irqrestore(&bucket->lock, flags);
         return -EFAULT;
-    }
 
     if (word != val)
-    {
-        spin_unlock_irqrestore(&bucket->lock, flags);
         return -EAGAIN;
-    }
+
+    spin_lock_irqsave(&bucket->lock, &flags);
 
     if (timed)
     {
@@ -197,6 +195,18 @@ static int futex_wait(uintptr_t uaddr, uint32_t val, uintptr_t timeout_uaddr,
         sched_block_prepare(&bucket->waiters);
 
     spin_unlock_irqrestore(&bucket->lock, flags);
+
+    /*
+     * Re-check after enqueueing.  A waker that ran between the first read
+     * and the enqueue could not have found us; if the word changed we must
+     * retract the wait.  sched_wq_remove_wake() is a no-op when a waker was
+     * faster and already removed us (its status wins).
+     */
+    uint32_t recheck;
+    if (copy_from_user(&recheck, (const void *)uaddr, sizeof(recheck)) < 0)
+        (void)sched_wq_remove_wake(&bucket->waiters, cur, -EFAULT);
+    else if (recheck != word)
+        (void)sched_wq_remove_wake(&bucket->waiters, cur, -EAGAIN);
 
     return sched_block_finish();
 }

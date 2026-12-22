@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -53,7 +53,8 @@ extern uint64_t kernel_phys_base;
  *
  * Must be called from the higher half with the bootstrap tables active.
  */
-void paging_init(uint64_t dtb_va, uint64_t boot_phys_base);
+void paging_init(uint64_t dtb_va, uint64_t boot_phys_base,
+                 uint64_t initrd_start, uint64_t initrd_end);
 
 /*
  * Called once the kernel runs from the higher half: clears execute
@@ -118,9 +119,8 @@ uint64_t paging_arena_used_end(void);
 #define USER_TOP 0x4000000000ULL
 
 /*
- * Leaf permission bits accepted by map_user_page().  The implementation
- * always adds V, U, A and D (and R when W is requested, as the ISA
- * requires).
+ * map_user_page() adds V, U, A and D for accessible mappings and
+ * adds R when W is requested. Zero permissions select PROT_NONE.
  */
 #define PAGING_PAGE_R (1ULL << 1)
 #define PAGING_PAGE_W (1ULL << 2)
@@ -166,7 +166,7 @@ phys_addr_t paging_clone_dir(phys_addr_t src_phys, const vma_t *src_vmas);
 void paging_destroy_dir(phys_addr_t dir_phys);
 
 /*
- * map_user_page - Map one U=1 page in the active address space
+ * map_user_page - Install one user leaf in the active address space
  * @vaddr: user virtual address (must be below USER_TOP)
  * @paddr: physical frame
  * @flags: PAGING_PAGE_R/W/X
@@ -203,11 +203,18 @@ bool paging_user_range_ok(uintptr_t addr, size_t len, bool write);
 bool paging_user_page_phys(uintptr_t vaddr, phys_addr_t *paddr);
 
 /*
+ * Resident user bytes of the address space rooted at @dir_phys (0 = the
+ * kernel directory).  Walks the given Sv39 root instead of the active
+ * one, so PROC_VM can inspect another process; superpage leaves are
+ * counted as their full page span.
+ */
+uint64_t paging_user_rss(phys_addr_t dir_phys);
+
+/*
  * paging_user_range_free - Check that a user range is entirely unmapped
  *
- * The Sv39 counterpart of the i386 check: the whole range must stay below
- * USER_TOP and every page must have no present leaf PTE.  Used by
- * shm_map() before installing shared pages.
+ * Requires a range below USER_TOP with no mapped or protected leaves.
+ * Used by shm_map() before installing shared pages.
  */
 bool paging_user_range_free(uintptr_t addr, size_t len);
 
@@ -225,7 +232,7 @@ bool paging_user_range_in_bounds(uintptr_t addr, size_t len);
  * @vaddr: page-aligned start
  * @len: number of bytes
  *
- * Like paging_user_unmap_range() but every present leaf frame is returned
+ * Like paging_user_unmap_range() but every retained leaf frame is returned
  * to the PMM.  Only for anonymous mappings; never for shm-backed pages.
  */
 void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
@@ -238,9 +245,8 @@ void paging_user_unmap_range_free(phys_addr_t dir_phys, uintptr_t vaddr,
  * @len: number of bytes
  * @prot: bit 0 read, bit 1 write, bit 2 exec (the user PROT_* values)
  *
- * Preserves the frame address.  PROT_NONE becomes a valid read-only leaf
- * with U cleared: U-mode faults, S-mode can still free the frame at
- * teardown.  Flushes the TLB.
+ * PROT_NONE retains the frame address with V clear and an RSW marker.
+ * Both U-mode access and S-mode usercopy fault until access is restored.
  */
 void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
                          uint32_t prot);
@@ -249,7 +255,7 @@ void paging_user_protect(phys_addr_t dir_phys, uintptr_t vaddr, size_t len,
  * paging_user_unmap_range - Clear user PTEs for [vaddr, vaddr+len)
  * @dir_phys: Sv39 root, or 0 for the kernel root
  *
- * Clears present leaf PTEs (never the page-table frames) and flushes the
+ * Clears leaves including PROT_NONE, keeps their data frames, and flushes the
  * TLB.  Used by shm_unmap() and by process_release_mappings() before a
  * directory is freed.
  */

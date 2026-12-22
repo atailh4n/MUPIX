@@ -5,13 +5,13 @@
 /**
  * Host-side tests for the generic block layer.
  *
- * These tests compile the REAL kernel/block/block.c (see
+ * These tests compile the REAL libs/libblock/block.c (see
  * scripts/run_tests.sh) and drive it with in-memory fake devices.  The
  * layer allocates nothing, so the test provides no allocator at all: if
  * block.c ever started using kmalloc the link would fail.
  */
 
-#include <kernel/block.h>
+#include <libblock/block.h>
 
 #include <stdint.h>
 #include <stdio.h>

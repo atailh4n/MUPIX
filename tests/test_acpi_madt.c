@@ -103,6 +103,44 @@ int main(void)
     CHECK(info.ioapic_count == 1 && info.ioapics[0].address == 0xFEC00000,
           "one I/O APIC");
     CHECK(info.isos[0].present && info.isos[0].gsi == 2, "IRQ0 override -> GSI2");
+    CHECK(!info.cpu_lint[0][0].nmi && !info.cpu_lint[0][1].nmi,
+          "no implicit NMI input");
+
+    printf("local NMI routing by processor UID\n");
+    begin(&b, 0xFEE00000, 0);
+    {
+        const uint8_t records[] = {
+            4, 6, 7, 15, 0, 1,             /* UID 7, LINT1 low/level */
+            4, 6, 0xff, 0, 0, 1,           /* default LINT1 high/edge */
+            0, 8, 7, 3, 1, 0, 0, 0,        /* UID 7, APIC 3 */
+            0, 8, 3, 7, 1, 0, 0, 0,        /* UID 3, APIC 7 */
+            4, 6, 3, 0, 0, 0,              /* only UID 3 has LINT0 */
+        };
+        entry(&b, records, sizeof(records));
+    }
+    CHECK(madt_parse(b.buf, b.len, &info) == 0, "parsed out-of-order inputs");
+    CHECK(!info.cpu_lint[0][0].nmi && info.cpu_lint[1][0].nmi,
+          "UID and APIC ID are distinct");
+    CHECK(info.cpu_lint[0][1].nmi && info.cpu_lint[0][1].active_low &&
+          info.cpu_lint[0][1].level, "specific flags override wildcard");
+    CHECK(info.cpu_lint[1][1].nmi && !info.cpu_lint[1][1].active_low &&
+          !info.cpu_lint[1][1].level, "wildcard applies to other CPU");
+
+    begin(&b, 0xFEE00000, 0);
+    lapic_entry(&b, 1, 1);
+    {
+        const uint8_t bad[] = {
+            4, 5, 0xff, 0, 0,          /* missing pin */
+            4, 6, 0xff, 0, 0, 2,       /* invalid pin */
+            4, 6, 0xff, 2, 0, 0,       /* reserved polarity */
+            4, 6, 0xff, 8, 0, 1,       /* reserved trigger */
+            4, 6, 0xff, 0, 1, 1,       /* reserved flag bits */
+        };
+        entry(&b, bad, sizeof(bad));
+    }
+    CHECK(madt_parse(b.buf, b.len, &info) == 0 &&
+          !info.cpu_lint[0][0].nmi && !info.cpu_lint[0][1].nmi,
+          "invalid NMI entries leave inputs masked");
 
     printf("disabled CPU is not counted\n");
     begin(&b, 0xFEE00000, 0);
@@ -128,7 +166,7 @@ int main(void)
               info.ioapics[1].gsi_base == 24,
           "second I/O APIC fields");
 
-    printf("LAPIC address override (type 5)\n");
+    printf("LAPIC address override (type 5, 32-bit and 64-bit)\n");
     begin(&b, 0xFEE00000, 0);
     {
         uint8_t e[12] = {5, 12, 0xAA, 0x55, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -137,7 +175,65 @@ int main(void)
         entry(&b, e, sizeof(e));
     }
     CHECK(madt_parse(b.buf, b.len, &info) == 0, "parsed");
-    CHECK(info.local_apic_address == 0xFEC00000, "address replaced");
+    CHECK(info.local_apic_address == 0xFEC00000ULL, "address replaced");
+
+    begin(&b, 0xFEE00000, 0);
+    {
+        uint8_t e[12] = {5, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        put32(e + 4, 0xFEE00000);
+        put32(e + 8, 0x00000001);
+        entry(&b, e, sizeof(e));
+    }
+    CHECK(madt_parse(b.buf, b.len, &info) == 0, "64-bit override parsed");
+    CHECK(info.local_apic_address == 0x00000001FEE00000ULL,
+          "64-bit LAPIC address preserved");
+
+    printf("x2APIC (type 9) and x2APIC NMI (type 10)\n");
+    begin(&b, 0xFEE00000, 0);
+    {
+        /* Type 10 NMI before Type 9 CPUs: wildcard LINT1 active-low level,
+         * and specific UID 0x200 LINT0 active-high edge. */
+        uint8_t nmi_all[12] = {10, 12, 0x0F, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0};
+        uint8_t nmi_one[12] = {10, 12, 0x05, 0x00, 0, 0, 0, 0, 0, 0, 0, 0};
+        put32(nmi_one + 4, 0x00000200u);
+        entry(&b, nmi_all, sizeof(nmi_all));
+        entry(&b, nmi_one, sizeof(nmi_one));
+
+        /* Type 0 APIC ID 0, then duplicate Type 9 APIC ID 0 (must deduplicate),
+         * then enabled Type 9 APIC ID 0x104 (UID 0x200), then disabled Type 9. */
+        lapic_entry(&b, 0, 1);
+
+        uint8_t x2_dup[16] = {9, 16};
+        put32(x2_dup + 4, 0u);
+        put32(x2_dup + 8, 1u);
+        put32(x2_dup + 12, 0u);
+        entry(&b, x2_dup, sizeof(x2_dup));
+
+        uint8_t x2_hi[16] = {9, 16};
+        put32(x2_hi + 4, 0x104u);
+        put32(x2_hi + 8, 1u);
+        put32(x2_hi + 12, 0x00000200u);
+        entry(&b, x2_hi, sizeof(x2_hi));
+
+        uint8_t x2_off[16] = {9, 16};
+        put32(x2_off + 4, 0x108u);
+        put32(x2_off + 8, 0u);
+        put32(x2_off + 12, 0x00000201u);
+        entry(&b, x2_off, sizeof(x2_off));
+    }
+    CHECK(madt_parse(b.buf, b.len, &info) == 0, "x2APIC table parsed");
+    CHECK(info.cpu_count == 2 && info.cpu_stored == 2, "2 unique enabled CPUs");
+    CHECK(info.cpu_apic_ids[0] == 0 && info.cpu_apic_ids[1] == 0x104u,
+          "high 32-bit x2APIC ID preserved");
+    CHECK(info.cpu_lint[0][1].nmi && info.cpu_lint[0][1].active_low &&
+              info.cpu_lint[0][1].level,
+          "wildcard x2APIC NMI applied to CPU 0 LINT1");
+    CHECK(info.cpu_lint[1][0].nmi && !info.cpu_lint[1][0].active_low &&
+              !info.cpu_lint[1][0].level,
+          "UID-specific x2APIC NMI applied to CPU 1 LINT0");
+    CHECK(info.cpu_lint[1][1].nmi && info.cpu_lint[1][1].active_low &&
+              info.cpu_lint[1][1].level,
+          "wildcard x2APIC NMI applied to CPU 1 LINT1");
 
     printf("ISO flags and high IRQ\n");
     begin(&b, 0xFEE00000, 0);

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include <kernel/fd.h>
+#include <kernel/signal.h>
 #include <kernel/types.h>
 #include <kernel/vfs.h>
 #include <arch/spinlock.h>
@@ -24,6 +25,9 @@
  * shows the same comm as its leader.
  */
 #define PROCESS_COMM_LEN 16
+
+/* Credential snapshot type (libc/include/cred.h); owned by the process. */
+struct cred;
 
 /*
  * Process: the shared state of one address space.
@@ -61,8 +65,9 @@
  * OWNERSHIP OF THE ADDRESS SPACE
  *
  * The process owns page_dir, objects, fd_map, fd flags, vmas, brk/mmap
- * state, uid/gid and cwd.  They are created by process_create/fork, kept
- * across exec, and released only by process_free() (from the reap path),
+ * state, the credential reference and cwd.  They are created by
+ * process_create/fork, kept across exec, and released only by
+ * process_free() (from the reap path),
  * never by an individual thread exit.  exec therefore replaces the whole
  * process state: it first de-threads (kills every other thread).
  */
@@ -72,6 +77,12 @@ typedef struct process
     uint32_t pid;          /* thread-group id: the leader's tid */
     uint32_t leader_tid;   /* tid of the thread that represents us */
     uint32_t parent_pid;   /* parent process's pid (0 = kernel) */
+    /*
+     * Monotonic creation counter, assigned once when the process is made.
+     * PROC_BASIC reports it so a caller can tell a reused PID from the
+     * original process (the PID allocator recycles numbers).
+     */
+    uint32_t start_seq;
     int exit_status;       /* status reported to wait() */
     uint8_t group_exit;    /* exit_group() was called */
     uint8_t has_exited;    /* no live thread left: waitable */
@@ -88,10 +99,42 @@ typedef struct process
     uint64_t fd_cloexec;
     uint64_t fd_nonblock;
 
-    uint32_t uid;
-    uint32_t gid;
-    spinlock_t cwd_lock;  /* protects cwd */
+    /*
+     * Security identity (Auth-A).  @cred is an immutable, refcounted
+     * snapshot shared by fork/clone and replaced by
+     * cred_prepare()/cred_commit() under @cred_lock.  There is no plain
+     * uid/gid field: every reader goes through the cred.
+     */
+    spinlock_t cred_lock; /* protects cred */
+    struct cred *cred;
+    /*
+     * Namespace root and working directory (task 02 V4).  @root is a
+     * referenced mount: the root of the mount tree this process resolves
+     * absolute paths against; cwd is a normalized path inside it.  Both
+     * are protected by cwd_lock.  A root_switch() replaces the caller's
+     * root; other processes keep their reference to the old tree, which
+     * is detached but stays alive until its last user is gone.
+     */
+    spinlock_t cwd_lock;  /* protects root and cwd */
+    struct mount *root;
     char cwd[VFS_PATH_MAX];
+
+    /*
+     * ---- signal state (shared by the thread group, plan 00 §3.1) ----
+     *
+     * sig_pending and sig_actions are touched from another process's
+     * kill path, which holds sched_state_lock; fork resets the child's
+     * pending set and copies the dispositions.  The group stop fields are
+     * scheduler state and are protected by sched_state_lock as well:
+     * group_stop_sig is 0 while running, else the first stop signal;
+     * the two event bytes are consumed once by wait().
+     */
+    sigset_t sig_pending;               /* process-directed pending set */
+    struct k_sigaction sig_actions[_NSIG];
+    int32_t pgid;                       /* process group (S5) */
+    int group_stop_sig;                 /* 0 = running */
+    uint8_t group_stop_event;           /* stop not yet observed by wait */
+    uint8_t group_cont_event;           /* continue not yet observed */
 
     spinlock_t mm_lock;   /* protects vmas, brk_*, mmap_*, user page tables */
     struct vma *vmas;
@@ -150,15 +193,16 @@ static inline void process_comm_from_path(char comm[PROCESS_COMM_LEN],
 /*
  * Create the process for a kernel-only task (idle tasks, boot helpers):
  * no address space (page_dir == 0 is the kernel directory), no handle
- * table, cwd "/", root credentials.
+ * table, cwd "/", the boot credential.
  */
 process_t *process_create(uint32_t pid);
 
 /*
  * Clone @parent's shared state into a new process @pid (fork-like clone):
  * the address space is eagerly copied, the handle table duplicated, the
- * VMA list cloned and the descriptor table, brk state, credentials and
- * cwd copied.  Returns NULL on failure (nothing leaks).
+ * VMA list cloned, the credential REFERENCE shared (no copy, K3) and the
+ * descriptor table, brk state and cwd copied.  Returns NULL on failure
+ * (nothing leaks).
  */
 process_t *process_fork(process_t *parent, uint32_t pid);
 
@@ -173,6 +217,28 @@ int process_detach_thread(process_t *proc);
 
 void process_reference(process_t *proc);
 
+/*
+ * Conditionally pin @proc if its refcount is still non-zero.
+ * Safe while holding a subsystem lock that serializes against
+ * process_release_mappings() before kfree(proc).
+ */
+static inline int process_try_reference(process_t *proc)
+{
+    uint32_t cur;
+
+    if (!proc)
+        return 0;
+    cur = __atomic_load_n(&proc->refcount, __ATOMIC_ACQUIRE);
+    while (cur > 0)
+    {
+        if (__atomic_compare_exchange_n(&proc->refcount, &cur, cur + 1u,
+                                        1, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return 1;
+    }
+    return 0;
+}
+
 /* Drop one reference; frees the process at zero. */
 void process_dereference(process_t *proc);
 
@@ -184,6 +250,30 @@ void process_free(process_t *proc);
 
 /* The running thread's process, or NULL. */
 process_t *current_proc(void);
+
+/*
+ * execve: reset caught dispositions to SIG_DFL, keep ignored ones and
+ * keep the pending set and the thread's signal mask (S7).
+ */
+void process_exec_signals(process_t *proc);
+
+/*
+ * execve: prepare the credential transition (Auth-A K3/K4) before the point
+ * of no return.
+ *
+ * Capabilities become P' = P ∩ I, E' = P', I' = I.  Unless @mnt_flags has
+ * MS_NOSUID, the set-uid/set-gid bits of @file_mode move euid/egid (and
+ * the saved ids) to the executable's owner @file_uid/@file_gid.
+ *
+ * Returns a new reference (refcnt 1) or NULL on allocation failure.  The
+ * caller must either hand it to process_exec_cred_commit() or drop it with
+ * cred_put() when the exec fails after this point.
+ */
+cred_t *process_exec_cred_prepare(uid_t file_uid, gid_t file_gid,
+                                  uint16_t file_mode, uint32_t mnt_flags);
+
+/* Install a prepared credential on @proc (takes ownership of @next). */
+void process_exec_cred_commit(process_t *proc, cred_t *next);
 
 /* ------------------------------------------------------------------ */
 /* clone(2) flag vocabulary                                            */

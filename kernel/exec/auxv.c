@@ -13,7 +13,8 @@
 
 void auxv_build(auxv_pair_t pairs[AUXV_PAIRS], const auxv_image_t *img,
                 uintptr_t path_va, uintptr_t random, uint32_t uid,
-                uint32_t gid, uintptr_t hwcap)
+                uint32_t euid, uint32_t gid, uint32_t egid, int secure,
+                uintptr_t hwcap)
 {
     const auxv_image_t none = {0, 0, 0, 0};
 
@@ -29,10 +30,10 @@ void auxv_build(auxv_pair_t pairs[AUXV_PAIRS], const auxv_image_t *img,
     pairs[i].a_type = AT_BASE;   pairs[i++].a_val = 0; /* static image */
     pairs[i].a_type = AT_RANDOM; pairs[i++].a_val = random;
     pairs[i].a_type = AT_UID;    pairs[i++].a_val = (uintptr_t)uid;
-    pairs[i].a_type = AT_EUID;   pairs[i++].a_val = (uintptr_t)uid;
+    pairs[i].a_type = AT_EUID;   pairs[i++].a_val = (uintptr_t)euid;
     pairs[i].a_type = AT_GID;    pairs[i++].a_val = (uintptr_t)gid;
-    pairs[i].a_type = AT_EGID;   pairs[i++].a_val = (uintptr_t)gid;
-    pairs[i].a_type = AT_SECURE; pairs[i++].a_val = 0;
+    pairs[i].a_type = AT_EGID;   pairs[i++].a_val = (uintptr_t)egid;
+    pairs[i].a_type = AT_SECURE; pairs[i++].a_val = secure ? 1u : 0u;
     pairs[i].a_type = AT_EXECFN; pairs[i++].a_val = path_va;
     pairs[i].a_type = AT_HWCAP;  pairs[i++].a_val = hwcap;
     pairs[i].a_type = AT_CLKTCK; pairs[i++].a_val = 100; /* USER_HZ */

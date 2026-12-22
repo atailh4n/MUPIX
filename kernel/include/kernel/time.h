@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -115,8 +115,23 @@ void time_init(void);
 /* Nanoseconds since boot, including the platform sub-tick component. */
 uint64_t time_monotonic_ns(void);
 
+/*
+ * True once time_init() has anchored the clocks.  Before that the precise
+ * clock may not be readable yet (riscv64 probes rdtime first), so early
+ * callers such as the kernel log use scheduler ticks instead.
+ */
+int time_monotonic_ready(void);
+
 /* Unix-epoch nanoseconds (anchored at boot; see the file comment). */
 int64_t time_realtime_ns(void);
+
+/*
+ * Wall-clock nanoseconds captured at boot (the RTC epoch), i.e. the
+ * realtime value at monotonic time zero.  SYS_UPTIME reports it next to
+ * the monotonic uptime so a reader can reconstruct "now".  Zero when the
+ * platform had no usable RTC.
+ */
+uint64_t time_boot_realtime_ns(void);
 
 /* Nanoseconds on @clockid (already validated by the caller). */
 int64_t time_clock_ns(int clockid);

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -11,16 +11,52 @@
 
 /* Fully defined below; the descriptor prototypes only need the tag. */
 struct mupix_stat;
-/* Defined in proc_ipc.h (the process-server protocol); proc_list(2)
- * fills an array of them. */
-struct mupix_proc_info;
 
 int fork(void);
 int execve(const char *path, char *const argv[], char *const envp[]);
 void exit(int status);
 int getpid(void);
 int sleep(int ticks);
+#define WNOHANG 1
+#define WUNTRACED 2
+#define WCONTINUED 4
 int wait(int *status);
+int waitpid(int pid, int *status, int options);
+
+/*
+ * Process groups (S3, syscalls 113/114).
+ *
+ *   setpgid(pid, pgid)  join or create a group: pid 0 is the caller,
+ *                       pgid 0 means "the target's own pid" (so
+ *                       setpgid(0, 0) starts a new group led by us).
+ *                       A process may change its own group or a
+ *                       child's, and only into an existing group (or a
+ *                       new one named after the target).  Returns 0 or
+ *                       -1 with errno.
+ *   getpgid(pid)        the group of pid (0 = caller), or -1/ESRCH.
+ *   getpgrp()           getpgid(0).
+ *
+ * Sessions are 04: there is one implicit session today, so the
+ * "group belongs to the session" check only asks that it exists.
+ */
+int setpgid(int pid, int pgid);
+int getpgid(int pid);
+int getpgrp(void);
+
+/*
+ * POSIX wait-status encoding (same as kernel/include/kernel/signal.h):
+ * normal exit (code << 8), signal death (sig & 0x7f), stopped
+ * ((sig << 8) | 0x7f) and continued (0xffff).  A signal death from the
+ * kernel keeps the legacy 128+sig value, whose low seven bits are the
+ * signal, so WIFSIGNALED/WTERMSIG read it correctly too.
+ */
+#define WTERMSIG(s)    ((s) & 0x7f)
+#define WSTOPSIG(s)    (((s) & 0xff00) >> 8)
+#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)
+#define WIFEXITED(s)   (WTERMSIG(s) == 0)
+#define WIFSIGNALED(s) (((signed char)(WTERMSIG(s) + 1) >> 1) > 0)
+#define WIFSTOPPED(s)  (((s) & 0xff) == 0x7f)
+#define WIFCONTINUED(s) ((s) == 0xffff)
 void gets(char *buf, int max);
 /*
  * File descriptors are small non-negative integers (0, 1, 2, ...) naming
@@ -86,7 +122,9 @@ int getdents64(int fd, void *buf, int len);
 int readdir(int fd, char *name, int cap);
 /*
  * stat(2) result.  This layout is ABI and is mirrored in kernel/fd.h:
- * ino, type, size, mode, nlink (five uint32_t, in that order).
+ * ino, type, size, mode, nlink, uid, gid, rdev (eight uint32_t, in that
+ * order).  rdev is the device id of a MUPIX_S_IFCHR / MUPIX_S_IFBLK node
+ * and 0 for everything else.
  */
 struct mupix_stat {
     uint32_t ino;
@@ -94,13 +132,40 @@ struct mupix_stat {
     uint32_t size;
     uint32_t mode;
     uint32_t nlink;
+    uint32_t uid;
+    uint32_t gid;
+    uint32_t rdev;
 };
 #define MUPIX_S_IFREG 0
 #define MUPIX_S_IFDIR 1
+#define MUPIX_S_IFCHR 2
+#define MUPIX_S_IFBLK 3
 int stat(const char *path, struct mupix_stat *st);
 /* Remove a file / create a directory.  Return 0 or -1. */
 int unlink(const char *path);
 int mkdir(const char *path);
+
+/*
+ * fsync(fd): flush the volume that backs @fd.  Kernel descriptors have no
+ * write-back cache and succeed immediately; fssrv-backed descriptors send
+ * FS_OP_SYNC so FAT32 metadata reaches the block device.
+ */
+int fsync(int fd);
+
+/*
+ * rename(old, new) / renameat(olddirfd, old, newdirfd, new): move a name.
+ * The two paths must be on the same filesystem (EXDEV otherwise).  The
+ * fssrv-backed form takes two directory descriptors that name the same
+ * open directory; only single path components are moved.
+ */
+int rename(const char *oldpath, const char *newpath);
+int renameat(int olddirfd, const char *oldpath, int newdirfd,
+             const char *newpath);
+
+/* unlinkat(dirfd, path, 0): unlink relative to a directory descriptor.
+ * AT_REMOVEDIR is not supported yet (EINVAL). */
+#define AT_REMOVEDIR 0x200
+int unlinkat(int dirfd, const char *path, int flags);
 /*
  * Working directory.  A relative path in open/stat/unlink/mkdir is
  * resolved against it; fork copies it and exec keeps it.
@@ -117,50 +182,131 @@ int mkdir(const char *path);
 int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 int fchdir(int fd);
-int dmesg(char *buf, int n);
-void ps(void);
-void meminfo(void);
 /*
- * Process control and introspection (syscalls 83/84).
+ * dmesg(buf, n, cursor) - read the kernel log ring as text.
  *
- *   kill(pid, sig)  sig 0 checks existence and permission only; 9 and 15
- *                   terminate the whole process (wait status 128+sig).
+ * A NULL cursor starts at the oldest record.  Otherwise only records with
+ * seq > *cursor are returned and *cursor is advanced past everything the
+ * call examined, so the next call never repeats a record (a seq gap means
+ * records were dropped).  Returns the number of text bytes written, the
+ * buffer is NUL terminated, or a negative value on failure.
+ */
+int dmesg(char *buf, int n, uint64_t *cursor);
+/*
+ * Process control (syscall 83).
+ *
+ *   kill(pid, sig)  sig 0 checks existence and permission only; any signal
+ *                   1..31 applies its disposition (SIGKILL/SIGSTOP are
+ *                   special), and a signal death keeps wait status
+ *                   128+sig (the low seven bits are the signal).
  *                   The caller's uid must match the target's, or be root.
  *                   pid 1 is refused with EPERM.
- *   proc_list(buf, max)
- *                   one row per thread into buf (struct mupix_proc_info
- *                   from proc_ipc.h); returns the row count.
  *
- * Both return -1 and set errno on failure, like every libc wrapper.
+ * Returns -1 and sets errno on failure, like every libc wrapper.  Process
+ * information is <query.h> (SYS_QUERY), not a separate syscall.
  */
 int kill(int pid, int sig);
-int proc_list(struct mupix_proc_info *buf, int max);
+
 /*
- * Service namespace (syscalls 85..87): servers are discovered by name under
- * /services instead of through inherited fixed descriptors.
- *
- *   object_publish(fd, name)   name fd's object below /services (root only)
- *   object_unpublish(name)     remove the name (root only)
- *   service_open(name, access) descriptor for the named service
- *
- * A name is 1..63 bytes with no '/'.  access is an ACCESS_* mask; the
- * service object's owner/mode decides what is granted (root gets ALL).
- * Returns 0 / a descriptor, or -1 with errno set.
+ * Signal syscalls (S2), mirroring kernel/include/kernel/syscall.h.
+ * Use libc/include/signal.h instead of these numbers:
+ *  110 sigaction(sig, act, oldact)
+ *  111 sigprocmask(how, set, oldset)
+ *  112 sigreturn(frame)   (the libc trampoline; never called directly)
  */
-int object_publish(int fd, const char *name);
-int object_unpublish(const char *name);
-int service_open(const char *name, unsigned int access);
+#define SYS_SIGACTION   110
+#define SYS_SIGPROCMASK 111
+#define SYS_SIGRETURN   112
+/* Userspace registry (IPC v2). Names are 1..24 bytes without '/'.
+ * An init passes a CALL-only descriptor across exec. No registry is required.
+ * Dynamic endpoints export only CALL. Keep the generation for removal. */
+void service_set_registry(int fd);
+int service_registry_fd(void);
+int service_publish(int fd, const char *name, unsigned version, uint32_t *generation);
+int service_unpublish(const char *name, uint32_t generation);
+int service_open_version(const char *name, unsigned rights, unsigned version,
+                         uint32_t *generation);
+int service_open(const char *name, unsigned rights); /* version 1 */
 /*
- * Effective credentials.  setuid/setgid are the simplified kernel rule:
- * root may set anything, a non-root task may only re-set its own value
- * (so dropping root is irreversible).  They return 0 or -1.
+ * Credentials (Auth-A A8, syscalls 23..26 and 115..121).
+ *
+ * getuid/getgid are the REAL ids, geteuid/getegid the effective ones and
+ * getcred the whole snapshot (real/effective/saved ids, supplementary
+ * groups and the three capability sets).  setuid/setgid follow
+ * POSIX.1-2017: with CAP_SETUID/CAP_SETGID any value is allowed and all
+ * three ids move, otherwise only the effective id may move to the real or
+ * saved value.  setgroups needs CAP_SETGID.  All return 0 or -1 with errno.
+ *
+ * cap_drop removes capability bits (it can never add one) and
+ * cap_set_inheritable sets the inheritable set within the permitted set;
+ * exec keeps only permitted ^ inheritable.
  */
-int getuid(void);
-int getgid(void);
-int setuid(int uid);
-int setgid(int gid);
-/* Power off (ACPI \_S5).  Returns only if the platform cannot shut down. */
+#include <cred.h>
+#include <security.h>
+
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+int getgroups(int size, gid_t list[]);
+int setuid(uid_t uid);
+int seteuid(uid_t uid);
+int setgid(gid_t gid);
+int setegid(gid_t gid);
+int setgroups(size_t size, const gid_t *list);
+int getcred(cred_info_t *info);
+int cap_drop(cap_t permitted, cap_t effective, cap_t inheritable);
+int cap_set_inheritable(cap_t mask);
+/*
+ * Credential tokens (Auth-A A9, syscalls 131/132).
+ *
+ * token_create mints an object carrying @spec when the caller holds
+ * CAP_CRED_ISSUE and every requested capability is within its own
+ * permitted set; identity changes additionally need CAP_SETUID/SETGID.
+ * The result is a descriptor: dup/restrict/IPC transfer can only narrow
+ * its rights.  @expires_ns is an absolute CLOCK_MONOTONIC deadline
+ * (0 = none).  token_apply replaces the calling process's credential
+ * (all threads) with the token's; a TOKEN_ONE_SHOT token is consumed
+ * by the first apply and an expired one is refused with EACCES.
+ */
+int token_create(const cred_spec_t *spec, unsigned flags,
+                 uint64_t expires_ns);
+int token_apply(int fd);
+/*
+ * Metadata and ACL operations (syscalls 122..128).  chmod/fchmod need
+ * ownership or CAP_FOWNER (R_SETATTR); chown/fchown follow the CAP_CHOWN
+ * and owner-group rules, with -1 meaning "leave unchanged".  FAT32 has no
+ * ACLs: acl_get derives one from the mode, acl_set is ENOTSUP.
+ */
+int chmod(const char *path, unsigned int mode);
+int fchmod(int fd, unsigned int mode);
+int chown(const char *path, int uid, int gid);
+int fchown(int fd, int uid, int gid);
+/*
+ * File ACL operations (Linux-style names so they do not collide with the
+ * acl_t reference helpers of security.h): get derives a three-entry ACL
+ * from the mode when the file stores none, set replaces it, delete drops
+ * it.  FAT32 stores no ACL: set is ENOTSUP.
+ */
+int acl_get_file(const char *path, acl_info_t *acl);
+int acl_set_file(const char *path, const acl_info_t *acl);
+int acl_delete_file(const char *path);
+/* Power off (ACPI \_S5) or reboot (ACPI RESET_REG). */
 int shutdown(void);
+int reboot(void);
+/*
+ * Mount namespace (task 02 V4, syscalls 135..137).  All three need
+ * CAP_MOUNT.  mount() takes "mupixfs", "userfs" (data is the
+ * mount_userfs_data_t of <mount.h>) or "dev"; MS_BIND makes source a path.
+ * umount2 flags: MNT_DETACH detaches immediately.  root_switch re-roots the
+ * calling process (and the global namespace) at a mount point; other
+ * processes keep their old root and cwd.
+ */
+int mount(const char *source, const char *target, const char *fstype,
+          unsigned long flags, const void *data);
+int umount(const char *target);
+int umount2(const char *target, int flags);
+int root_switch(const char *new_root);
 /*
  * IPC-2: synchronous endpoints carrying four machine words.
  * endpoint_create returns a descriptor (close it with close).
@@ -175,6 +321,8 @@ int shutdown(void);
  * endpoint is destroyed (or the server exits) while it waits.
  */
 int endpoint_create(void);
+/* Endpoint with an explicit 07777 mode for other credentials (0 = 0600). */
+int endpoint_create_mode(unsigned int mode);
 int send(int ep, uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3,
          int cap);
 int recv(int ep, uintptr_t buf[4], int *cap_out);
@@ -194,11 +342,17 @@ int reply(uintptr_t m0, uintptr_t m1, uintptr_t m2, uintptr_t m3);
  * ignored); the original handle keeps its rights.  A restricted handle
  * sent over IPC arrives restricted.  Access bits match the kernel's:
  */
-#define ACCESS_READ    (1u << 0)
-#define ACCESS_WRITE   (1u << 1)
-#define ACCESS_EXECUTE (1u << 2)
-#define ACCESS_DELETE  (1u << 3)
-#define ACCESS_ALL     (ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE | ACCESS_DELETE)
+#define ACCESS_READ     (1u << 0)
+#define ACCESS_WRITE    (1u << 1)
+#define ACCESS_EXECUTE  (1u << 2)
+#define ACCESS_DELETE   (1u << 3)
+#define ACCESS_IPC_CALL (1u << 4)
+#define ACCESS_IPC_SEND (1u << 5)
+#define ACCESS_IPC_RECV (1u << 6)
+#define ACCESS_TRANSFER (1u << 7)
+#define ACCESS_ALL      (ACCESS_READ | ACCESS_WRITE | ACCESS_EXECUTE | \
+                         ACCESS_DELETE | ACCESS_IPC_CALL | ACCESS_IPC_SEND | \
+                         ACCESS_IPC_RECV | ACCESS_TRANSFER)
 
 #define SHM_WRITABLE 1u
 

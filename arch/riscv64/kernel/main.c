@@ -19,15 +19,13 @@
 #include <arch/virtio_blk.h>
 #include <arch/virtio_gpu.h>
 #include <arch/virtio_input.h>
-#include <arch/virtio_net.h>
-#include <kernel/block.h>
 #include <kernel/boot.h>
 #include <kernel/console.h>
+#include <kernel/debug.h>
 #include <kernel/display.h>
 #include <kernel/fd.h>
 #include <kernel/kmalloc.h>
 #include <kernel/memmap.h>
-#include <kernel/net.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/sched.h>
@@ -56,6 +54,7 @@ uint64_t ap_stub_pa;
 
 /* Physical address of the device tree, handed over by OpenSBI. */
 static uint64_t boot_dtb_pa;
+static uint64_t initrd_start_pa, initrd_end_pa;
 
 /* Default QEMU virt timebase, used if /cpus lacks the property. */
 #define DEFAULT_TIMEBASE 10000000ULL
@@ -201,7 +200,6 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
     if (fdt_find_path("/reserved-memory", &node) == 0)
     {
         uint32_t child;
-        size_t before = memmap.reserved_count;
         for (int rc = fdt_first_child(node, &child); rc == 0;
              rc = fdt_next_sibling(child, &child))
         {
@@ -209,9 +207,8 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
             if (r)
                 parse_reg(r, len, addr_cells, size_cells, 0);
         }
-        console_puts("[memmap] /reserved-memory from the DTB: ");
-        console_putdec64(memmap.reserved_count - before);
-        console_puts(" region(s)\n");
+        KDEBUG_MEMMAP("[memmap] /reserved-memory from the DTB: %u region(s)\n",
+                      (unsigned)memmap.reserved_count);
     }
     else
     {
@@ -221,8 +218,8 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
          * everything below the kernel image is firmware/boot stub, and
          * the image, page tables and DTB are reserved explicitly.
          */
-        console_puts("[memmap] /reserved-memory absent from the DTB; "
-                     "reserving firmware, kernel, page tables and DTB\n");
+        KDEBUG_MEMMAP("[memmap] /reserved-memory absent from the DTB; "
+                      "reserving firmware, kernel, page tables and DTB\n");
     }
 
     /*
@@ -248,28 +245,22 @@ static void build_memmap(uint64_t dtb_pa, uint64_t dtb_size)
 
     /* The device tree blob is live memory: paging and FDT reads use it. */
     add_reserved(dtb_pa, dtb_pa + dtb_size);
+    add_reserved(initrd_start_pa, initrd_end_pa);
 
     /* Sort and coalesce: no range is listed (or reserved) twice. */
     merge_memmap_lists();
 
-    console_puts("[memmap] usable regions:\n");
+    KDEBUG_MEMMAP("[memmap] usable regions:\n");
     for (size_t i = 0; i < memmap.region_count; i++)
-    {
-        console_puts("  ");
-        console_puthex((uint64_t)memmap.regions[i].start);
-        console_puts(" - ");
-        console_puthex((uint64_t)memmap.regions[i].end);
-        console_puts(memmap.regions[i].usable ? " usable\n" : " reserved\n");
-    }
-    console_puts("[memmap] reserved regions:\n");
+        KDEBUG_MEMMAP("  %p - %p %s\n",
+                      (void *)(uintptr_t)memmap.regions[i].start,
+                      (void *)(uintptr_t)memmap.regions[i].end,
+                      memmap.regions[i].usable ? "usable" : "reserved");
+    KDEBUG_MEMMAP("[memmap] reserved regions:\n");
     for (size_t i = 0; i < memmap.reserved_count; i++)
-    {
-        console_puts("  ");
-        console_puthex((uint64_t)memmap.reserved[i].start);
-        console_puts(" - ");
-        console_puthex((uint64_t)memmap.reserved[i].end);
-        console_putc('\n');
-    }
+        KDEBUG_MEMMAP("  %p - %p\n",
+                      (void *)(uintptr_t)memmap.reserved[i].start,
+                      (void *)(uintptr_t)memmap.reserved[i].end);
 }
 
 /* ------------------------------------------------------------------ */
@@ -290,78 +281,54 @@ static uint64_t read_timebase(void)
     return DEFAULT_TIMEBASE;
 }
 
-/* ------------------------------------------------------------------ */
-/* Network configuration                                               */
-/* ------------------------------------------------------------------ */
+/* Raw /chosen/bootargs, pointing into the reserved device tree. */
+static const char *boot_cmdline;
+static size_t boot_cmdline_len;
 
 /*
- * QEMU's user-mode network has fixed, documented addresses: the guest is
- * 10.0.2.15/24, the virtual gateway 10.0.2.2 and the DNS server 10.0.2.3.
- * The device tree does not carry them (there is no DHCP client here), so
- * they are the defaults; the bootargs can override them with
- * "ip=a.b.c.d/prefix", "gw=a.b.c.d" and "dns=a.b.c.d"
- * (e.g. -append "ip=10.0.2.16/24").
+ * Read the boot command line from /chosen/bootargs (plan 0.10-03 B2).
+ *
+ * FDT properties are length-delimited, but a bootargs value is a string:
+ * a property without a NUL terminator, or with data after the first NUL,
+ * is malformed.  It is ignored with a log line rather than guessed at
+ * (the plan's rule for riscv64).  The pointer stays valid because the DTB
+ * is reserved in the memory map for the whole boot.
  */
-#define NET_DEFAULT_IP      NET_IP4(10, 0, 2, 15)
-#define NET_DEFAULT_MASK    NET_IP4(255, 255, 255, 0)
-#define NET_DEFAULT_GATEWAY NET_IP4(10, 0, 2, 2)
-#define NET_DEFAULT_DNS     NET_IP4(10, 0, 2, 3)
-
-static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw,
-                             uint32_t *dns)
+static void read_boot_cmdline(void)
 {
-    uint32_t chosen, len = 0;
-    const char *args;
-    size_t i = 0;
+    uint32_t node;
+    uint32_t len = 0;
+    const void *prop;
 
-    *ip = NET_DEFAULT_IP;
-    *mask = NET_DEFAULT_MASK;
-    *gw = NET_DEFAULT_GATEWAY;
-    *dns = NET_DEFAULT_DNS;
-
-    if (fdt_find_path("/chosen", &chosen) != 0)
+    if (fdt_find_path("/chosen", &node) != 0)
         return;
-    args = fdt_get_prop(chosen, "bootargs", &len);
-    if (!args)
+    prop = fdt_get_prop(node, "bootargs", &len);
+    if (!prop || len == 0)
         return;
 
-    while (i < len)
+    const char *str = (const char *)prop;
+    size_t n = 0;
+
+    while (n < len && str[n])
+        n++;
+    if (n == len)
     {
-        size_t start, tlen;
-
-        while (i < len && args[i] == ' ')
-            i++;
-        start = i;
-        while (i < len && args[i] != ' ')
-            i++;
-        tlen = i - start;
-
-        if (tlen > 3 && memcmp(args + start, "ip=", 3) == 0)
+        console_puts("[--] bootargs: /chosen/bootargs is not NUL-terminated;"
+                     " ignored\n");
+        return;
+    }
+    for (size_t i = n + 1; i < len; i++)
+    {
+        if (str[i])
         {
-            uint32_t addr;
-            unsigned prefix;
-
-            if (net_parse_cidr(args + start + 3, tlen - 3, &addr, &prefix) == 0)
-            {
-                *ip = addr;
-                *mask = net_prefix_mask(prefix);
-            }
-        }
-        else if (tlen > 3 && memcmp(args + start, "gw=", 3) == 0)
-        {
-            uint32_t addr;
-
-            if (net_parse_ipv4(args + start + 3, tlen - 3, &addr, NULL) == 0)
-                *gw = addr;
-        }
-        else if (tlen > 4 && memcmp(args + start, "dns=", 4) == 0)
-        {
-            uint32_t addr;
-
-            if (net_parse_ipv4(args + start + 4, tlen - 4, &addr, NULL) == 0)
-                *dns = addr;
+            console_puts("[--] bootargs: data after the /chosen/bootargs NUL;"
+                         " ignored\n");
+            return;
         }
     }
+
+    boot_cmdline = str;
+    boot_cmdline_len = n;
 }
 
 /* ------------------------------------------------------------------ */
@@ -369,35 +336,32 @@ static void parse_net_config(uint32_t *ip, uint32_t *mask, uint32_t *gw,
 /* ------------------------------------------------------------------ */
 
 /*
- * First user process (the riscv64 counterpart of i386's init_wrapper):
+ * First user process:
  * exec /init from the mounted VFS.  task_execve builds the address space,
  * loads the ELF64, and enters U-mode through the normal trap-return path.
  * NULL argv means "the kernel caller": task_execve uses the path itself
  * as argv[0].  A non-NULL argv would be interpreted as user pointers.
  */
-static void init_task(void)
+void arch_enter_init(void)
 {
-    /*
-     * Give init its standard descriptors first, then the display
-     * capability (fd 3): the exec below keeps both, and every later exec
-     * (init -> shell -> display server) inherits them.
-     */
+    /* Userspace decides which children inherit the console and optional display. */
     fd_install_console_std();
     display_install_fd_current();
 
-    if (task_execve("/init", NULL, NULL) < 0)
-    {
-        console_puts("[ERR] cannot exec /init\n");
-        for (;;)
-            task_yield();
-    }
-}
+    /*
+     * PID 1 argv comes from the boot command line (plan 0.10-03 B3):
+     * argv[0] is the init path, then every accepted boot token.  The
+     * vector is kernel-resident, so it goes through arch_exec_kernel()
+     * rather than task_execve()'s user-pointer copy.  envp is empty.
+     */
+    int argc = 0;
+    char *const *argv = boot_init_argv(&argc);
 
-/* Architecture hook: start the first user process and record its assigned PID. */
-void arch_start_init(void)
-{
-    const uint32_t pid = task_create(init_task);
-    sched_set_init_pid(pid);
+    if (arch_exec_kernel(BOOT_INIT_PATH, (const char *const *)argv, argc,
+                         NULL, 0) < 0)
+    {
+        panic("cannot execute " BOOT_INIT_PATH);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -465,13 +429,6 @@ static void higher_half_main(void)
      */
     virtio_gpu_probe();
 
-    /*
-     * Find a virtio-net PCI function and map its BARs now, for the same
-     * paging-arena reason as the GPU.  The MMIO transport is found later,
-     * once the PMM exists.
-     */
-    virtio_net_probe();
-
     build_memmap(boot_dtb_pa, fdt_totalsize());
 
     pmm_init(&memmap);
@@ -529,17 +486,6 @@ static void higher_half_main(void)
      * falls back to the SBI legacy console when no device is present. */
     virtio_input_init();
 
-    /* virtio-net (PCI if the early probe found one, else virtio-mmio) and
-     * the minimal IPv4 stack.  Addresses: QEMU user-net defaults unless
-     * the DTB bootargs override them. */
-    {
-        uint32_t net_ip, net_mask, net_gw, net_dns;
-
-        parse_net_config(&net_ip, &net_mask, &net_gw, &net_dns);
-        dns_set_server(net_dns);
-        virtio_net_init(net_ip, net_mask, net_gw);
-    }
-
     /*
      * sched_init() stays here rather than in kernel_main(): on i386 the
      * scheduler must exist before smp_init() creates the AP idle tasks,
@@ -557,7 +503,6 @@ static void higher_half_main(void)
      */
     timer_init(read_timebase());
     timer_enable();
-    net_set_tick_source(timer_ticks);
 
     /*
      * rdtime is now proven usable (timer_init probed it): install the
@@ -587,9 +532,11 @@ static void higher_half_main(void)
 
     boot_info_t info = {
         .memmap = NULL, /* pmm_init() already consumed it above */
-        .disk = block_first(),
-        .initrd = embedded_initrd,
-        .initrd_size = embedded_initrd_len,
+        .initrd = initrd_end_pa ? phys_to_virt(initrd_start_pa) : __initrd_start,
+        .initrd_size = initrd_end_pa ? initrd_end_pa - initrd_start_pa :
+                       (uintptr_t)__initrd_end - (uintptr_t)__initrd_start,
+        .cmdline = boot_cmdline,
+        .cmdline_len = boot_cmdline_len,
         .timer_running = true,
     };
 
@@ -649,9 +596,17 @@ void riscv64_main(uint64_t hartid, uint64_t dtb, uint64_t phys_base,
         sbi_shutdown();
     }
 
+    /* Kernel command line for PID 1 (Multiboot-style key=value tokens). */
+    read_boot_cmdline();
+
     /* Build the final Sv39 tables and switch to them.  The boot region
      * stays identity-mapped for the AP trampoline. */
-    paging_init(dtb_va, boot_base);
+    if (fdt_initrd_range(&initrd_start_pa, &initrd_end_pa) < 0)
+    {
+        console_puts("[ERR] invalid /chosen initrd properties\n");
+        sbi_shutdown();
+    }
+    paging_init(dtb_va, boot_base, initrd_start_pa, initrd_end_pa);
 
     /* The final root is active: continue in the higher half. */
     enter_higher_half();

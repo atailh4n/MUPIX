@@ -49,7 +49,7 @@ arch_usercopy_raw:
     .type arch_strncpy_from_user_raw, @function
 arch_strncpy_from_user_raw:
     testq   %rdx, %rdx
-    jz      .Lstr_trunc
+    jz      .Lstr_empty
     xorq    %rcx, %rcx
 .Lstr_loop:
     cmpq    %rdx, %rcx
@@ -64,6 +64,8 @@ arch_strncpy_from_user_raw:
     ret
 
 .Lstr_trunc:
+    movb    $0, -1(%rdi,%rdx,1)
+.Lstr_empty:
     movl    $-2, %eax
     ret
 

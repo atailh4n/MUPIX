@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -12,12 +12,11 @@
  * which tracks the user-visible interface) - uname and the boot banner use
  * these, the ABI number is only for the SDK contract.
  *
- * Codenames follow a mineral theme (cf. Zircon).  Bump the version here and
- * nowhere else.
+ * The codename is per release.  Bump the version here and nowhere else.
  */
 
 #define MUPIX_VERSION_MAJOR 0
-#define MUPIX_VERSION_MINOR 6
+#define MUPIX_VERSION_MINOR 8
 #define MUPIX_VERSION_PATCH 0
 
 #define MUPIX_STRINGIFY_(x) #x
@@ -29,9 +28,9 @@
     MUPIX_STRINGIFY(MUPIX_VERSION_PATCH)
 
 /* The release codename. */
-#define MUPIX_CODENAME "Beryl"
+#define MUPIX_CODENAME "Hang VCN"
 
-/* "0.6.0 \"Beryl\"" - the form shown to the user. */
+/* "0.8.0 \"Hang VCN\"" - the form shown to the user. */
 #define MUPIX_VERSION_FULL MUPIX_VERSION_STRING " \"" MUPIX_CODENAME "\""
 
 #endif /* KERNEL_VERSION_H */

@@ -3,6 +3,8 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/console.h>
+#include <kernel/debug.h>
+#include <kernel/probe.h>
 #include "kernel/kmalloc.h"
 #include <kernel/pmm.h>
 #include <kernel/panic.h>
@@ -149,11 +151,11 @@ static void free_list_remove(kmalloc_block_t *block)
 
 static void report_bad_free(const char *why, uintptr_t ptr)
 {
-    console_puts("kmalloc: ");
-    console_puts(why);
-    console_puts(" at 0x");
-    console_put_hex(ptr);
-    console_putc('\n');
+    /* A bad free is a probe event; the formatted line exists only in a
+     * debug build.  The caller always panics with the short reason. */
+    (void)why;
+    probe_emit(PROBE_KMALLOC_BAD_FREE, ptr);
+    KDEBUG_KMALLOC("kmalloc: %s at %p\n", why, (void *)ptr);
 }
 
 /**
@@ -171,13 +173,24 @@ void kmalloc_init(size_t heap_size)
     if (heap_size > (size_t)-1 - (PMM_FRAME_SIZE - 1))
         panic("kmalloc: heap size overflow");
 
-    const size_t num_frames =
-        (heap_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
-    const size_t span = num_frames * PMM_FRAME_SIZE;
+    size_t num_frames = (heap_size + PMM_FRAME_SIZE - 1) / PMM_FRAME_SIZE;
+    const size_t min_scaled_frames = KMALLOC_DEFAULT_SIZE / PMM_FRAME_SIZE;
 
     phys_addr_t heap_phys = 0;
-    if (!pmm_alloc_contiguous(num_frames, &heap_phys) || heap_phys == 0)
+    while (!pmm_alloc_contiguous(num_frames, &heap_phys) || heap_phys == 0)
+    {
+        /* If a scaled-up boot heap (>4 MiB) hits physical fragmentation,
+         * step down cleanly before falling back to a boot panic. */
+        if (num_frames > min_scaled_frames)
+        {
+            num_frames >>= 1;
+            if (num_frames < min_scaled_frames)
+                num_frames = min_scaled_frames;
+            continue;
+        }
         panic("kmalloc: not enough contiguous physical memory for heap");
+    }
+    const size_t span = num_frames * PMM_FRAME_SIZE;
 
     /* The heap is a physical span from the PMM: reach it via the direct map. */
     const uintptr_t base = (uintptr_t)phys_to_virt(heap_phys);

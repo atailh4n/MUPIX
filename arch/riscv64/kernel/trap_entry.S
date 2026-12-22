@@ -146,6 +146,16 @@ trap_entry_\n:
      * at a trap frame and the return path derives everything from it.
      */
 .Lrestore_frame:
+    /*
+     * Deliver pending signals before the user context is restored.
+     * SPP in the saved sstatus says whether this returns to U-mode.
+     */
+    ld      t0, TF_SSTATUS(sp)
+    andi    t0, t0, 0x100          /* SSTATUS_SPP */
+    bnez    t0, .Lno_signal_deliver
+    mv      a0, sp
+    call    signal_deliver
+.Lno_signal_deliver:
     /* The handler may have advanced sepc (breakpoint, ecall, probe). */
     ld      t0, TF_SEPC(sp)
     csrw    sepc, t0
@@ -338,8 +348,12 @@ arch_enter_user:
  * stack: a forked child's copied frame or execve's fresh image.  The
  * frame is copied to the top of the kernel stack (where a real trap
  * frame lives), then the ordinary .Lrestore_frame/.Lreturn_s path runs.
- * The copy uses registers only, so it is safe even when the current
- * stack frame is inside the destination range.
+ * The copy uses registers only.
+ *
+ * The caller's frame may overlap the destination (it is a local of a
+ * function on this same stack), so the copy direction depends on the
+ * addresses: forward when the destination is below the source, backward
+ * when it is above, exactly like memmove.
  *
  * Never returns.
  */
@@ -354,13 +368,26 @@ arch_resume_user_frame:
     mv      t0, a1
     mv      t1, a0
     li      t2, TF_SIZE
-1:
+    bgeu    t0, t1, 2f
+1:  /* Destination below the source: a forward copy cannot clobber it. */
     ld      t3, 0(t1)
     sd      t3, 0(t0)
     addi    t1, t1, 8
     addi    t0, t0, 8
     addi    t2, t2, -8
     bnez    t2, 1b
+    j       3f
+2:  /* Destination above the source: copy from the end down. */
+    add     t0, t0, t2
+    add     t1, t1, t2
+4:
+    addi    t0, t0, -8
+    addi    t1, t1, -8
+    ld      t3, 0(t1)
+    sd      t3, 0(t0)
+    addi    t2, t2, -8
+    bnez    t2, 4b
+3:
     mv      sp, a1
     j       .Lrestore_frame
     .size arch_resume_user_frame, . - arch_resume_user_frame

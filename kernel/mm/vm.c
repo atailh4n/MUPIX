@@ -9,6 +9,7 @@
 #include <arch/idt.h>
 #include <kernel/ex_table.h>
 #include <kernel/panic.h>
+#include <kernel/probe.h>
 #include <kernel/sched.h>
 #include <string.h>
 
@@ -123,6 +124,8 @@ void vm_handle_fault(struct regs *r)
 
     uint32_t faulting_address;
     asm volatile("mov %%cr2, %0" : "=r"(faulting_address));
+
+    probe_emit(PROBE_PAGE_FAULT, (uintptr_t)faulting_address);
 
     // Log to serial as VGA will be cleared by panic
     console_puts("\nPAGE FAULT at 0x");

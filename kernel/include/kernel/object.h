@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -8,12 +8,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <security.h>
+
 /**
  * NT-style object manager (core).
  *
  * An object is a header followed by a type-specific body in one kmalloc
  * block.  The header carries the type, reference/handle accounting, an
- * optional weak name entry and a minimal security descriptor.  The body is
+ * optional weak name entry, a DAC security descriptor and a handle-rights
+ * descriptor.  The body is
  * reached through object_body().
  *
  * Objects are kept alive by references only.  A name in a directory is a
@@ -26,8 +29,7 @@
  * a leading '/' is skipped.  Component comparison is byte-exact
  * (case-sensitive).  "" or "/" opens the root itself.
  *
- * The namespace used to be mutated only at boot.  With the /services
- * directory a server can name its endpoint at run time, so every directory
+ * Device hotplug can mutate the namespace at runtime. Every directory
  * entry list (and every object's name_entry back pointer) is now protected
  * by one namespace spinlock inside object.c; lookups take a reference on
  * the resolved object before dropping it.  Callers never see the lock.
@@ -47,12 +49,18 @@
 #define OBJECT_MAX_PATH_DEPTH 32
 
 /* Access bits.  OBJECT_ACCESS_ALL is the owner's implicit access. */
-#define OBJECT_ACCESS_READ    (1u << 0)
-#define OBJECT_ACCESS_WRITE   (1u << 1)
-#define OBJECT_ACCESS_EXECUTE (1u << 2)
-#define OBJECT_ACCESS_DELETE  (1u << 3)
-#define OBJECT_ACCESS_ALL     (OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE | \
-                               OBJECT_ACCESS_EXECUTE | OBJECT_ACCESS_DELETE)
+#define OBJECT_ACCESS_READ     (1u << 0)
+#define OBJECT_ACCESS_WRITE    (1u << 1)
+#define OBJECT_ACCESS_EXECUTE  (1u << 2)
+#define OBJECT_ACCESS_DELETE   (1u << 3)
+#define OBJECT_ACCESS_IPC_CALL (1u << 4)
+#define OBJECT_ACCESS_IPC_SEND (1u << 5)
+#define OBJECT_ACCESS_IPC_RECV (1u << 6)
+#define OBJECT_ACCESS_TRANSFER (1u << 7)
+#define OBJECT_ACCESS_ALL      (OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE | \
+                                OBJECT_ACCESS_EXECUTE | OBJECT_ACCESS_DELETE | \
+                                OBJECT_ACCESS_IPC_CALL | OBJECT_ACCESS_IPC_SEND | \
+                                OBJECT_ACCESS_IPC_RECV | OBJECT_ACCESS_TRANSFER)
 
 /* Fixed handle table capacity; slot 0 is never allocated. */
 #define OBJECT_HANDLE_TABLE_CAPACITY 64
@@ -80,7 +88,7 @@ typedef struct object_name_entry object_name_entry_t;
  * @object:        the object that was just resolved
  * @remaining_path: path text after the resolved component and one '/'
  * @access:        access mask requested by the opener
- * @requester_id:  identity of the opener
+ * @cred:          credential of the opener (borrowed, never stored)
  * @out_object:    receives a REFERENCED object on success
  *
  * Returns OBJ_OK (with *out_object referenced) or a negative status.
@@ -88,7 +96,7 @@ typedef struct object_name_entry object_name_entry_t;
 typedef int (*object_parse_fn)(object_header_t *object,
                                const char *remaining_path,
                                uint32_t access,
-                               uint32_t requester_id,
+                               const cred_t *cred,
                                object_header_t **out_object);
 
 /**
@@ -126,15 +134,15 @@ struct object_type {
     object_handle_event_fn handle_remove; /* NULL if the type does not care */
 };
 
-/** Minimal security descriptor. */
-typedef struct object_security {
-    uint32_t owner_id;
-    uint32_t mode;     /* access mask granted to non-owners */
-} object_security_t;
-
 /**
  * Object header.  The type-specific body follows in the same allocation;
  * use object_body() rather than pointer arithmetic.
+ *
+ * @security is the DAC descriptor every node type carries (Auth-A A4):
+ * owner uid/gid, permission bits and the optional ACL.  The handle-rights
+ * grant is computed from it at open time (security_check); there is no
+ * separate numeric owner/mode field.  An ACL in @security is owned by the
+ * header and released by the object manager at destruction.
  */
 struct object_header {
     object_type_t *type;
@@ -184,7 +192,7 @@ object_header_t *object_root(void);
 
 /**
  * object_directory_create - Create an empty directory object
- * @security: copied; NULL means owner 0 with OBJECT_ACCESS_ALL
+ * @security: copied; NULL means owner 0/0 with mode 0777
  *
  * Directories are the containers of the object namespace (the root is
  * one).  Subsystems that publish their own objects under a name -- the
@@ -199,7 +207,7 @@ object_header_t *object_directory_create(const object_security_t *security);
  * object_create - Allocate an object with a zeroed body
  * @type:      static type descriptor
  * @body_size: bytes for the type-specific body
- * @security:  copied; NULL means owner 0 with OBJECT_ACCESS_ALL
+ * @security:  copied; NULL means owner 0/0 with mode 0777
  *
  * Returns with ref_count == 1, handle_count == 0, unnamed.  NULL on OOM.
  */
@@ -211,6 +219,30 @@ void *object_body(object_header_t *object);
 
 /** object_reference - Add one reference. */
 void object_reference(object_header_t *object);
+
+/**
+ * object_try_reference - Conditionally add a reference if ref_count > 0
+ *
+ * Safe to call under a subsystem lock holding a non-owning back-pointer
+ * cleared in type->destroy(): returns 1 with an added reference if alive,
+ * or 0 if destruction has already begun (ref_count == 0).
+ */
+static inline int object_try_reference(object_header_t *object)
+{
+    uint32_t cur;
+
+    if (!object)
+        return 0;
+    cur = __atomic_load_n(&object->ref_count, __ATOMIC_ACQUIRE);
+    while (cur > 0)
+    {
+        if (__atomic_compare_exchange_n(&object->ref_count, &cur, cur + 1u,
+                                        1, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return 1;
+    }
+    return 0;
+}
 
 /**
  * object_dereference - Drop one reference
@@ -255,40 +287,41 @@ object_header_t *object_find(object_header_t *dir, const char *name);
  * @root:         directory to resolve against
  * @path:         '/' separated, leading '/' skipped, "" == root
  * @access:       requested access mask
- * @requester_id: opener identity
+ * @cred:         opener credential (borrowed; DAC is checked against it)
  * @table:        handle table
  * @out_handle:   receives the new handle on success
  * @out_granted:  optional, receives the granted access mask
  *
- * Access is computed once here: owners get OBJECT_ACCESS_ALL, others get
- * security.mode.  On failure the table and all refcounts are unchanged
- * (returns OBJ_ERR_INVALID, OBJ_ERR_TOO_DEEP, OBJ_ERR_NOT_FOUND,
- * OBJ_ERR_ACCESS or OBJ_ERR_NO_MEMORY).
+ * Access is computed once here with security_check() over the object's
+ * object_security_t: the requested OBJECT_ACCESS_* bits are mapped to Unix
+ * R/W/X and checked against @cred (capabilities included).  On failure the
+ * table and all refcounts are unchanged (returns OBJ_ERR_INVALID,
+ * OBJ_ERR_TOO_DEEP, OBJ_ERR_NOT_FOUND, OBJ_ERR_ACCESS or
+ * OBJ_ERR_NO_MEMORY).
  */
 int object_open(object_header_t *root, const char *path, uint32_t access,
-                uint32_t requester_id, object_handle_table_t *table,
+                const cred_t *cred, object_handle_table_t *table,
                 handle_t *out_handle, uint32_t *out_granted);
 
 /**
  * object_insert_handle - Install an already-resolved object into a table
  * @object:        object to install (must be referenced by the caller)
  * @access:        access mask requested by the opener
- * @requester_id:  opener identity, used to compute the granted access
+ * @cred:          opener credential (borrowed)
  * @table:         destination handle table
  * @out_handle:    receives the new handle on success
  * @out_granted:   optional, receives the granted access mask
  *
  * Like the second half of object_open(), but for an object that was not
  * reached through the namespace (e.g. a file object created by a
- * filesystem).  Access is computed once from @requester_id: owners get
- * OBJECT_ACCESS_ALL, others get security.mode.
+ * filesystem).  The DAC check is the same security_check() call.
  *
  * On success the table takes ownership of ONE reference on @object.  On
  * failure nothing is inserted and the caller still owns its reference
  * (returns OBJ_ERR_INVALID, OBJ_ERR_ACCESS or OBJ_ERR_NO_MEMORY).
  */
 int object_insert_handle(object_header_t *object, uint32_t access,
-                         uint32_t requester_id, object_handle_table_t *table,
+                         const cred_t *cred, object_handle_table_t *table,
                          handle_t *out_handle, uint32_t *out_granted);
 
 /**

@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -77,5 +77,14 @@ void arch_resume_user_frame(struct trap_frame *frame, uintptr_t kernel_stack_top
  */
 void user_task_abort(uint64_t cause, uint64_t sepc, uint64_t stval)
     __attribute__((noreturn));
+
+/*
+ * Execute @path with kernel-resident argv/envp vectors (arch/riscv64/
+ * kernel/task.c).  Used by arch_enter_init() to start PID 1 before any
+ * user address space exists: kernel pointers cannot go through
+ * task_execve(), which reads the vectors from user memory.
+ */
+int arch_exec_kernel(const char *path, const char *const argv[], int argc,
+                     const char *const envp[], int envc);
 
 #endif /* __ARCH_RISCV64_USER_H */

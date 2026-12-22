@@ -745,3 +745,28 @@ uint32_t fdt_read_bits32(const void *prop, uint32_t index)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
+
+/* Bootloaders use either one or two big-endian cells per address. */
+int fdt_initrd_range(uint64_t *start, uint64_t *end)
+{
+    uint32_t node, start_len, end_len;
+    if (!start || !end)
+        return -1;
+    *start = *end = 0;
+    if (fdt_find_path("/chosen", &node) != 0)
+        return 0;
+
+    const void *lo = fdt_get_prop(node, "linux,initrd-start", &start_len);
+    const void *hi = fdt_get_prop(node, "linux,initrd-end", &end_len);
+    if (!lo && !hi)
+        return 0;
+    if (!lo || !hi || (start_len != 4 && start_len != 8) || start_len != end_len)
+        return -1;
+    const uint64_t first = fdt_read_cells(lo, 0, start_len / 4);
+    const uint64_t limit = fdt_read_cells(hi, 0, end_len / 4);
+    if (first >= limit)
+        return -1;
+    *start = first;
+    *end = limit;
+    return 1;
+}

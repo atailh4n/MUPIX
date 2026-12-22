@@ -6,7 +6,7 @@
 #include <arch/virtio_pci.h>
 #include <kernel/console.h>
 #include <kernel/device.h>
-#include <kernel/virtio.h>
+#include <virtio/virtio.h>
 #include <kernel/virtio_gpu.h>
 #include <kernel/virtio_pci.h>
 #include <stdbool.h>
@@ -33,15 +33,24 @@ int virtio_gpu_probe(void)
     if (virtio_pci_probe(VIRTIO_ID_GPU, &vpci) != VIRTIO_PCI_OK)
         return -1;
 
-    probed = true;
     device_desc_t desc = {
         .name = "virtio-gpu",
         .kind = DEVICE_KIND_GPU,
+        .bus_type = DEVICE_BUS_PCI,
+        .vendor_id = vpci.pci.vendor,
+        .device_id = vpci.pci.device,
+        .class_code = ((uint32_t)vpci.pci.class_code << 16) |
+                      ((uint32_t)vpci.pci.subclass << 8) |
+                      (uint32_t)vpci.pci.prog_if,
+        .bus_addr = device_pci_addr(0, vpci.pci.bus, vpci.pci.slot,
+                                    vpci.pci.func),
         .mmio_base = (phys_addr_t)vpci.mmio_phys,
         .mmio_size = (size_t)vpci.mmio_size,
         .irq = vpci.irq_line,
     };
-    (void)device_register(&desc);
+    if (device_register_kernel(&desc) < 0)
+        return -1;
+    probed = true;
     return 0;
 }
 

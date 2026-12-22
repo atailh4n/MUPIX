@@ -5,7 +5,7 @@
 /**
  * Host-side libc String and Memory Routine Tests
  * 
- * Tests the userspace libc implementations of string.h functions.
+ * Tests the string.h functions shared by the kernel and the userspace libc.
  * These can be compiled and run on the host to verify correctness.
  */
 

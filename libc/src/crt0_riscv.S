@@ -50,6 +50,9 @@ _start:
     sd      t1, 0(t0)
 .Lguard_ok:
 
+    mv      a0, s2
+    call    __libc_init
+
     mv      a0, s0
     mv      a1, s1
     mv      a2, s2

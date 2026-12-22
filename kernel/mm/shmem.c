@@ -4,6 +4,8 @@
  */
 #include <kernel/shmem.h>
 
+#include <cred.h>
+#include <kernel/audit.h>
 #include <kernel/device.h>
 #include <kernel/fd.h>
 #include <kernel/errno.h>
@@ -67,6 +69,13 @@ typedef struct shm_body
      * distinction is the security boundary).
      */
     uint8_t is_dma;
+    /*
+     * Device-scoped DMA identity (MUPIX 0.7-E).  Zero for legacy standalone
+     * dma_create() objects; non-zero when allocated through device_dma_alloc().
+     */
+    uint32_t dma_dev_id;
+    uint32_t dma_dev_gen;
+    uint32_t dma_owner_gen;
 } shm_body_t;
 
 static void shm_destroy(object_header_t *object);
@@ -81,12 +90,23 @@ static object_type_t shm_object_type = {
 static void shm_destroy(object_header_t *object)
 {
     shm_body_t *shm = object_body(object);
+    int quarantine = 0;
 
     if (!shm || shm->first_frame == 0)
         return;
 
-    /* Adopted frames (the framebuffer) are the driver's, not ours. */
-    if (shm->owns_frames)
+    if (shm->is_dma && shm->dma_dev_id != 0)
+    {
+        quarantine = device_dma_on_buffer_release(
+            shm->dma_dev_id, shm->dma_dev_gen, shm->dma_owner_gen, shm->size);
+    }
+
+    /*
+     * Adopted frames (framebuffer) and quarantined unquiesced DMA frames must
+     * NEVER be returned to the PMM (an active device without an IOMMU could
+     * still write into them).
+     */
+    if (shm->owns_frames && !quarantine)
     {
         for (uint32_t i = 0; i < shm->pages; i++)
             pmm_free(shm->first_frame + (phys_addr_t)i * SHM_PAGE_SIZE);
@@ -96,6 +116,7 @@ static void shm_destroy(object_header_t *object)
     shm->pages = 0;
     shm->size = 0;
     shm->owns_frames = 0;
+    shm->dma_dev_id = 0;
 }
 
 /* Resolve @fd to a REFERENCED shm object, requiring @access on the handle. */
@@ -118,6 +139,7 @@ int shm_create(size_t size)
 {
     task_t *current = task_get_current();
     object_security_t security;
+    cred_t *cred;
     object_header_t *object;
     shm_body_t *shm;
     phys_addr_t first_frame;
@@ -135,8 +157,11 @@ int shm_create(size_t size)
     if (rounded == 0 || rounded > SHM_MAX_SIZE)
         return -1;
 
-    security.owner_id = current->proc->uid;
-    security.mode = OBJECT_ACCESS_ALL;
+    cred = cred_current_get();
+    if (!cred)
+        return -1;
+    object_security_init(&security, cred->euid, cred->egid, 0777);
+    cred_put(cred);
 
     object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
     if (!object)
@@ -161,7 +186,8 @@ int shm_create(size_t size)
     /* Zero through the direct map: user pages must never leak old data. */
     memset(phys_to_virt(first_frame), 0, rounded);
 
-    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE |
+                                       OBJECT_ACCESS_TRANSFER);
     if (fd < 0)
     {
         /* destroy callback frees the frames at ref_count == 0 */
@@ -172,10 +198,63 @@ int shm_create(size_t size)
     return fd;
 }
 
-int dma_create(size_t size)
+int shm_kernel_create(size_t size, object_header_t **out)
 {
-    task_t *current = task_get_current();
     object_security_t security;
+    object_header_t *object;
+    shm_body_t *shm;
+    phys_addr_t first_frame;
+    size_t rounded;
+
+    if (!out || size == 0 || size > SHM_MAX_SIZE)
+        return -EINVAL;
+    *out = NULL;
+
+    rounded = (size + (SHM_PAGE_SIZE - 1)) & ~(size_t)(SHM_PAGE_SIZE - 1);
+    if (rounded == 0 || rounded > SHM_MAX_SIZE)
+        return -EINVAL;
+
+    object_security_init(&security, 0, 0, 0600);
+    object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
+    if (!object)
+        return -ENOMEM;
+
+    shm = object_body(object);
+    shm->pages = (uint32_t)(rounded / SHM_PAGE_SIZE);
+    shm->size = rounded;
+    shm->mappings = 0;
+    shm->first_frame = 0;
+    shm->owns_frames = 1;
+    shm->is_dma = 0;
+
+    if (!pmm_alloc_contiguous(shm->pages, &first_frame))
+    {
+        object_dereference(object);
+        return -ENOMEM;
+    }
+    shm->first_frame = first_frame;
+    memset(phys_to_virt(first_frame), 0, rounded);
+
+    *out = object;
+    return 0;
+}
+
+void *shm_kernel_addr(object_header_t *object)
+{
+    shm_body_t *shm;
+
+    if (!object || object->type != &shm_object_type)
+        return NULL;
+    shm = object_body(object);
+    if (!shm || !shm->first_frame)
+        return NULL;
+    return phys_to_virt(shm->first_frame);
+}
+
+int dma_create(size_t size)
+{    task_t *current = task_get_current();
+    object_security_t security;
+    cred_t *cred;
     object_header_t *object;
     shm_body_t *shm;
     phys_addr_t first_frame;
@@ -185,22 +264,38 @@ int dma_create(size_t size)
     /*
      * DMA is a hardware capability, not a data-sharing one: the buffer's
      * physical address is only safe to know for a process already trusted
-     * with a device (see dma_phys in kernel/shmem.h).  Only root creates
-     * them; afterwards the handle itself is the capability.
+     * with device control.  CAP_DEVICE_CLAIM is that trust (Auth-A A7-08);
+     * afterwards the handle itself is the capability.
      */
-    if (!current || !current->proc || current->proc->uid != 0)
+    if (!current || !current->proc)
         return -EACCES;
+    cred = cred_current_get();
+    if (!cred)
+        return -EACCES;
+    if (!cred_has_cap(cred, CAP_DEVICE_CLAIM))
+    {
+        cred_put(cred);
+        klog_audit(LOG_EVENT_AUTH_DENIED, -EPERM, "shmem",
+                   "dma_create denied");
+        return -EPERM;
+    }
 
     if (size == 0 || size > SHM_MAX_SIZE)
+    {
+        cred_put(cred);
         return -EINVAL;
+    }
 
     rounded = (size + (SHM_PAGE_SIZE - 1)) & ~(size_t)(SHM_PAGE_SIZE - 1);
     if (rounded == 0 || rounded > SHM_MAX_SIZE)
+    {
+        cred_put(cred);
         return -EINVAL;
+    }
 
-    /* Root-owned and root-only in the namespace, like the device objects. */
-    security.owner_id = 0;
-    security.mode = 0;
+    /* Owned by the calling credential; the handle is the capability. */
+    object_security_init(&security, cred->euid, cred->egid, 0600);
+    cred_put(cred);
 
     object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
     if (!object)
@@ -221,9 +316,13 @@ int dma_create(size_t size)
     }
 
     shm->first_frame = first_frame;
+    shm->dma_dev_id = 0;
+    shm->dma_dev_gen = 0;
+    shm->dma_owner_gen = 0;
     memset(phys_to_virt(first_frame), 0, rounded);
 
-    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE);
+    fd = fd_install_object(object, OBJECT_ACCESS_READ | OBJECT_ACCESS_WRITE |
+                                       OBJECT_ACCESS_TRANSFER);
     if (fd < 0)
     {
         object_dereference(object);
@@ -231,6 +330,58 @@ int dma_create(size_t size)
     }
 
     return fd;
+}
+
+int dma_create_for_device(size_t size, uint32_t dev_id, uint32_t dev_gen,
+                          uint32_t owner_gen, object_header_t **out_obj)
+{
+    object_security_t security;
+    object_header_t *object;
+    shm_body_t *shm;
+    phys_addr_t first_frame;
+    size_t rounded;
+
+    if (!out_obj || dev_id == 0 || dev_gen == 0)
+        return -EINVAL;
+    *out_obj = NULL;
+
+    if (size == 0 || size > SHM_MAX_SIZE)
+        return -EINVAL;
+
+    rounded = (size + (SHM_PAGE_SIZE - 1)) & ~(size_t)(SHM_PAGE_SIZE - 1);
+    if (rounded == 0 || rounded > SHM_MAX_SIZE)
+        return -EINVAL;
+
+    /* Scoped to a claimed device: owned by the kernel identity, closed. */
+    object_security_init(&security, 0, 0, 0600);
+
+    object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
+    if (!object)
+        return -ENOMEM;
+
+    shm = object_body(object);
+    shm->pages = (uint32_t)(rounded / SHM_PAGE_SIZE);
+    shm->size = rounded;
+    shm->mappings = 0;
+    shm->first_frame = 0;
+    shm->owns_frames = 1;
+    shm->is_dma = 1;
+    shm->dma_dev_id = dev_id;
+    shm->dma_dev_gen = dev_gen;
+    shm->dma_owner_gen = owner_gen;
+
+    if (!pmm_alloc_contiguous(shm->pages, &first_frame))
+    {
+        /* Clear dev_id before deref so shm_destroy does not double-account. */
+        shm->dma_dev_id = 0;
+        object_dereference(object);
+        return -ENOMEM;
+    }
+
+    shm->first_frame = first_frame;
+    memset(phys_to_virt(first_frame), 0, rounded);
+    *out_obj = object;
+    return 0;
 }
 
 int dma_phys(int fd, phys_addr_t *out)
@@ -410,8 +561,7 @@ object_header_t *shm_adopt(phys_addr_t first_frame, size_t size)
         return NULL;
 
     /* Kernel-internal object: owned by the kernel identity. */
-    security.owner_id = 0;
-    security.mode = OBJECT_ACCESS_ALL;
+    object_security_init(&security, 0, 0, 0777);
 
     object = object_create(&shm_object_type, sizeof(shm_body_t), &security);
     if (!object)
@@ -495,8 +645,10 @@ void process_release_mappings(process_t *proc, phys_addr_t dir_phys)
     if (!proc)
         return;
 
+    spin_lock(&proc->mm_lock);
     node = proc->vmas;
     proc->vmas = NULL;
+    spin_unlock(&proc->mm_lock);
 
     while (node)
     {
@@ -510,6 +662,8 @@ void process_release_mappings(process_t *proc, phys_addr_t dir_phys)
              */
             paging_user_unmap_range(dir_phys, node->start,
                                     node->end - node->start);
+            if (node->kind == VMA_KIND_DEVICE)
+                device_mmio_on_vma_release(node->object, proc);
             shm_mapping_release(node->object);
         }
         /*

@@ -88,7 +88,8 @@ void user_vm_setup(process_t *task, uintptr_t image_end,
 }
 
 /*
- * Map @len fresh zeroed anonymous pages at @start and apply @prot.
+ * Install the final permissions on the first PTE store. In particular,
+ * a PROT_NONE mapping must never appear readable to another thread.
  * Returns 0 or -1 after rolling back everything it mapped.
  */
 static int map_anon_range(uintptr_t start, size_t len, uint32_t prot)
@@ -110,7 +111,8 @@ static int map_anon_range(uintptr_t start, size_t len, uint32_t prot)
 
         int rc;
 #if defined(__i386__)
-        uint32_t flags = PAGING_PAGE_PRESENT | PAGING_PAGE_USER;
+        uint32_t flags = prot ? PAGING_PAGE_PRESENT | PAGING_PAGE_USER
+                              : PAGING_PAGE_PROT_NONE;
         if (prot & USER_PROT_WRITE)
             flags |= PAGING_PAGE_RW;
         rc = map_page((uint32_t)page, (uint32_t)frame, flags);
@@ -122,8 +124,6 @@ static int map_anon_range(uintptr_t start, size_t len, uint32_t prot)
             flags |= PAGING_PAGE_W;
         if (prot & USER_PROT_EXEC)
             flags |= PAGING_PAGE_X;
-        if (!(flags & (PAGING_PAGE_R | PAGING_PAGE_W | PAGING_PAGE_X)))
-            flags = PAGING_PAGE_R;
         rc = map_user_page((uint64_t)page, (uint64_t)frame, flags);
 #endif
         if (rc < 0)
@@ -136,6 +136,8 @@ static int map_anon_range(uintptr_t start, size_t len, uint32_t prot)
         done += USER_PAGE_SIZE;
     }
 
+    /* Preserve the range-wide TLB synchronization after installing the
+     * leaves. A sibling hart may have cached an invalid translation. */
     paging_user_protect(dir, start, len, prot);
     return 0;
 }

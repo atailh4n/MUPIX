@@ -5,13 +5,13 @@
 /**
  * Host-side tests for the FAT32 core.
  *
- * These tests compile the REAL kernel/fs/fat32.c (plus the real block
+ * These tests compile the REAL libs/libfat32/fat32.c (plus the real block
  * layer) and drive it with in-memory fake block devices.  FAT32 images are
  * built programmatically below (BPB, FSInfo, FATs, directories, files) so
  * the suite needs no external tools and is fully reproducible.
  */
 
-#include <kernel/fat32.h>
+#include <libfat32/fat32.h>
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -207,7 +207,7 @@ static void image_create(fat_image_t *img, uint32_t bps, uint32_t spc,
     memcpy(b + 71, "MUPIXTEST  ", 11);
     memset(b + 82, ' ', 8);
     memcpy(b + 82, label, strlen(label) > 8 ? 8 : strlen(label));
-    put16(b + 510, 0x55AA);
+    put16(b + 510, 0xAA55);
 
     image_fsinfo(img->data + bps);
 
@@ -455,6 +455,7 @@ typedef struct fake_dev {
     block_device_t block;
     fat_image_t *image;
     int writes;
+    bool fail_next_read;
     /* FAT[1] snapshots taken while the driver writes, for the dirty test. */
     uint32_t fat1_seen[64];
     int fat1_count;
@@ -470,6 +471,10 @@ static int fake_read(block_device_t *dev, uint64_t lba, uint32_t count,
     const size_t want = (size_t)count * dev->sector_size;
     size_t avail;
 
+    if (fake->fail_next_read) {
+        fake->fail_next_read = false;
+        return -1;
+    }
     if (off > img->bytes)
         return -1;
 
@@ -588,6 +593,20 @@ static void test_basic(void)
 
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/HELLO.TXT", &entry), FAT32_OK,
                    "lookup 8.3 file");
+    /* Put the root in slot 1, then leave a hole in slot 0 by failing
+     * a miss. Looking up the root again must hit the later slot. */
+    fat32_cache_invalidate(&vol);
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/HELLO.TXT", &entry), FAT32_OK,
+                   "prime root sector");
+    vol.cache[1] = vol.cache[0];
+    vol.cache[0].valid = false;
+    dev.fail_next_read = true;
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/SUBDIR/NESTED.DAT", &entry), FAT32_ERR_IO,
+                   "failed subdirectory read leaves a hole before the root");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/HELLO.TXT", &entry), FAT32_OK,
+                   "root remains readable after failed miss");
+    TEST_ASSERT(!vol.cache[0].valid && vol.cache[1].valid,
+                "cached sector is never duplicated into an earlier hole");
     TEST_ASSERT_EQ(entry.size, sizeof(hello) - 1, "8.3 file size");
     TEST_ASSERT_EQ(fat32_lookup(&vol, "/A long file name.txt", &entry),
                    FAT32_OK, "lookup long name");
@@ -1847,6 +1866,84 @@ static void test_directory_growth(void)
 /* Main                                                                */
 /* ------------------------------------------------------------------ */
 
+/* 22. Rename keeps the data chain and metadata, LFN and short names. */
+static void test_rename(void)
+{
+    fat_image_t img;
+    fake_dev_t dev;
+    fat32_volume_t vol;
+    fat32_dir_entry_t entry;
+    fat32_dir_entry_t moved;
+    fat32_file_t file;
+    uint8_t payload[700];
+    uint8_t readback[700];
+    size_t done = 0;
+    uint32_t first;
+
+    printf("\n=== Test: rename ===\n");
+
+    for (size_t i = 0; i < sizeof(payload); i++)
+        payload[i] = (uint8_t)(i + 7);
+
+    image_create(&img, IMG_BPS, IMG_SPC, IMG_MIN_CLUSTERS, IMG_NFATS,
+                 IMG_RESERVED, "FAT32", 0);
+    fake_init(&dev, &img, 512);
+    TEST_ASSERT_EQ(fat32_mount(&vol, &dev.block), FAT32_OK, "mount rename image");
+    TEST_ASSERT_EQ(fat32_create(&vol, vol.root_cluster, "old name.txt", 0x20,
+                                &entry),
+                   FAT32_OK, "create old name");
+    TEST_ASSERT_EQ(fat32_open_entry(&vol, &entry, &file), FAT32_OK,
+                   "open old name");
+    TEST_ASSERT_EQ(fat32_write(&file, payload, sizeof(payload), &done),
+                   FAT32_OK, "write payload");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/old name.txt", &entry), FAT32_OK,
+                   "lookup old name");
+    first = entry.first_cluster;
+
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/old name.txt", "/new name.txt"),
+                   FAT32_OK, "rename in root");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/old name.txt", &entry),
+                   FAT32_ERR_NOT_FOUND, "old name is gone");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/new name.txt", &entry), FAT32_OK,
+                   "new name exists");
+    TEST_ASSERT_EQ((int)entry.first_cluster, (int)first, "chain kept");
+    TEST_ASSERT_EQ((int)entry.size, (int)sizeof(payload), "size kept");
+
+    TEST_ASSERT_EQ(fat32_open(&vol, "/new name.txt", &file), FAT32_OK,
+                   "open renamed file");
+    memset(readback, 0, sizeof(readback));
+    TEST_ASSERT_EQ(fat32_read(&file, readback, sizeof(readback), &done),
+                   FAT32_OK, "read renamed file");
+    TEST_ASSERT_EQ((int)done, (int)sizeof(payload), "read the same length");
+    TEST_ASSERT(memcmp(payload, readback, sizeof(payload)) == 0,
+                "content survived rename");
+
+    TEST_ASSERT_EQ(fat32_mkdir(&vol, vol.root_cluster, "SUB", &moved),
+                   FAT32_OK, "create target dir");
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/new name.txt", "/SUB/moved.txt"),
+                   FAT32_OK, "move into subdir");
+    TEST_ASSERT_EQ(fat32_lookup(&vol, "/SUB/moved.txt", &moved), FAT32_OK,
+                   "moved name exists");
+    TEST_ASSERT_EQ((int)moved.first_cluster, (int)first, "chain kept on move");
+
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/SUB/moved.txt", "/SUB/moved.txt"),
+                   FAT32_ERR_EXISTS, "rename onto itself is rejected");
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/missing.txt", "/x.txt"),
+                   FAT32_ERR_NOT_FOUND, "rename missing name");
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/SUB/moved.txt", "/SUB"),
+                   FAT32_ERR_EXISTS, "rename onto a directory is rejected");
+
+    TEST_ASSERT_EQ(fat32_unlink(&vol, vol.root_cluster, "SUB/moved.txt"),
+                   FAT32_ERR_NOT_FOUND, "unlink does not resolve paths");
+    TEST_ASSERT_EQ(fat32_rename(&vol, "/SUB/moved.txt", "/back.txt"), FAT32_OK,
+                   "move back to root");
+    TEST_ASSERT_EQ(fat32_unlink(&vol, vol.root_cluster, "back.txt"), FAT32_OK,
+                   "unlink the renamed file");
+    TEST_ASSERT_EQ(image_fat_get(&img, 0, first), 0, "chain freed after unlink");
+
+    image_destroy(&img);
+}
+
 int main(void)
 {
     printf("FAT32 Driver Tests\n");
@@ -1873,6 +1970,7 @@ int main(void)
     test_dirty_bit();
     test_short_name_collisions();
     test_directory_growth();
+    test_rename();
 
     printf("\n==================\n");
     printf("Results: %d passed, %d failed\n", tests_passed, tests_failed);

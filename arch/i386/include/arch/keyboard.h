@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -12,6 +12,7 @@
 
 #include <arch/idt.h>
 
+void kbd_init(void);
 void keyboard_handler(struct regs *r);
 char kbd_getchar();
 

@@ -19,6 +19,8 @@
 #include <kernel/user_vm.h>
 #include <kernel/vfs.h>
 #include <kernel/vma.h>
+#include <cred.h>
+#include <mount.h>
 #include <arch/elf64.h>
 #include <arch/paging.h>
 #include <arch/percpu.h>
@@ -93,7 +95,7 @@ void task_bootstrap(void)
     task_exit(0);
 }
 
-uint32_t task_create(void (*entry)(void))
+void arch_create_task(uint32_t pid, void (*entry)(void))
 {
     sched_task_t *task = (sched_task_t *)kmalloc_fatal(
         sizeof(sched_task_t), "task descriptor");
@@ -101,8 +103,7 @@ uint32_t task_create(void (*entry)(void))
         TASK_KERNEL_STACK_SIZE, "kernel stack");
 
     memset(task, 0, sizeof(*task));
-    task->pid = sched_alloc_pid();
-    const uint32_t pid = task->pid;
+    task->pid = pid;
     task->proc = process_create(task->pid);
     if (!task->proc)
         panic("TASK: out of memory for process descriptor");
@@ -120,7 +121,6 @@ uint32_t task_create(void (*entry)(void))
 
     task->esp = prepare_switch_frame(task->kernel_stack_top);
     sched_add_task(task);
-    return pid;
 }
 
 void task_yield(void)
@@ -235,6 +235,9 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
         }
     }
 
+    /* Signals across clone: inherit the caller's mask, empty pending set. */
+    child->sig_blocked = parent->sig_blocked;
+
     /*
      * A new thread starts with a default FP environment (POSIX); a forked
      * child inherits the parent's saved context.
@@ -276,7 +279,7 @@ int task_fork(struct regs *parent_regs)
 /* execve                                                             */
 /* ------------------------------------------------------------------ */
 
-#define EXEC_MAX_VEC        32
+#define EXEC_MAX_VEC        40
 #define EXEC_ARG_BUF        2048
 #define EXEC_ENV_BUF        1024
 #define EXEC_MAX_IMAGE_SIZE (2u * 1024u * 1024u) /* cap ELF load to protect kmalloc */
@@ -286,7 +289,9 @@ int task_fork(struct regs *parent_regs)
  * caller's user FD table, so sibling threads cannot race or close it and a
  * full FD table cannot break execve).  Verifies VFS_MAY_EXEC permission.
  */
-static void *load_program(const char *path, size_t *out_size, int *err_out)
+static void *load_program(const char *path, size_t *out_size, int *err_out,
+                          uid_t *uid_out, gid_t *gid_out, uint16_t *mode_out,
+                          uint32_t *mnt_out)
 {
     char resolved[VFS_PATH_MAX];
     vfs_file_t *file = NULL;
@@ -337,6 +342,16 @@ static void *load_program(const char *path, size_t *out_size, int *err_out)
         *err_out = -ENOMEM;
         return NULL;
     }
+
+    /* Executable metadata for the credential transition (Auth-A K3/K4). */
+    if (uid_out)
+        *uid_out = file->inode->security.owner_uid;
+    if (gid_out)
+        *gid_out = file->inode->security.owner_gid;
+    if (mode_out)
+        *mode_out = file->inode->security.mode;
+    if (mnt_out)
+        *mnt_out = file->inode->sb ? file->inode->sb->mount_sec.flags : 0u;
 
     buf = kmalloc(st.size);
     if (!buf)
@@ -400,23 +415,18 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
     }
 }
 
+static int execve_kernel(const char *path, const char *const kargv[], int argc,
+                         const char *const kenvp[], int envc);
+
 int task_execve(const char *path, char *const argv[], char *const envp[])
 {
-    sched_task_t *current = sched_get_current();
     char arg_buf[EXEC_ARG_BUF];
     char env_buf[EXEC_ENV_BUF];
     char *kargv[EXEC_MAX_VEC];
     char *kenvp[EXEC_MAX_VEC];
     int argc = 0, envc = 0;
-    void *image;
-    size_t size;
-    int load_err = -ENOENT;
-    struct trap_frame frame;
-    phys_addr_t old_dir, new_dir;
-    uintptr_t image_end = 0;
-    uintptr_t stack_base = 0;
 
-    if (!current || !path || !*path)
+    if (!path || !*path)
         return -EINVAL;
 
     if (argv)
@@ -440,7 +450,45 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
             return envc;
     }
 
-    image = load_program(path, &size, &load_err);
+    return execve_kernel(path, (const char *const *)kargv, argc,
+                         (const char *const *)kenvp, envc);
+}
+
+/*
+ * arch_exec_kernel - exec with kernel-resident vectors
+ *
+ * The first user process is started before any user address space
+ * exists, so PID 1's argv cannot be a user pointer array.  The strings
+ * live in kernel memory and elf64_load copies them onto the new user
+ * stack exactly like the execve path.
+ */
+int arch_exec_kernel(const char *path, const char *const argv[], int argc,
+                     const char *const envp[], int envc)
+{
+    return execve_kernel(path, argv, argc, envp, envc);
+}
+
+static int execve_kernel(const char *path, const char *const kargv[], int argc,
+                         const char *const kenvp[], int envc)
+{
+    sched_task_t *current = sched_get_current();
+    void *image;
+    size_t size;
+    int load_err = -ENOENT;
+    struct trap_frame frame;
+    phys_addr_t old_dir, new_dir;
+    uintptr_t image_end = 0;
+    uintptr_t stack_base = 0;
+    uid_t file_uid = 0;
+    gid_t file_gid = 0;
+    uint16_t file_mode = 0;
+    uint32_t mnt_flags = 0;
+
+    if (!current || !path || !*path)
+        return -EINVAL;
+
+    image = load_program(path, &size, &load_err, &file_uid, &file_gid,
+                         &file_mode, &mnt_flags);
     if (!image)
     {
         if (CONFIG_EXEC_TRACE)
@@ -465,15 +513,35 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         return -ENOEXEC;
     }
 
-    old_dir = current->proc->page_dir;
-    new_dir = paging_create_user_dir();
-    if (new_dir == 0)
+    /*
+     * Prepare the credential transition (Auth-A K3) before the point of no
+     * return, from the executable's VFS security metadata.
+     */
+    cred_t *exec_cred = process_exec_cred_prepare(file_uid, file_gid,
+                                                  file_mode, mnt_flags);
+    if (!exec_cred)
     {
         kfree(image);
         return -ENOMEM;
     }
 
+    const int exec_secure =
+        (file_mode & (MUPIX_MODE_SETUID | MUPIX_MODE_SETGID)) &&
+        !(mnt_flags & MS_NOSUID);
+
+    old_dir = current->proc->page_dir;
+    new_dir = paging_create_user_dir();
+    if (new_dir == 0)
+    {
+        kfree(image);
+        cred_put(exec_cred);
+        return -ENOMEM;
+    }
+
     sched_de_thread(current);
+
+    /* exec: caught dispositions become SIG_DFL, ignored ones stay. */
+    process_exec_signals(current->proc);
 
     if (current->clear_child_tid)
     {
@@ -488,15 +556,20 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     if (elf64_load(image, size, path, (const char *const *)kargv, argc,
                    (const char *const *)kenvp, envc, &frame, &image_end,
-                   &stack_base, NULL) < 0)
+                   &stack_base, NULL, exec_cred->uid, exec_cred->euid,
+                   exec_cred->gid, exec_cred->egid, exec_secure) < 0)
     {
         kfree(image);
         current->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
+        cred_put(exec_cred);
         return -ENOMEM;
     }
     kfree(image);
+
+    /* The new image is loaded: install the narrowed credential. */
+    process_exec_cred_commit(current->proc, exec_cred);
 
     /* The old image is unreachable now (0 = kernel dir: no-op). */
     process_release_mappings(current->proc, old_dir);

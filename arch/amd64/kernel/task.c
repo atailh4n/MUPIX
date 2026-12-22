@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
+#include <kernel/boot.h>
 #include <kernel/sched.h>
 #include <kernel/task.h>
 #include <kernel/config.h>
@@ -20,6 +21,8 @@
 #include <kernel/user_vm.h>
 #include <kernel/vfs.h>
 #include <kernel/vma.h>
+#include <cred.h>
+#include <mount.h>
 #include <arch/elf64.h>
 #include <arch/fpu.h>
 #include <arch/gdt.h>
@@ -31,7 +34,7 @@
 #include <string.h>
 
 #define EXEC_MAX_FILE_SIZE (4u * 1024u * 1024u)
-#define EXEC_MAX_VEC       32
+#define EXEC_MAX_VEC       40
 #define EXEC_ARG_BUF       2048
 #define EXEC_ENV_BUF       1024
 
@@ -109,7 +112,7 @@ void task_bootstrap(void)
     task_exit(0);
 }
 
-uint32_t task_create(void (*entry)(void))
+void arch_create_task(uint32_t pid, void (*entry)(void))
 {
     sched_task_t *task = (sched_task_t *)kmalloc_fatal(
         sizeof(sched_task_t), "task descriptor");
@@ -117,8 +120,7 @@ uint32_t task_create(void (*entry)(void))
         TASK_KERNEL_STACK_SIZE, "kernel stack");
 
     memset(task, 0, sizeof(*task));
-    task->pid = sched_alloc_pid();
-    const uint32_t pid = task->pid;
+    task->pid = pid;
     task->proc = process_create(task->pid);
     if (!task->proc)
         panic("TASK: out of memory for process descriptor");
@@ -130,7 +132,6 @@ uint32_t task_create(void (*entry)(void))
 
     task->esp = prepare_switch_frame(task->kernel_stack_top);
     sched_add_task(task);
-    return pid;
 }
 
 void task_yield(void)
@@ -222,6 +223,9 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack_ptr,
         }
     }
 
+    /* Signals across clone: inherit the caller's mask, empty pending set. */
+    child->sig_blocked = parent->sig_blocked;
+
     arch_fpu_sync(parent);
     if (is_thread)
         fpu_state_reset(&child->fpu);
@@ -279,7 +283,9 @@ static int copy_user_vec(char *const vec[], char *kbuf, size_t kbuf_size,
 }
 
 /* Read an executable image from the VFS into a kmalloc buffer. */
-static int read_exec_image(const char *path, void **buf_out, size_t *size_out)
+static int read_exec_image(const char *path, void **buf_out, size_t *size_out,
+                           uid_t *uid_out, gid_t *gid_out,
+                           uint16_t *mode_out, uint32_t *mnt_out)
 {
     vfs_file_t *file = NULL;
     vfs_stat_t st;
@@ -288,6 +294,13 @@ static int read_exec_image(const char *path, void **buf_out, size_t *size_out)
     rc = vfs_open(path, VFS_O_RDONLY, &file);
     if (rc != VFS_OK)
         return errno_from_vfs(rc);
+
+    rc = vfs_permission(file->inode, VFS_MAY_EXEC);
+    if (rc != VFS_OK)
+    {
+        vfs_close(file);
+        return errno_from_vfs(rc);
+    }
 
     rc = vfs_stat(file->inode, &st);
     if (rc != VFS_OK)
@@ -300,6 +313,16 @@ static int read_exec_image(const char *path, void **buf_out, size_t *size_out)
         vfs_close(file);
         return (st.type == VFS_DIR) ? -EISDIR : -ENOEXEC;
     }
+
+    /* Executable metadata for the credential transition (Auth-A K3/K4). */
+    if (uid_out)
+        *uid_out = file->inode->security.owner_uid;
+    if (gid_out)
+        *gid_out = file->inode->security.owner_gid;
+    if (mode_out)
+        *mode_out = file->inode->security.mode;
+    if (mnt_out)
+        *mnt_out = file->inode->sb ? file->inode->sb->mount_sec.flags : 0u;
 
     uint8_t *buf = (uint8_t *)kmalloc(st.size);
     if (!buf)
@@ -337,7 +360,12 @@ static int execve_kernel(const char *path, const char *const kargv[], int argc,
 
     void *image = NULL;
     size_t image_size = 0;
-    int rc = read_exec_image(path, &image, &image_size);
+    uid_t file_uid = 0;
+    gid_t file_gid = 0;
+    uint16_t file_mode = 0;
+    uint32_t mnt_flags = 0;
+    int rc = read_exec_image(path, &image, &image_size, &file_uid, &file_gid,
+                             &file_mode, &mnt_flags);
     if (rc < 0)
         return rc;
 
@@ -347,10 +375,27 @@ static int execve_kernel(const char *path, const char *const kargv[], int argc,
         return -ENOEXEC;
     }
 
+    /*
+     * Prepare the credential transition (Auth-A K3/K4) before the point of
+     * no return, from the executable's VFS security metadata.
+     */
+    cred_t *exec_cred = process_exec_cred_prepare(file_uid, file_gid,
+                                                  file_mode, mnt_flags);
+    if (!exec_cred)
+    {
+        kfree(image);
+        return -ENOMEM;
+    }
+
+    const int exec_secure =
+        (file_mode & (MUPIX_MODE_SETUID | MUPIX_MODE_SETGID)) &&
+        !(mnt_flags & MS_NOSUID);
+
     phys_addr_t new_dir = paging_create_user_dir();
     if (!new_dir)
     {
         kfree(image);
+        cred_put(exec_cred);
         return -ENOMEM;
     }
 
@@ -360,6 +405,9 @@ static int execve_kernel(const char *path, const char *const kargv[], int argc,
     uintptr_t stack_base = 0;
 
     sched_de_thread(cur);
+
+    /* exec: caught dispositions become SIG_DFL, ignored ones stay. */
+    process_exec_signals(cur->proc);
 
     if (cur->clear_child_tid)
     {
@@ -372,7 +420,9 @@ static int execve_kernel(const char *path, const char *const kargv[], int argc,
     paging_switch(new_dir);
 
     rc = elf64_load(image, image_size, path, kargv, argc, kenvp, envc,
-                    &frame, &image_end, &stack_base, NULL);
+                    &frame, &image_end, &stack_base, NULL,
+                    exec_cred->uid, exec_cred->euid, exec_cred->gid,
+                    exec_cred->egid, exec_secure);
     kfree(image);
 
     if (rc < 0)
@@ -380,8 +430,12 @@ static int execve_kernel(const char *path, const char *const kargv[], int argc,
         cur->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
+        cred_put(exec_cred);
         return -ENOEXEC;
     }
+
+    /* The new image is loaded: install the narrowed credential. */
+    process_exec_cred_commit(cur->proc, exec_cred);
 
     process_release_mappings(cur->proc, old_dir);
     user_vm_setup(cur->proc, image_end, stack_base, USER_STACK_PAGES);
@@ -469,23 +523,19 @@ struct object_handle_table *task_handle_table(void)
     return res;
 }
 
-static void init_bootstrap(void)
+void arch_enter_init(void)
 {
-    static const char *const init_argv[] = { "/init", NULL };
     static const char *const init_envp[] = { NULL };
+    int argc = 0;
+    char *const *argv = boot_init_argv(&argc);
 
     fd_install_console_std();
     display_install_fd_current();
 
-    int rc = execve_kernel("/init", init_argv, 1, init_envp, 0);
+    int rc = execve_kernel(BOOT_INIT_PATH, (const char *const *)argv, argc,
+                           init_envp, 0);
     console_puts("[ERR] failed to exec /init (rc=");
     console_putdec((uint32_t)(-rc));
     console_puts(")\n");
     panic("init exec failed");
-}
-
-void arch_start_init(void)
-{
-    uint32_t pid = task_create(init_bootstrap);
-    sched_set_init_pid(pid);
 }

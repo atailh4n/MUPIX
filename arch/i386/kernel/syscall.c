@@ -10,6 +10,7 @@
 #include <arch/vga.h>
 
 #include <kernel/console.h>
+#include <kernel/errno.h>
 #include <kernel/sched.h>
 #include <kernel/syscall.h>
 #include <kernel/task.h>
@@ -59,7 +60,8 @@ void syscall_handler(struct regs *r)
     sched_task_t *current = sched_get_current();
     struct regs *saved_regs = current ? current->user_regs : NULL;
     const int published =
-        current && (r->eax == SYS_FORK || r->eax == SYS_CLONE);
+        current && (r->eax == SYS_FORK || r->eax == SYS_CLONE ||
+                    r->eax == SYS_SIGRETURN);
 
     if (published)
         current->user_regs = r;
@@ -94,17 +96,24 @@ void arch_syscall_clear_console(void)
     vga_clear_screen();
 }
 
-void arch_syscall_reboot(void)
+int arch_power(uint32_t mode)
 {
-    acpi_reboot();
-    /* acpi_reboot() never returns; keep a hard stop if it somehow does. */
-    while (1)
-        asm volatile("hlt");
-}
-
-void arch_syscall_shutdown(void)
-{
-    acpi_shutdown();
+    if (mode == POWER_MODE_RESET)
+    {
+        acpi_reboot();
+        /* acpi_reboot() triple-faults as its last resort: unreachable. */
+        return -ENODEV;
+    }
+    if (mode == POWER_MODE_OFF)
+    {
+        acpi_shutdown();
+        /*
+         * acpi_shutdown() parks once \_S5 was written; returning means the
+         * firmware had no usable S5 path.
+         */
+        return -ENODEV;
+    }
+    return -EINVAL;
 }
 
 int arch_syscall_getchar(void)

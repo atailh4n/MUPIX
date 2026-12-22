@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -40,8 +40,10 @@ struct cpu
     struct gdt_entry gdt[CPU_GDT_ENTRIES];
     struct gdt_ptr gdt_ptr;
 
-    /* Dedicated double-fault / NMI IST1 stack (4 KiB per CPU). */
-    uint8_t ist1_stack[4096] __attribute__((aligned(16)));
+    /* An NMI can interrupt either fatal handler. Never share an IST. */
+    _Alignas(16) uint8_t df_stack[4096];
+    _Alignas(16) uint8_t nmi_stack[4096];
+    _Alignas(16) uint8_t mc_stack[4096];
 
     /* Active 4-level PML4 for this CPU. */
     uint64_t *page_dir;

@@ -3,13 +3,14 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/keymap.h>
+#include <kernel/input.h>
 
 /*
- * Linux evdev keycode -> US-layout console byte.
+ * Linux evdev keycode -> US-layout console byte (minimal kernel fallback).
  *
- * Indexed by KEY_* (input-event-codes.h).  Entries that are modifiers or
- * have no console representation stay 0 and are dropped.  Shift is not
- * tracked: the unshifted character is always produced.
+ * Full selectable keyboard layouts (us, trq, de, ...) live in userspace
+ * (libc/src/keymap.c).  This fallback only serves early boot / emergency
+ * console reads when no userspace input consumer is attached.
  */
 static const uint8_t us_layout[128] = {
     [1] = 0x1b,  /* KEY_ESC */
@@ -38,46 +39,72 @@ static const uint8_t us_layout[128] = {
     [98] = '/',  /* KEY_KPSLASH */
 };
 
-int input_event_to_bytes(uint16_t type, uint16_t code, uint32_t value,
-                         uint8_t out[INPUT_KEY_MAX])
+static const uint8_t us_layout_shift[128] = {
+    [1] = 0x1b,
+    [2] = '!', [3] = '@', [4] = '#', [5] = '$', [6] = '%',
+    [7] = '^', [8] = '&', [9] = '*', [10] = '(', [11] = ')',
+    [12] = '_', [13] = '+',
+    [14] = 0x7f,
+    [15] = '\t',
+    [16] = 'Q', [17] = 'W', [18] = 'E', [19] = 'R', [20] = 'T',
+    [21] = 'Y', [22] = 'U', [23] = 'I', [24] = 'O', [25] = 'P',
+    [26] = '{', [27] = '}',
+    [28] = '\n',
+    [30] = 'A', [31] = 'S', [32] = 'D', [33] = 'F', [34] = 'G',
+    [35] = 'H', [36] = 'J', [37] = 'K', [38] = 'L',
+    [39] = ':', [40] = '"', [41] = '~',
+    [43] = '|',
+    [44] = 'Z', [45] = 'X', [46] = 'C', [47] = 'V', [48] = 'B',
+    [49] = 'N', [50] = 'M',
+    [51] = '<', [52] = '>', [53] = '?',
+    [55] = '*',
+    [57] = ' ',
+    [96] = '\n',
+    [98] = '/',
+};
+
+int input_event_to_bytes_mod(uint16_t type, uint16_t code, uint32_t value,
+                             uint16_t modifiers, uint8_t out[INPUT_KEY_MAX])
 {
-    /* Only a key press produces input; releases (value 0) and repeats
-     * (value 2) are ignored. */
     if (type != INPUT_EV_KEY || value != 1)
         return 0;
 
-    /* Arrow keys are ESC [ A/B/C/D so the shell's line editor can move
-     * the cursor and browse history; each byte is consumed separately. */
     switch (code)
     {
-    case 103: /* KEY_UP */
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'A';
-        return 3;
-    case 108: /* KEY_DOWN */
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'B';
-        return 3;
-    case 106: /* KEY_RIGHT */
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'C';
-        return 3;
-    case 105: /* KEY_LEFT */
-        out[0] = 0x1b;
-        out[1] = '[';
-        out[2] = 'D';
-        return 3;
-    default:
-        break;
+    case 103: out[0] = 0x1b; out[1] = '['; out[2] = 'A'; return 3;
+    case 108: out[0] = 0x1b; out[1] = '['; out[2] = 'B'; return 3;
+    case 106: out[0] = 0x1b; out[1] = '['; out[2] = 'C'; return 3;
+    case 105: out[0] = 0x1b; out[1] = '['; out[2] = 'D'; return 3;
+    default: break;
     }
 
-    if (code < sizeof(us_layout))
+    if (code >= sizeof(us_layout))
+        return 0;
+
+    const int shift = (modifiers & MUPIX_MOD_SHIFT) != 0;
+    const int caps = (modifiers & MUPIX_MOD_CAPS) != 0;
+    const int ctrl = (modifiers & MUPIX_MOD_CTRL) != 0;
+    uint8_t ch = shift ? us_layout_shift[code] : us_layout[code];
+    if (ch == 0)
+        return 0;
+
+    if (caps && ch >= 'a' && ch <= 'z')
+        ch = (uint8_t)(ch - 32);
+    else if (caps && ch >= 'A' && ch <= 'Z')
+        ch = (uint8_t)(ch + 32);
+
+    if (ctrl && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')))
     {
-        out[0] = us_layout[code];
-        return out[0] != 0 ? 1 : 0;
+        uint8_t lower = (ch >= 'A' && ch <= 'Z') ? (uint8_t)(ch + 32) : ch;
+        ch = (uint8_t)(lower - 'a' + 1);
     }
-    return 0;
+
+    out[0] = ch;
+    return 1;
+}
+
+int input_event_to_bytes(uint16_t type, uint16_t code, uint32_t value,
+                         uint8_t out[INPUT_KEY_MAX])
+{
+    return input_event_to_bytes_mod(type, code, value, 0, out);
 }

@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
+#include <kernel/boot.h>
 #include <kernel/task.h>
 #include <kernel/sched.h>
 #include <kernel/kmalloc.h>
@@ -16,6 +17,7 @@
 #include <kernel/fd.h>
 #include <kernel/fs.h>
 #include <kernel/futex.h>
+#include <kernel/errno_map.h>
 #include <kernel/object.h>
 #include <kernel/user_vm.h>
 #include <kernel/vma.h>
@@ -23,12 +25,13 @@
 #include <kernel/shmem.h>
 #include <kernel/aslr.h>
 #include <arch/vga.h>
-#include <stdlib.h>
 #include <kernel/console.h>
 #include <kernel/display.h>
 #include <kernel/panic.h>
 #include <kernel/errno.h>
 #include <kernel/syscall.h>
+#include <kernel/vfs.h>
+#include <cred.h>
 #include <arch/paging.h>
 #include <arch/tls.h>
 
@@ -39,7 +42,7 @@
  * string storage per vector bounded by ARG_BUF/ENV_BUF.  Worst case is
  * ~3.2 KiB, well inside the 16 KiB user stack.
  */
-#define EXEC_MAX_VEC 16
+#define EXEC_MAX_VEC 40
 #define EXEC_MAX_STR 256
 #define EXEC_ARG_BUF 2048
 #define EXEC_ENV_BUF 1024
@@ -111,10 +114,10 @@ struct object_handle_table *task_handle_table(void)
 }
 
 /**
- * task_create - Create a new kernel-mode task
+ * arch_create_task - Create a new kernel-mode task
  * @entry: Function to start execution at
  */
-uint32_t task_create(void (*entry)(void))
+void arch_create_task(uint32_t pid, void (*entry)(void))
 {
     sched_task_t *new_task = (sched_task_t *)kmalloc_fatal(
         sizeof(sched_task_t), "task descriptor");
@@ -122,8 +125,7 @@ uint32_t task_create(void (*entry)(void))
 
     uint8_t *stack_mem = (uint8_t *)kmalloc_fatal(
         TASK_KERNEL_STACK_SIZE, "kernel stack");
-    new_task->pid = sched_alloc_pid();
-    const uint32_t pid = new_task->pid;
+    new_task->pid = pid;
     /* Kernel tasks run as root with no address space of their own. */
     new_task->proc = process_create(new_task->pid);
     if (!new_task->proc)
@@ -145,7 +147,6 @@ uint32_t task_create(void (*entry)(void))
     new_task->entry = entry;
 
     sched_add_task(new_task);
-    return pid;
 }
 
 /*
@@ -345,7 +346,7 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
                                  char *const argv[], int argc,
                                  char *const envp[], int envc,
                                  const char *path, const auxv_image_t *img,
-                                 uint32_t uid, uint32_t gid)
+                                 const cred_t *cred, int secure)
 {
     uint32_t arg_ptrs[EXEC_MAX_VEC];
     uint32_t env_ptrs[EXEC_MAX_VEC];
@@ -400,7 +401,9 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
     random_va = sp;
     memcpy((void *)sp, random, sizeof(random));
 
-    auxv_build(auxv, img, path_va, random_va, uid, gid, 0);
+    auxv_build(auxv, img, path_va, random_va,
+               cred ? cred->uid : 0, cred ? cred->euid : 0,
+               cred ? cred->gid : 0, cred ? cred->egid : 0, secure, 0);
 
     sp &= ~3u;
     block = auxv_bytes + (uint32_t)(envc + 1) * 4 +
@@ -444,10 +447,12 @@ static uintptr_t build_user_stack(uint32_t stack_top, uint32_t stack_base,
  * @path: Program name, used as argv[0] when @argv is empty, and AT_EXECFN
  * @argv/@envp: Kernel copies of the argument and environment vectors
  * @aux: Program header information for the auxiliary vector (may be NULL)
+ * @secure: AT_SECURE (the exec changed the identity through a set-id bit)
  */
 void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
                      const char *path, char *const argv[], int argc,
-                     char *const envp[], int envc, const auxv_image_t *aux)
+                     char *const envp[], int envc, const auxv_image_t *aux,
+                     int secure)
 {
     /*
      * The first user process gets its handle table here; exec calls this
@@ -498,7 +503,7 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
             panic("enter_user_mode: failed to map user stack");
     }
     /*
-     * Kernel callers (init_wrapper) pass no vector: synthesize
+     * Kernel callers (arch_enter_init) pass no vector: synthesize
      * argv = { path, NULL } and envp = { NULL }.  argc/envc are clamped
      * to the array limit; the execve path already validated them.
      */
@@ -519,10 +524,11 @@ void enter_user_mode(void (*entry_point)(void), uintptr_t image_end,
         envc = EXEC_MAX_VEC;
 
     const uint32_t user_stack_top = stack_base + 4 * 4096;
+    cred_t *stack_cred = cred_current_get();
     const uint32_t user_esp = build_user_stack(
         user_stack_top, stack_base, argv, argc, envp, envc, path, aux,
-        (current && current->proc) ? current->proc->uid : 0,
-        (current && current->proc) ? current->proc->gid : 0);
+        stack_cred, secure);
+    cred_put(stack_cred);
     if (!user_esp)
         panic("enter_user_mode: argv/envp/auxv do not fit on the user stack");
 
@@ -671,6 +677,14 @@ int task_clone(struct regs *parent_regs, uint32_t flags, uintptr_t stack,
     }
 
     /*
+     * Signals across clone: the new thread/process inherits the caller's
+     * mask.  Its thread-directed pending set starts empty (memset above);
+     * a forked process also gets a clean process pending set from
+     * process_fork().
+     */
+    child->sig_blocked = parent->sig_blocked;
+
+    /*
      * TLS: always go through arch_clone_tls() so a CLONE_THREAD child that
      * inherits the parent's selector properly increments ldt_tls_refs[].
      */
@@ -792,7 +806,7 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
 
     // Load the ELF binary
     size_t size;
-    void *elf_data = mupixfs_load_file(path, &size);
+    void *elf_data = mupixfs_load_file(path[0] == '/' ? path + 1 : path, &size);
 
     if (!elf_data)
     {
@@ -818,16 +832,67 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         return -ENOEXEC;
     }
 
+    /*
+     * Executable metadata for the credential transition (Auth-A K3/K4):
+     * the VFS inode carries the set-uid/set-gid bits, owner and mount
+     * flags.  The exec permission (X plus MS_NOEXEC) is enforced here too;
+     * a missing VFS inode is the same -ENOENT the loader would give.
+     */
+    uid_t file_uid = 0;
+    gid_t file_gid = 0;
+    uint16_t file_mode = 0;
+    uint32_t mnt_flags = 0;
+    {
+        vfs_inode_t *exec_inode = NULL;
+        int vrc = vfs_lookup(path, &exec_inode);
+
+        if (vrc == VFS_OK)
+        {
+            vrc = vfs_permission(exec_inode, VFS_MAY_EXEC);
+            if (vrc == VFS_OK)
+            {
+                file_uid = exec_inode->security.owner_uid;
+                file_gid = exec_inode->security.owner_gid;
+                file_mode = exec_inode->security.mode;
+                mnt_flags = exec_inode->sb ? exec_inode->sb->mount_sec.flags
+                                          : 0u;
+            }
+            vfs_inode_dereference(exec_inode);
+        }
+        if (vrc != VFS_OK)
+            return errno_from_vfs(vrc);
+    }
+
+    const int exec_secure =
+        (file_mode & (MUPIX_MODE_SETUID | MUPIX_MODE_SETGID)) &&
+        !(mnt_flags & MS_NOSUID);
+
+    /*
+     * Prepare the credential transition now (Auth-A K3), while a failure
+     * can still return cleanly; it is installed only once the new image
+     * has loaded.
+     */
+    cred_t *exec_cred = process_exec_cred_prepare(file_uid, file_gid,
+                                                  file_mode, mnt_flags);
+    if (!exec_cred)
+        return -ENOMEM;
+
     const phys_addr_t old_dir = current->proc->page_dir;
     const phys_addr_t new_dir = paging_create_user_dir();
     if (new_dir == 0)
+    {
+        cred_put(exec_cred);
         return -ENOMEM;
+    }
 
     /*
      * Point of no return for multi-threading: image is validated and the new
      * page directory exists.  Retire sibling threads and clear tid now.
      */
     sched_de_thread(current);
+
+    /* exec: caught dispositions become SIG_DFL, ignored ones stay. */
+    process_exec_signals(current->proc);
 
     if (current->clear_child_tid)
     {
@@ -854,8 +919,12 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
         current->proc->page_dir = old_dir;
         paging_switch(old_dir);
         paging_destroy_dir(new_dir);
+        cred_put(exec_cred);
         return -ENOMEM;
     }
+
+    /* The new image is loaded: install the narrowed credential. */
+    process_exec_cred_commit(current->proc, exec_cred);
 
     /* The old image is unreachable now; release it (0 = kernel dir: no-op). */
     process_release_mappings(current->proc, old_dir);
@@ -878,47 +947,35 @@ int task_execve(const char *path, char *const argv[], char *const envp[])
     arch_exec_reset_tls(current);
 
     enter_user_mode(entry_point, image_end, path, kargv, argc, kenvp, envc,
-                    &aux);
+                    &aux, exec_secure);
 
     return -1;
 }
 
 /*
- * First user process (the riscv64 counterpart is init_task in its main.c).
+ * First user process, already scheduled with the reserved PID.
  * init is a user process: give it a private address space before loading.
  * Its first exec replaces and frees this directory.
  */
-void init_wrapper(void)
+void arch_enter_init(void)
 {
     const phys_addr_t init_dir = paging_create_user_dir();
     if (init_dir == 0)
-    {
-        console_puts("[ERR]: no memory for init address space\n");
-        while (1)
-            task_yield();
-    }
+        panic("no memory for init address space");
     task_get_current()->proc->page_dir = init_dir;
     paging_switch(init_dir);
 
     size_t size;
-    void *elf_data = mupixfs_load_file("init", &size);
+    void *elf_data = mupixfs_load_file(BOOT_INIT_FILE, &size);
     if (!elf_data)
-    {
-        console_puts("[ERR]: init not found in MUPIXFS\n");
-        while (1)
-            task_yield();
-    }
+        panic("init not found in MUPIXFS");
 
     void (*entry_point)(void);
     uintptr_t image_end = 0;
     auxv_image_t aux = {0, 0, 0, 0};
 
     if (elf_load(elf_data, size, &entry_point, &image_end, &aux) < 0)
-    {
-        console_puts("[ERR]: failed to load init ELF\n");
-        while (1)
-            task_yield();
-    }
+        panic("failed to load init ELF");
 
     /*
      * Standard descriptors first, then the display capability (fd 3).
@@ -929,19 +986,16 @@ void init_wrapper(void)
     fd_install_console_std();
     display_install_fd_current();
 
-    enter_user_mode(entry_point, image_end, "init", NULL, 0, NULL, 0, &aux);
-}
+    /*
+     * PID 1 argv comes from the boot command line (plan 0.10-03 B3):
+     * argv[0] is the init path, then every accepted boot token.  envp is
+     * empty, so the boot parameters exist nowhere but in this argv.
+     */
+    int argc = 0;
+    char *const *argv = boot_init_argv(&argc);
 
-/*
- * Boot hook called by kernel_main(): spawn init on this kernel.
- *
- * Record the PID assigned by task_create() so the kill path can protect
- * the first user process from termination.
- */
-void arch_start_init(void)
-{
-    const uint32_t pid = task_create(init_wrapper);
-    sched_set_init_pid(pid);
+    enter_user_mode(entry_point, image_end, BOOT_INIT_PATH, argv, argc, NULL, 0,
+                    &aux, 0);
 }
 
 /*

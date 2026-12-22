@@ -24,14 +24,12 @@
 #include <arch/serial.h>
 #include <arch/smp.h>
 #include <arch/task.h>
+#include <arch/user.h>
 #include <arch/vga.h>
 #include <arch/virtio_gpu.h>
-#include <arch/virtio_net.h>
-#include <kernel/block.h>
 #include <kernel/boot.h>
 #include <kernel/console.h>
 #include <kernel/kmalloc.h>
-#include <kernel/net.h>
 #include <kernel/panic.h>
 #include <kernel/pmm.h>
 #include <kernel/random.h>
@@ -40,6 +38,7 @@
 #include <string.h>
 
 static mb2_parsed_t boot_mb2;
+bool arch_smap_enabled;
 
 static bool cpu_has_nx(void)
 {
@@ -48,16 +47,26 @@ static bool cpu_has_nx(void)
     return (edx & (1u << 20)) != 0;
 }
 
-static bool cpu_has_smep(void)
+static uint32_t cpuid_leaf7_ebx(void)
 {
     uint32_t max_leaf = 0, ebx = 0, ecx = 0, edx = 0;
     __asm__ volatile("cpuid" : "+a"(max_leaf), "=b"(ebx), "=c"(ecx), "=d"(edx));
     if (max_leaf < 7)
-        return false;
+        return 0;
     uint32_t eax = 7;
     ecx = 0;
     __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
-    return (ebx & (1u << 7)) != 0;
+    return ebx;
+}
+
+static bool cpu_has_smep(void)
+{
+    return (cpuid_leaf7_ebx() & (1u << 7)) != 0;
+}
+
+static bool cpu_has_smap(void)
+{
+    return (cpuid_leaf7_ebx() & (1u << 20)) != 0;
 }
 
 __attribute__((no_stack_protector))
@@ -94,7 +103,17 @@ void arch_init(uint64_t magic, uint64_t mb2_info_phys)
     paging_init(&memmap);
     mmio_init();
 
-    kmalloc_init(KMALLOC_DEFAULT_SIZE);
+    /*
+     * Scale the kernel heap with available RAM on 64-bit hosts so 16 KiB
+     * stacks, FAT32 caches and 4 MiB execve buffers have comfortable headroom.
+     */
+    size_t heap_size = KMALLOC_DEFAULT_SIZE;
+    const uint64_t free_bytes = (uint64_t)pmm_free_frames() * PMM_FRAME_SIZE;
+    if (free_bytes >= 256ULL * 1024 * 1024)
+        heap_size = 16u * 1024u * 1024u;
+    else if (free_bytes >= 64ULL * 1024 * 1024)
+        heap_size = 8u * 1024u * 1024u;
+    kmalloc_init(heap_size);
 
     /*
      * Bring up UEFI GOP / VBE framebuffer and console EARLY so real 64-bit
@@ -106,7 +125,25 @@ void arch_init(uint64_t magic, uint64_t mb2_info_phys)
     console_init();
 
     console_puts("[OK] amd64 long mode, 4-level paging, W^X");
-    console_puts(paging_nx_enabled() ? " (NX)\n" : "\n");
+    if (paging_nx_enabled() || cpu_has_smep() || arch_smap_enabled)
+    {
+        int first = 1;
+        console_puts(" (");
+        if (paging_nx_enabled())
+        {
+            console_puts("NX");
+            first = 0;
+        }
+        if (cpu_has_smep())
+        {
+            console_puts(first ? "SMEP" : ", SMEP");
+            first = 0;
+        }
+        if (arch_smap_enabled)
+            console_puts(first ? "SMAP" : ", SMAP");
+        console_puts(")");
+    }
+    console_putc('\n');
 
     acpi_init(&boot_mb2);
     apic_init();
@@ -129,7 +166,6 @@ void arch_init(uint64_t magic, uint64_t mb2_info_phys)
     ata_init();
 
     pci_init();
-    virtio_net_probe();
 
     /* If no Multiboot2 framebuffer existed, try virtio-gpu now that PCI is up. */
     if (!fb_active())
@@ -138,18 +174,14 @@ void arch_init(uint64_t magic, uint64_t mb2_info_phys)
             console_init();
     }
 
-    net_set_tick_source(sched_get_ticks);
-    dns_set_server(NET_IP4(10, 0, 2, 3));
-    virtio_net_init(NET_IP4(10, 0, 2, 15), NET_IP4(255, 255, 255, 0),
-                    NET_IP4(10, 0, 2, 2));
-
     random_init();
 
     boot_info_t info = {
         .memmap = NULL,
-        .disk = block_first(),
         .initrd = NULL,
         .initrd_size = 0,
+        .cmdline = boot_mb2.has_cmdline ? boot_mb2.cmdline : NULL,
+        .cmdline_len = boot_mb2.has_cmdline ? boot_mb2.cmdline_len : 0,
         .timer_running = true,
     };
 
@@ -207,7 +239,14 @@ void arch_fpu_init(void)
     uint64_t cr4 = fpu_read_cr4() | CR4_OSFXSR | CR4_OSXMMEXCPT;
     if (cpu_has_smep())
         cr4 |= CR4_SMEP;
+    if (cpu_has_smap())
+    {
+        cr4 |= CR4_SMAP;
+        arch_smap_enabled = true;
+    }
     fpu_write_cr4(cr4);
+    if (arch_smap_enabled)
+        __asm__ volatile(".byte 0x0f, 0x01, 0xca" ::: "memory", "cc"); /* clac */
 
     fpu_init_live();
 }

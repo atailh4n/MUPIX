@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -19,6 +19,7 @@
 struct regs;
 struct object_header;
 struct vma;
+struct ipc_wait;
 
 /**
  * Scheduler Subsystem - Round Robin Task Scheduling
@@ -31,7 +32,8 @@ typedef enum
     TASK_RUNNING,
     TASK_READY,
     TASK_BLOCKED,
-    TASK_ZOMBIE
+    TASK_ZOMBIE,
+    TASK_STOPPED /* appended: the first four values are the query state ABI */
 } task_state_t;
 
 /* Per-process handle table lives in object.h; the scheduler only owns the
@@ -132,7 +134,7 @@ static inline void fpu_state_reset(fpu_state_t *s)
  */
 typedef struct sched_task
 {
-    uint32_t pid;              /* tid: unique per thread */
+    uint32_t pid;              /* unique TID, or 0 for a CPU-local idle context */
     task_state_t state;
     uint8_t priority;
     uint8_t time_slice;
@@ -183,6 +185,14 @@ typedef struct sched_task
      * reference was already dropped by a forced retirement.
      */
     uint8_t exit_requested;
+
+    /*
+     * Signal state of this THREAD (plan 00 §3.1): the mask and the
+     * thread-directed pending set.  The shared dispositions and the
+     * process-directed pending set live in process_t.
+     */
+    sigset_t sig_blocked;
+    sigset_t sig_pending;
 
     uint32_t wake_tick;
 
@@ -257,6 +267,18 @@ typedef struct sched_task
     int *ipc_cap_out;
     int ipc_cap_handle;
     uint8_t ipc_call;              /* staged message is a call awaiting reply */
+
+    /* IPC v2 per-thread active wait record and single-use reply token. */
+    struct ipc_wait *ipc_wait_active;
+    uint64_t ipc_reply_token;
+    uint8_t ipc_cancel_pending;
+
+    /*
+     * Immutable sender credential snapshot of the message this thread last
+     * received (Auth-A A9).  SYS_IPC_PEER_CRED copies it out; the next
+     * receive, a reply or thread exit drops it.
+     */
+    struct cred *ipc_peer_cred;
 } sched_task_t;
 
 /**
@@ -300,48 +322,10 @@ void sched_tick(int from_user);
 sched_task_t *sched_get_current(void);
 
 /*
- * Simplified POSIX setuid/setgid rules (there is no real/effective split
- * yet, so only the effective id exists).  There is no capability model,
- * so BOTH operations are gated on the effective uid being 0, exactly like
- * POSIX gating setgid on euid 0 (CAP_SETGID) rather than on the current
- * gid:
- *
- *   - a task whose uid is 0 (root) may set any uid or gid;
- *   - any other task may only re-set its own current value (a no-op),
- *     which also means a task that dropped from 0 can never regain 0;
- *   - anything else is refused.
- *
- * Because the gate is the uid, a task dropping privileges must call
- * setgid() FIRST and setuid() last; after setuid() every setgid() except
- * the no-op is refused (a task must not be able to widen its gid after
- * losing root).
- *
- * Returns 0 on success and -1 on refusal.  The syscall layer and the
- * host tests use these same helpers, so the rule lives in one place.
+ * Identity changes are not scheduler operations any more: the rule lives
+ * in security_check_setuid_family() (libc/src/security.c) and the change is
+ * a copy-on-write cred_commit() on the process (Auth-A A8).
  */
-static inline int sched_task_setuid(sched_task_t *task, uint32_t uid)
-{
-    if (!task || !task->proc)
-        return -1;
-    if (task->proc->uid == 0)
-    {
-        task->proc->uid = uid;
-        return 0;
-    }
-    return (uid == task->proc->uid) ? 0 : -1;
-}
-
-static inline int sched_task_setgid(sched_task_t *task, uint32_t gid)
-{
-    if (!task || !task->proc)
-        return -1;
-    if (task->proc->uid == 0)
-    {
-        task->proc->gid = gid;
-        return 0;
-    }
-    return (gid == task->proc->gid) ? 0 : -1;
-}
 
 /**
  * sched_exit - Terminate the current task
@@ -371,18 +355,25 @@ void sched_exit_group(int status);
  */
 void sched_de_thread(sched_task_t *cur);
 
-/**
- * sched_alloc_pid - Allocate a new unique PID
- * @return: Next available PID
- */
+/* Reserved for CPU-local idle contexts and the first userspace process. */
+#define SCHED_IDLE_PID 0u
+#define SCHED_INIT_PID 1u
+#define SCHED_FIRST_DYNAMIC_PID 2u
+
+#define WAIT_WNOHANG 1
+/* POSIX options; the full job-control semantics are 04's (S3 wires them). */
+#define WAIT_WUNTRACED 2
+#define WAIT_WCONTINUED 4
+
 int sched_wait_child(int *status);
+int sched_wait_child_opts(int target_pid, int *status, int options);
 void sched_sleep(uint32_t ticks);
 uint64_t sched_get_ticks(void);
+/* Shared PID/TID allocator. Never returns a reserved identity. */
 uint32_t sched_alloc_pid(void);
-void sched_dump(void);
 
 /*
- * Process introspection and signaling primitives (syscalls 83/84).
+ * Process introspection and signaling primitives.
  *
  * These are the kernel half of the process server (user/procsrv): the
  * server owns the policy, the kernel owns the task list and the
@@ -390,66 +381,86 @@ void sched_dump(void);
  */
 
 /*
- * One row of the proc_list snapshot: one THREAD, like ps.
+ * sched_find_process - Pin the process whose thread-group id is @pid
  *
- *   pid    thread-group id of the thread's process (the "process id")
- *   tid    the thread's own id (== pid for the leader)
- *   uid    effective uid owning the process
- *   state  task_state_t as a number (0 RUNNING, 1 READY, 2 BLOCKED,
- *          3 ZOMBIE; see the enum above)
- *   comm   executable basename, shared by every thread of the process,
- *          NUL-terminated
- *
- * The layout is ABI: libc/include/proc_ipc.h mirrors it for userland (the
- * process-server test compares rows from both sides).  It is 32 bytes on
- * both architectures.
+ * Only the process identity (the leader tid) can be named: a non-leader
+ * thread id is -EINVAL and an unknown or already exited process -ESRCH.
+ * On success @*out holds a reference the caller drops with
+ * process_dereference().
  */
-typedef struct mupix_proc_info
-{
-    int pid;
-    int tid;
-    uint32_t uid;
-    uint32_t state;
-    char comm[PROCESS_COMM_LEN];
-} mupix_proc_info_t;
-
-/* Largest snapshot a proc_list call can return (the server's page holds
- * exactly this many entries). */
-#define PROC_LIST_MAX 128
+int sched_find_process(uint32_t pid, process_t **out);
 
 /*
- * sched_snapshot_procs - Copy up to @max thread rows into @out
+ * sched_visit_tasks - Walk the global task list under the scheduler lock
  *
- * Runs under the scheduler lock, so the snapshot is consistent: no task
- * can be added, reaped or change state while it is taken.  Returns the
- * number of rows written (the task list length capped at @max).
+ * @fn runs once per task with the scheduler lock held; it must not block,
+ * but it may take the process's own locks (cred_lock, mm_lock, fd_lock)
+ * in the established order sched_state_lock -> process lock.  Used by the
+ * information-class syscall to build a consistent PROC_BASIC /
+ * THREAD_BASIC snapshot.
  */
-int sched_snapshot_procs(mupix_proc_info_t *out, int max);
+typedef int (*sched_task_visit_fn)(void *ctx, process_t *proc,
+                                   sched_task_t *task);
+void sched_visit_tasks(sched_task_visit_fn fn, void *ctx);
 
 /*
  * sched_kill_process - Signal process @pid (syscall 83's primitive)
  *
- * sig 0 checks existence and permission only.  sig 9/15 terminate the
- * whole process: every thread is asked to exit (exit_requested) and woken,
- * and the process's waitable status becomes 128+sig.  Other signals are
- * -EINVAL.
+ * sig 0 checks existence and permission only.  A signal is queued on the
+ * target process and its disposition decides what happens now:
  *
- * Permission: the caller's uid must equal the target process's uid, or the
- * caller must be root.  PID 1 and the first user process (init) are always
- * -EPERM, and pid <= 0 (the POSIX process-group forms, which do not exist
- * here) is -ESRCH.
+ *   - SIGKILL always terminates, even a stopped process;
+ *   - SIGSTOP always stops the thread group;
+ *   - SIGCONT always continues it;
+ *   - SIG_DFL applies the default table (terminate/ignore/stop/continue);
+ *   - SIG_IGN discards it;
+ *   - a handler (or a signal every thread blocks) leaves it pending for
+ *     S2's delivery path.
+ *
+ * Termination keeps the legacy waitable status 128+sig (whose low seven
+ * bits are the signal).  Stop/continue events are reported by wait as
+ * (sig << 8) | 0x7f and 0xffff.
+ *
+ * pid > 0 names a process or any of its threads; pid == -1 every process;
+ * pid < -1 the process group -pid.  pid == 0 (the caller's process group)
+ * stays -ESRCH until 04 adds the session/process-group syscalls.
+ *
+ * Permission: the caller's uid must equal the target process's uid, or
+ * the caller must be root.  PID 1 (init) and its threads always return
+ * -EPERM.  Group forms silently skip targets the caller cannot signal.
  */
 int sched_kill_process(int pid, int sig);
 
 /*
- * init_pid - PID of the first user process (init).
+ * Process groups (S3, syscalls 113/114).
  *
- * arch_start_init() records it (sched_set_init_pid) when it spawns init,
- * so later code can tell init apart from the shell and the short-lived
- * children every command forks.  Returns 0 before init exists.
+ * sched_setpgid follows the POSIX shape with the session rules of 04
+ * still absent:
+ *
+ *   - pid 0 names the caller, pgid 0 means the target's own pid;
+ *   - the caller may change its own group or a direct child's group;
+ *   - pgid < 0 is -EINVAL, a negative or unknown pid -ESRCH;
+ *   - an unknown destination group is -EPERM ("not in the caller's
+ *     session"); with one implicit session, an existing group is in it.
+ *
+ * There is no exec tracking yet, so the "child already exec'd" check
+ * (-EACCES) is not applied.  sched_getpgid resolves pid 0 to the caller
+ * and returns the target's group or -ESRCH.
  */
-uint32_t init_pid(void);
-void sched_set_init_pid(uint32_t pid);
+int sched_setpgid(int pid, int pgid);
+int sched_getpgid(int pid);
+
+/*
+ * Signal syscall helpers (S2, kernel/syscall/signal.c).
+ *
+ * sched_sigaction reads/installs a disposition for the current process;
+ * SIGKILL/SIGSTOP are refused with -EINVAL.  sched_signal_force queues
+ * @sig on the current process and unblocks it (a corrupt sigreturn frame
+ * must kill, not loop).  Both take sched_state_lock themselves.
+ */
+int sched_sigaction(int sig, const struct k_sigaction *newact,
+                    struct k_sigaction *oldact);
+void sched_signal_force(int sig);
 
 /*
  * Wait-queue / blocking primitives.
@@ -480,6 +491,25 @@ int sched_block_on(wait_queue_t *wq);
  * never be woken twice.  The caller still calls sched_block_finish().
  */
 void sched_block_timeout(wait_queue_t *wq, uint32_t ticks);
+
+/*
+ * IPC v2 blocking & cancellation hooks (kernel/ipc/ipc.c).
+ *
+ * sched_ipc_block_prepare() atomically checks exit_requested and
+ * ipc_cancel_pending, records @wait as cur->ipc_wait_active, queues cur on
+ * @wq and optionally arms a relative tick timeout.  Returns 0 when armed, or
+ * -EINTR / -ECANCELED if already interrupted before sleeping.
+ *
+ * sched_ipc_block_clear() clears cur->ipc_wait_active / ipc_cancel_pending
+ * once the caller has unwound its stack-allocated wait record.
+ *
+ * sched_ipc_cancel() cancels an active IPC v2 wait on @target_tid (same
+ * process or root), waking a blocked waiter with -ECANCELED.
+ */
+int sched_ipc_block_prepare(wait_queue_t *wq, struct ipc_wait *wait,
+                            int has_timeout, uint32_t ticks);
+void sched_ipc_block_clear(void);
+int sched_ipc_cancel(uint32_t target_tid);
 
 /*
  * sched_wq_wake_matching - Wake up to @max tasks matching @key and @bitset

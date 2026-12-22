@@ -38,6 +38,9 @@ _start:
     movq    %rax, __stack_chk_guard(%rip)
 .Lguard_ok:
 
+    movq    %r14, %rdi
+    call    __libc_init
+
     movq    %r12, %rdi
     movq    %r13, %rsi
     movq    %r14, %rdx

@@ -32,29 +32,9 @@ int errno_from_vfs(int vfs_status)
     case VFS_ERR_NOT_EMPTY:   return -ENOTEMPTY;
     case VFS_ERR_NO_SPACE:    return -ENOSPC;
     case VFS_ERR_ACCESS:      return -EACCES;
+    case VFS_ERR_EXDEV:       return -EXDEV;
+    case VFS_ERR_PERM:        return -EPERM;
     default:                  return -EINVAL;
-    }
-}
-
-int errno_from_fat32(int fat32_status)
-{
-    switch (fat32_status)
-    {
-    case FAT32_OK:              return 0;
-    case FAT32_ERR_INVALID:     return -EINVAL;
-    case FAT32_ERR_NOT_FAT32:   return -EIO;
-    case FAT32_ERR_IO:          return -EIO;
-    case FAT32_ERR_NOT_FOUND:   return -ENOENT;
-    case FAT32_ERR_NOT_DIR:     return -ENOTDIR;
-    case FAT32_ERR_IS_DIR:      return -EISDIR;
-    case FAT32_ERR_CORRUPT:     return -EIO;
-    case FAT32_ERR_CLUSTER:     return -EIO;
-    case FAT32_ERR_TOO_DEEP:    return -ELOOP;
-    case FAT32_ERR_NAME:        return -ENAMETOOLONG;
-    case FAT32_ERR_NO_MEMORY:   return -ENOMEM;
-    case FAT32_ERR_NO_SPACE:    return -ENOSPC;
-    case FAT32_ERR_EXISTS:      return -EEXIST;
-    default:                    return -EINVAL;
     }
 }
 

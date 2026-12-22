@@ -4,6 +4,7 @@
  */
 #include <arch/lapic.h>
 #include <arch/acpi.h>
+#include <arch/apic.h>
 #include <arch/io.h>
 #include <arch/mmio.h>
 #include <arch/spinlock.h>
@@ -42,6 +43,9 @@
 
 #define LAPIC_SVR_ENABLE   (1u << 8)
 #define LAPIC_LVT_MASK     (1u << 16)
+#define LAPIC_LVT_NMI      (4u << 8)
+#define LAPIC_LVT_LOW      (1u << 13)
+#define LAPIC_LVT_LEVEL    (1u << 15)
 #define LAPIC_LVT_PERIODIC (1u << 17)
 
 #define LAPIC_TIMER_DIV16  0x3u
@@ -96,6 +100,29 @@ static void lapic_configure(void)
     lapic_write(LAPIC_SVR, LAPIC_SVR_ENABLE | LAPIC_SPURIOUS_VECTOR);
 }
 
+/* The IDT and all three ISTs must be active on this CPU first. */
+void lapic_enable_nmis(void)
+{
+    const struct madt_info *info = apic_madt_info();
+    const uint32_t id = lapic_id();
+    if (!info)
+        return;
+    for (uint32_t i = 0; i < info->cpu_stored; i++)
+    {
+        if (info->cpu_apic_ids[i] != id)
+            continue;
+        for (unsigned pin = 0; pin < 2; pin++)
+        {
+            const struct madt_lint *lint = &info->cpu_lint[i][pin];
+            if (lint->nmi)
+                lapic_write(pin ? LAPIC_LVT_LINT1 : LAPIC_LVT_LINT0,
+                            LAPIC_LVT_NMI | (lint->active_low ? LAPIC_LVT_LOW : 0) |
+                            (lint->level ? LAPIC_LVT_LEVEL : 0));
+        }
+        break;
+    }
+}
+
 int lapic_init(uint64_t madt_base)
 {
     uint64_t base = rdmsr64(IA32_APIC_BASE_MSR);
@@ -141,6 +168,7 @@ int lapic_init_ap(void)
     wrmsr64(IA32_APIC_BASE_MSR, base);
 
     lapic_configure();
+    lapic_enable_nmis();
     return 0;
 }
 
@@ -238,60 +266,73 @@ int lapic_timer_calibrate(void)
     lapic_write(LAPIC_TIMER_DIV, LAPIC_TIMER_DIV16);
 
     const struct acpi_info *info = acpi_get_info();
-    uint64_t elapsed_pm = 0;
+    uint32_t measured = 0;
+    bool calibrated = false;
 
     if (info->pm_timer_supported)
     {
+        /*
+         * Measure LAPIC ticks over an exact 10 ms ACPI PM Timer window
+         * (35,795 ticks at 3.579545 MHz) using 0xFFFFFFFF countdown so even
+         * fast real-hardware LAPIC clocks never saturate early.
+         */
         const uint32_t mask = info->pm_timer_32bit ? 0xFFFFFFFFu : 0xFFFFFFu;
+        const uint32_t target_pm = PM_TIMER_HZ / LAPIC_TIMER_HZ;
         const uint32_t start = acpi_pm_timer_read();
 
-        lapic_write(LAPIC_TIMER_INIT, LAPIC_CALIB_COUNT);
+        lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFFu);
         for (uint32_t guard = 0; guard < 100000000u; guard++)
         {
-            if (lapic_read(LAPIC_TIMER_CUR) == 0)
+            if (((acpi_pm_timer_read() - start) & mask) >= target_pm)
+            {
+                calibrated = true;
                 break;
+            }
         }
-        elapsed_pm = (acpi_pm_timer_read() - start) & mask;
+        const uint32_t cur = lapic_read(LAPIC_TIMER_CUR);
+        lapic_write(LAPIC_TIMER_INIT, 0);
+        if (calibrated)
+            measured = 0xFFFFFFFFu - cur;
     }
-    else
+
+    if (!calibrated)
     {
-        const uint16_t pit = (uint16_t)(1193180u / 100u);
+        /*
+         * PIT Channel 2 Mode 0 one-shot (10 ms): port 0x61 bit 5 (OUT2)
+         * latches high on expiry, avoiding both Channel 0 interference and
+         * the missed-zero polling bug of raw counter reads.
+         */
+        const uint16_t pit = (uint16_t)(1193180u / LAPIC_TIMER_HZ);
+        const uint8_t saved_p61 = inb(0x61);
 
-        outb(0x43, 0x30);
-        outb(0x40, (uint8_t)(pit & 0xFFu));
-        outb(0x40, (uint8_t)((pit >> 8) & 0xFFu));
+        outb(0x61, (uint8_t)((saved_p61 & ~0x02u) | 0x01u)); /* gate on, speaker off */
+        outb(0x43, 0xB0);                                    /* ch2, lobyte/hibyte, mode 0 */
+        outb(0x42, (uint8_t)(pit & 0xFFu));
+        outb(0x42, (uint8_t)((pit >> 8) & 0xFFu));
 
-        lapic_write(LAPIC_TIMER_INIT, LAPIC_CALIB_COUNT);
+        /* Reset gate low -> high to guarantee a clean countdown start. */
+        outb(0x61, (uint8_t)(saved_p61 & ~0x03u));
+        outb(0x61, (uint8_t)((saved_p61 & ~0x02u) | 0x01u));
+
+        lapic_write(LAPIC_TIMER_INIT, 0xFFFFFFFFu);
         for (uint32_t guard = 0; guard < 10000000u; guard++)
         {
-            outb(0x43, 0x00);
-            const uint8_t lo = inb(0x40);
-            const uint8_t hi = inb(0x40);
-            if ((uint16_t)(lo | ((uint16_t)hi << 8)) == 0)
+            if (inb(0x61) & 0x20u)
                 break;
         }
+        const uint32_t cur = lapic_read(LAPIC_TIMER_CUR);
+        lapic_write(LAPIC_TIMER_INIT, 0);
+        outb(0x61, saved_p61);
 
-        lapic_timer_count = LAPIC_CALIB_COUNT - lapic_read(LAPIC_TIMER_CUR);
-
-        outb(0x43, 0x36);
-        outb(0x40, (uint8_t)(pit & 0xFFu));
-        outb(0x40, (uint8_t)((pit >> 8) & 0xFFu));
-
-        irq_restore(flags);
-        return lapic_timer_count ? 0 : -1;
+        measured = 0xFFFFFFFFu - cur;
     }
 
     irq_restore(flags);
 
-    if (elapsed_pm == 0)
+    if (measured == 0)
         return -1;
 
-    const uint64_t num = (uint64_t)LAPIC_CALIB_COUNT * (PM_TIMER_HZ / LAPIC_TIMER_HZ);
-    const uint64_t count = (num + elapsed_pm / 2) / elapsed_pm;
-    if (count == 0 || count > 0xFFFFFFFFULL)
-        return -1;
-
-    lapic_timer_count = (uint32_t)count;
+    lapic_timer_count = measured;
 
     console_puts("[OK] lapic timer: ");
     console_put_hex(lapic_timer_count);

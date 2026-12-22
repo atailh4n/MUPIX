@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -6,6 +6,8 @@
 #define ARCH_SPINLOCK_H
 
 #include <stdint.h>
+
+#include <kernel/lockdep.h>
 
 /**
  * Spinlocks (riscv64)
@@ -40,18 +42,23 @@ static inline void spin_lock(spinlock_t *lock)
         while (__atomic_load_n(&lock->locked, __ATOMIC_RELAXED))
             cpu_relax();
     }
+    lockdep_acquire(lock);
 }
 
 /** spin_unlock - Release @lock. */
 static inline void spin_unlock(spinlock_t *lock)
 {
+    lockdep_release(lock);
     __atomic_store_n(&lock->locked, 0, __ATOMIC_RELEASE);
 }
 
 /** spin_trylock - Acquire @lock only if it is free.  Returns 1 on success. */
 static inline int spin_trylock(spinlock_t *lock)
 {
-    return __atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE) == 0;
+    const int got = __atomic_exchange_n(&lock->locked, 1, __ATOMIC_ACQUIRE) == 0;
+    if (got)
+        lockdep_acquire(lock);
+    return got;
 }
 
 /* sstatus.SIE */

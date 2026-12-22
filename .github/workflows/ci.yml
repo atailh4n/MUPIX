@@ -8,9 +8,13 @@ on:
 
 jobs:
   build:
-    name: Build and Test
+    name: Build and Test (${{ matrix.arch }})
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [i386, amd64, riscv64]
 
     steps:
       - name: Checkout repository
@@ -24,9 +28,13 @@ jobs:
             lld \
             nasm \
             qemu-system-x86 \
-            xorriso \
+            qemu-system-misc \
+            qemu-system-riscv \
+            ovmf \
             grub-common \
             grub-pc-bin \
+            grub-efi-amd64-bin \
+            xorriso \
             make
 
       - name: Verify toolchain versions
@@ -34,61 +42,51 @@ jobs:
           clang --version
           ld.lld --version
           nasm --version
-          qemu-system-i386 --version
+          qemu-system-x86_64 --version
 
-      - name: Clean build
-        run: make clean
-
-      - name: Build kernel and userspace
-        run: make ARCH=i386
-
-      - name: Verify kernel binary
+      - name: Clean build and host tests
         run: |
-          file build/i386/kernel.bin
-          readelf -h build/i386/kernel.bin
+          make clean
+          make ARCH=${{ matrix.arch }} test
 
-      - name: Verify userspace binaries
+      - name: Verify build outputs
         run: |
-          file build/i386/user/init/init
-          file build/i386/user/shell/shell
-          readelf -h build/i386/user/init/init
-          readelf -h build/i386/user/shell/shell
+          file build/${{ matrix.arch }}/kernel.bin
+          find build/${{ matrix.arch }} -name mupixfs.img -print -exec file {} \;
 
-      - name: Verify initrd image
-        run: |
-          file build/i386/mupixfs.img
-          hexdump -C build/i386/mupixfs.img | head -20
+      - name: Boot smoke test
+        run: make ARCH=${{ matrix.arch }} test-boot
 
-      - name: Run host unit tests
-        run: make test-host
+      - name: Modular profiles
+        if: matrix.arch == 'i386'
+        run: make ARCH=i386 test-profiles
 
       - name: Build bootable ISO
-        run: make iso
+        if: matrix.arch == 'i386'
+        run: make ARCH=i386 iso
         continue-on-error: true
 
-      - name: QEMU boot smoke test
+  gates:
+    name: Security Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auth-A gates (no stubs, no uid-0 authority, ABI doc sync)
         run: |
-          timeout 30 qemu-system-i386 \
-            -kernel build/i386/kernel.bin \
-            -initrd build/i386/mupixfs.img \
-            -serial stdio \
-            -display none \
-            -no-reboot \
-            -device isa-debug-exit,iobase=0xf4,iosize=0x04 || \
-          EXIT_CODE=$?
-          if [ $EXIT_CODE -eq 124 ]; then
-            echo "QEMU test timed out (expected for interactive OS)"
-            exit 0
-          elif [ $EXIT_CODE -eq 31 ]; then
-            echo "QEMU exited via isa-debug-exit (success)"
-            exit 0
-          elif [ $EXIT_CODE -eq 0 ]; then
-            echo "QEMU exited cleanly"
-            exit 0
-          else
-            echo "QEMU failed with exit code $EXIT_CODE"
-            exit $EXIT_CODE
-          fi
+          scripts/no-stubs.sh
+          scripts/no-uid0.sh
+          scripts/abi-doc-sync.sh
+
+      - name: FAT32 test disk images
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dosfstools mtools fdisk
+          make diskimages
+          sfdisk -l build/diskimages/good-mbr.img
 
   lint:
     name: Static Analysis
@@ -131,9 +129,9 @@ jobs:
 
       - name: Check C source formatting
         run: |
-          find kernel arch/i386 libc/user -name '*.c' -o -name '*.h' | \
+          find kernel libc user drivers libs -name '*.c' -o -name '*.h' | \
           xargs clang-format --dry-run --Werror --style=file 2>&1 | head -50 || true
 
       - name: Check assembly formatting
         run: |
-          find arch/i386 -name '*.asm' | xargs ./scripts/check_asm_format.sh 2>&1 || true
+          find arch -name '*.S' | xargs ./scripts/check_asm_format.sh 2>&1 || true

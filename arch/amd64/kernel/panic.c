@@ -5,9 +5,37 @@
 #include <kernel/panic.h>
 #include <kernel/fb_console.h>
 #include <arch/memlayout.h>
+#include <arch/serial.h>
 #include <arch/vga.h>
 
 #define VGA_PHYS 0xB8000ULL
+
+/* The ordinary console can hold locks and use per-CPU state. These
+ * helpers use only the bounded, polling COM1 path, even during SWAPGS. */
+static void emergency_puts(const char *s)
+{
+    while (*s)
+        serial_write_char(*s++);
+}
+
+static void emergency_hex(uint64_t value)
+{
+    for (int shift = 60; shift >= 0; shift -= 4)
+        serial_write_char("0123456789abcdef"[(value >> shift) & 15]);
+}
+
+__attribute__((noreturn, no_stack_protector))
+void amd64_fatal_ist(uint64_t vector, uint64_t rip, uint64_t rsp)
+{
+    emergency_puts(vector == 8 ? "\n[PANIC] #DF" : "\n[PANIC] #MC");
+    emergency_puts(" rip=0x");
+    emergency_hex(rip);
+    emergency_puts(" rsp=0x");
+    emergency_hex(rsp);
+    emergency_puts("\n");
+    for (;;)
+        __asm__ volatile("cli; hlt");
+}
 
 void arch_panic_prepare(void)
 {

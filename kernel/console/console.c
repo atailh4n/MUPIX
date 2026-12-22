@@ -3,36 +3,28 @@
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
 #include <kernel/console.h>
-#include <kernel/config.h>
+#include <kernel/klog.h>
 #include <arch/console.h>
 #include <arch/spinlock.h>
-
-#if CONFIG_KMSG
-#include <kernel/kmsg.h>
-#endif
 
 void console_init(void)
 {
     arch_console_init();
     console_object_init();
-#if CONFIG_KMSG
-    kmsg_init();
-#endif
+    klog_init();
 }
 
 /*
  * The backend is shared by every CPU.  irqsave also makes this safe
  * against an interrupt handler that prints on the same CPU.  Lock order:
- * console_lock -> kmsg_lock (kmsg_emit_char below).
+ * console_lock -> klog_lock (kmsg_emit_char below).
  */
 static spinlock_t console_lock;
 
 /* Caller holds console_lock. */
 static void console_putc_unlocked(char c)
 {
-#if CONFIG_KMSG
     kmsg_emit_char(c, 0x0F);
-#endif
     arch_console_putc(c);
 }
 
@@ -55,6 +47,14 @@ void console_puts(const char *s)
     spin_unlock_irqrestore(&console_lock, flags);
 }
 
+/*
+ * Userspace-origin output: hardware only, never the kernel ring.
+ *
+ * This is the write(2) path of the console object.  Feeding it to kmsg would
+ * make every log reader re-log what it prints (dmesg -> console -> ring ->
+ * dmesg ...).  Userspace records belong to logd's protocol, not the kernel
+ * ring; the kernel ring carries kernel-origin lines only.
+ */
 void console_write(const char *buf, size_t len)
 {
     uint32_t flags;
@@ -63,7 +63,7 @@ void console_write(const char *buf, size_t len)
         return;
     spin_lock_irqsave(&console_lock, &flags);
     for (size_t i = 0; i < len; i++)
-        console_putc_unlocked(buf[i]);
+        arch_console_putc(buf[i]);
     spin_unlock_irqrestore(&console_lock, flags);
 }
 

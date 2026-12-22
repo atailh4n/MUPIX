@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -132,14 +132,15 @@ static inline uintptr_t auxv_phdr(uintptr_t phoff, uintptr_t phdr_seg_off,
  * @img:     program header information from the ELF loader
  * @path_va: address of the executed path string on the new stack
  * @random:  address of AUXV_RANDOM_BYTES of random bytes on the new stack
- * @uid/@gid: effective credentials of the task
+ * @uid/@euid/@gid/@egid: the four identity values of the process after
+ *           the exec transition (Linux puts them in AT_UID..AT_EGID)
+ * @secure:  non-zero when the exec changed the identity (set-uid/set-gid),
+ *           i.e. AT_SECURE: a runtime must not trust the environment
  * @hwcap:   AT_HWCAP value (0 on both current ports)
- *
- * AT_SECURE is always 0: there are no setuid images yet, so every exec
- * starts with the caller's credentials unchanged.
  */
 void auxv_build(auxv_pair_t pairs[AUXV_PAIRS], const auxv_image_t *img,
                 uintptr_t path_va, uintptr_t random, uint32_t uid,
-                uint32_t gid, uintptr_t hwcap);
+                uint32_t euid, uint32_t gid, uint32_t egid, int secure,
+                uintptr_t hwcap);
 
 #endif /* KERNEL_AUXV_H */

@@ -7,8 +7,9 @@ buildable and reviewable.
 
 - Read [AGENTS.md](AGENTS.md) - it is the short map of the tree, the build and
   the conventions.
-- Check that both architectures still build: `make ARCH=i386` and
-  `make ARCH=riscv64`, and run `make test-host`. All host suites must pass.
+- Check that all three architectures still build: `make ARCH=i386`,
+  `make ARCH=amd64` and `make ARCH=riscv64`, and run `make test-host`.
+  All host suites must pass.
 - Keep the tree green: one logical change per commit, each commit building and
   booting.
 
@@ -32,7 +33,8 @@ specific disk image or initrd, say so.
 - **Subject line**: imperative mood, lowercase after the prefix, no trailing
   period, ~72 characters: `fs: reject a path longer than VFS_PATH_MAX`.
   Use a `subsystem:` prefix (`kernel:`, `mm:`, `fs:`, `ipc:`, `net:`,
-  `i386:`, `riscv64:`, `user:`, `libc:`, `build:`, `docs:`, `tests:`).
+  `i386:`, `amd64:`, `riscv64:`, `user:`, `libc:`, `libs:`, `drivers:`,
+  `build:`, `docs:`, `tests:`).
 - **Body**: explain *why*, not what the diff already shows. Mention the
   verification you ran, and any known limitation the commit introduces.
 - **No generated files.** `build/`, binaries, ISOs and logs are ignored - do
@@ -70,7 +72,7 @@ MUPIX follows the Linux-style mail workflow: people are found through the
 1. Make a clean commit (see the guidelines above) and check it locally:
 
    ```bash
-   make ARCH=i386 && make ARCH=riscv64 && make test-host
+   make ARCH=i386 && make ARCH=amd64 && make ARCH=riscv64 && make test-host
    ```
 
 2. Export it as a patch and run the style check:

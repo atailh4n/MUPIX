@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only */
+// SPDX-License-Identifier: GPL-2.0-only
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
@@ -25,14 +25,14 @@ struct mupixfs_entry
     uint32_t size;
 } __attribute__((packed));
 
-void mupixfs_init(void *mmap_addr);
+void mupixfs_init(void *mmap_addr, size_t mapped_size);
 void *mupixfs_load_file(const char *name, size_t *size);
 
 /*
- * Boot VFS self-test (kernel/fs/boot_selftest.c).  @disk_mounted is
- * non-zero when the FAT32 boot disk is mounted at /disk.  Missing initrd
- * data files are skipped, not treated as failures.
+ * Boot VFS self-test (kernel/fs/boot_selftest.c).  Checks the initrd
+ * mounted at "/".  Missing optional initrd data files are skipped, not
+ * treated as failures.  External disks are mounted by userspace (fssrv).
  */
-void vfs_boot_self_test(int disk_mounted);
+void vfs_boot_self_test(void);
 
 #endif
