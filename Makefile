@@ -65,7 +65,9 @@ endif
 CC      = clang
 AS      = nasm
 LD      = ld.lld
-AR      = llvm-ar
+# Archiver: llvm-ar matches the LLVM toolchain, but a plain ar produces the
+# same archive container and is the only one installed in some CI images.
+AR      := $(shell command -v llvm-ar 2>/dev/null || command -v ar)
 HOSTCC  = clang
 
 # Optional alternate C compiler for userland programs only (e.g. TinyCC on i386).
