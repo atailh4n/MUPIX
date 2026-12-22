@@ -2,6 +2,7 @@
 /*
  * Copyright (C) 2026 Ata İlhan Köktürk and MUPIX Contributors
  */
+#include <kernel/fb.h>
 #include <kernel/pci.h>
 
 #include <kernel/console.h>
@@ -275,17 +276,39 @@ static int assign_bar(uint32_t bus, uint32_t slot, uint32_t func,
 
     value = is_io ? ((uint32_t)addr & ~0x3u) | (orig & 0x3u)
                   : ((uint32_t)addr & ~0xfu) | (orig & 0xfu);
+    const uint32_t orig_hi =
+        is_64 ? pci_config_read32(bus, slot, func, PCI_BAR(index + 1)) : 0;
+
+    /*
+     * The spec sizes and moves BARs with I/O and memory decode disabled:
+     * a live device must not respond at the transient address.  The
+     * display device may be the console, so nothing is printed until the
+     * Command register is restored.
+     */
+    const uint16_t command = pci_config_read16(bus, slot, func, PCI_COMMAND);
+    pci_config_write16(bus, slot, func, PCI_COMMAND,
+                       (uint16_t)(command & ~(PCI_COMMAND_IO |
+                                              PCI_COMMAND_MEMORY)));
     pci_config_write32(bus, slot, func, PCI_BAR(index), value);
     if (is_64)
         pci_config_write32(bus, slot, func, PCI_BAR(index + 1),
                            (uint32_t)(addr >> 32));
 
     /* Read back: a BAR that does not hold the address is not usable. */
-    if (pci_config_read32(bus, slot, func, PCI_BAR(index)) != value)
-        return -1;
+    int ok = pci_config_read32(bus, slot, func, PCI_BAR(index)) == value;
     if (is_64 && pci_config_read32(bus, slot, func, PCI_BAR(index + 1)) !=
                      (uint32_t)(addr >> 32))
+        ok = 0;
+    if (!ok)
+    {
+        /* Leave the device exactly as it was. */
+        pci_config_write32(bus, slot, func, PCI_BAR(index), orig);
+        if (is_64)
+            pci_config_write32(bus, slot, func, PCI_BAR(index + 1), orig_hi);
+        pci_config_write16(bus, slot, func, PCI_COMMAND, command);
         return -1;
+    }
+    pci_config_write16(bus, slot, func, PCI_COMMAND, command);
 
     take_range(addr, size, is_io);
     *addr_out = addr;
@@ -450,7 +473,8 @@ static void scan_bus(uint32_t bus)
         uint8_t header;
         uint8_t functions = 1;
 
-        if (pci_config_read16(bus, slot, 0, PCI_VENDOR_ID) == PCI_VENDOR_NONE)
+        const uint16_t vendor = pci_config_read16(bus, slot, 0, PCI_VENDOR_ID);
+        if (vendor == PCI_VENDOR_NONE)
             continue;
 
         /* Function 0 decides whether the slot is multi-function. */
@@ -531,6 +555,7 @@ static void assign_all_bars(void)
         pci_device_t *dev = &devices[d];
         uint16_t command;
         int have_mem = 0, have_io = 0;
+        int assigned_any = 0;
 
         for (uint32_t i = 0; i < 6; i++)
         {
@@ -553,26 +578,41 @@ static void assign_all_bars(void)
                            pci_config_read32(dev->bus, dev->slot, dev->func,
                                              PCI_BAR(i)),
                            &addr) != 0)
+            {
                 continue;
+            }
 
             dev->bar[i].base = addr;
+            assigned_any = 1;
             if (dev->bar[i].is_io)
                 have_io = 1;
             else
                 have_mem = 1;
         }
 
-        command = pci_config_read16(dev->bus, dev->slot, dev->func,
-                                    PCI_COMMAND);
-        command &= (uint16_t)~(PCI_COMMAND_IO | PCI_COMMAND_MEMORY);
+        /*
+         * Firmware owns the decode state of devices we did not touch.
+         * Forcing memory/I-O decode on (or even reading Command from a
+         * function the firmware left powered down) can wedge a real
+         * chipset, and there is nothing to enable when no BAR moved.
+         */
+        if (!assigned_any)
+            continue;
+
+        const uint16_t old_command =
+            pci_config_read16(dev->bus, dev->slot, dev->func, PCI_COMMAND);
+        command = (uint16_t)(old_command &
+                             ~(PCI_COMMAND_IO | PCI_COMMAND_MEMORY));
         if (have_mem)
             command |= PCI_COMMAND_MEMORY;
         if (have_io)
             command |= PCI_COMMAND_IO;
         if (have_mem || have_io)
             command |= PCI_COMMAND_BUS_MASTER;
-        pci_config_write16(dev->bus, dev->slot, dev->func, PCI_COMMAND,
-                           command);
+        /* A no-op write is a needless config transaction on real chipsets. */
+        if (command != old_command)
+            pci_config_write16(dev->bus, dev->slot, dev->func, PCI_COMMAND,
+                               command);
     }
 }
 
@@ -595,6 +635,21 @@ int pci_init(void)
         if (!arch_pci_bus_present((uint8_t)bus))
             continue;
         scan_bus(bus);
+    }
+
+    /*
+     * The live framebuffer is not necessarily one of the PCI BARs (UEFI can
+     * put the GOP scanout in stolen memory), so reserve it explicitly.
+     * Assigning a BAR over it would move the console out from under us.
+     */
+    const struct fb_info *fb = fb_active();
+    if (fb && fb->phys && fb->pitch && fb->height)
+    {
+        const uint64_t fb_base = fb->phys;
+        const uint64_t fb_size = (uint64_t)fb->pitch * (uint64_t)fb->height;
+        if (fb_base + fb_size > mem_top)
+            mem_top = fb_base + fb_size;
+        take_range(fb_base, fb_size, 0);
     }
 
     windows_init();

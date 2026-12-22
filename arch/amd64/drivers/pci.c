@@ -26,6 +26,8 @@ static bool pci_io_enabled;
 static bool pci_ecam_enabled;
 static struct mcfg_info pci_mcfg;
 static volatile uint8_t *ecam_window;
+static uint64_t ecam_phys_base;   /* MCFG base, for windowed addressing */
+static int ecam_windowed;        /* the whole MCFG range is mapped once */
 static uint64_t ecam_pte_flags;
 static spinlock_t pci_cfg_lock = SPINLOCK_INIT;
 
@@ -40,10 +42,41 @@ static int config_offset_ok(uint16_t off, uint8_t width)
     return 1;
 }
 
+/*
+ * Fast path: the whole MCFG range was mapped once at init, so a config
+ * access is a plain load/store, no page-table update and no TLB work.
+ * Returns NULL when the range is not windowed (the slow remap path below).
+ */
+static volatile uint8_t *ecam_direct(uint8_t bus, uint8_t slot, uint8_t func,
+                                    uint16_t off)
+{
+    uint64_t func_phys = 0;
+
+    if (!ecam_windowed || !ecam_window)
+        return NULL;
+    if (mcfg_ecam_phys(&pci_mcfg, 0, bus, slot, func, &func_phys) != 0)
+        return NULL;
+    if (func_phys < ecam_phys_base)
+        return NULL;
+    return ecam_window + (func_phys - ecam_phys_base) + off;
+}
+
 static int ecam_read(uint8_t bus, uint8_t slot, uint8_t func,
                      uint16_t off, uint8_t width, uint32_t *out)
 {
     uint64_t func_phys = 0;
+
+    volatile uint8_t *direct = ecam_direct(bus, slot, func, off);
+    if (direct)
+    {
+        if (width == 1)
+            *out = *direct;
+        else if (width == 2)
+            *out = *(volatile uint16_t *)direct;
+        else
+            *out = *(volatile uint32_t *)direct;
+        return 0;
+    }
 
     if (!pci_ecam_enabled || !ecam_window)
         return -1;
@@ -78,6 +111,18 @@ static int ecam_write(uint8_t bus, uint8_t slot, uint8_t func,
                       uint16_t off, uint8_t width, uint32_t value)
 {
     uint64_t func_phys = 0;
+
+    volatile uint8_t *direct = ecam_direct(bus, slot, func, off);
+    if (direct)
+    {
+        if (width == 1)
+            *direct = (uint8_t)value;
+        else if (width == 2)
+            *(volatile uint16_t *)direct = (uint16_t)value;
+        else
+            *(volatile uint32_t *)direct = value;
+        return 0;
+    }
 
     if (!pci_ecam_enabled || !ecam_window)
         return -1;
@@ -184,8 +229,14 @@ int arch_pci_config_write(uint8_t bus, uint8_t slot, uint8_t func,
 
 int arch_pci_bus_present(uint8_t bus)
 {
-    if (pci_ecam_enabled && mcfg_find_bus(&pci_mcfg, 0, bus) != NULL)
-        return 1;
+    /*
+     * With ECAM the MCFG bus range is the only valid window.  Falling back
+     * to the legacy port probe would scan buses the firmware never
+     * described, and the config accessor would then read ECAM addresses
+     * outside the mapped range (a hard freeze on real chipsets).
+     */
+    if (pci_ecam_enabled)
+        return mcfg_find_bus(&pci_mcfg, 0, bus) != NULL;
     if (!pci_io_enabled)
         return 0;
 
